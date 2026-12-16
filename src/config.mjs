@@ -38,9 +38,11 @@ export const VALID_RIDGE_STYLES = Object.freeze(['snow-ridge', 'soft-mist', 'non
 export const THEME_CATALOG = Object.freeze({
   'winter-frost': {
     id: 'winter-frost',
+    source: 'official',
+    archiveTag: 'Official · Dec 2026 – Jan 1',
     label: 'Original Frost (1:1)',
-    labelZh: '原版冬日結霜',
-    season: 'Winter · Official 1:1',
+    labelZh: '冬日結霜（官方原版）',
+    season: '2026 官方存檔',
     particleShape: 'flake',
     cornerStyle: 'frost-ferns',
     previewColors: ['#C4E0FF', '#E6F2FF', '#FFFFFF'],
@@ -83,6 +85,7 @@ export const THEME_CATALOG = Object.freeze({
   },
   'lunar-new-year': {
     id: 'lunar-new-year',
+    source: 'custom',
     label: 'Lunar New Year',
     labelZh: '春節紅金',
     season: 'Festival',
@@ -128,6 +131,7 @@ export const THEME_CATALOG = Object.freeze({
   },
   'sakura-drift': {
     id: 'sakura-drift',
+    source: 'custom',
     label: 'Sakura Drift',
     labelZh: '春櫻落英',
     season: 'Spring',
@@ -173,6 +177,7 @@ export const THEME_CATALOG = Object.freeze({
   },
   'valentine-glow': {
     id: 'valentine-glow',
+    source: 'custom',
     label: 'Valentine Rose',
     labelZh: '玫瑰星語',
     season: 'Festival',
@@ -218,6 +223,7 @@ export const THEME_CATALOG = Object.freeze({
   },
   'aurora-ice': {
     id: 'aurora-ice',
+    source: 'custom',
     label: 'Aurora Borealis',
     labelZh: '極光霜雪',
     season: 'Winter',
@@ -263,6 +269,7 @@ export const THEME_CATALOG = Object.freeze({
   },
   'halloween-mist': {
     id: 'halloween-mist',
+    source: 'custom',
     label: 'Halloween Mist',
     labelZh: '萬聖幽霧',
     season: 'Autumn',
@@ -308,6 +315,7 @@ export const THEME_CATALOG = Object.freeze({
   },
   'solstice-gold': {
     id: 'solstice-gold',
+    source: 'custom',
     label: 'Solstice Gold',
     labelZh: '暖冬星芒',
     season: 'New Year',

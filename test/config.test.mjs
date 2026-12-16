@@ -52,6 +52,7 @@ test('all seasonal themes define complete dark and light palettes', () => {
   for (const themeId of VALID_THEMES) {
     const theme = THEME_CATALOG[themeId];
     assert.ok(theme, `Missing theme ${themeId}`);
+    assert.ok(theme.source === 'official' || theme.source === 'custom', `Missing source tag on ${themeId}`);
     for (const mode of ['dark', 'light']) {
       assert.ok(theme[mode], `Missing ${mode} palette on ${themeId}`);
       for (const key of requiredKeys) {
