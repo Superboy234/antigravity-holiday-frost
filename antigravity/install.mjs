@@ -73,6 +73,21 @@ function stopDaemon() {
   } catch {}
 }
 
+function waitForDaemonPid(timeoutMs = 1500) {
+  return new Promise((resolve) => {
+    const deadline = Date.now() + timeoutMs;
+    const poll = () => {
+      const pid = readRunningDaemonPid();
+      if (pid || Date.now() >= deadline) {
+        resolve(pid);
+        return;
+      }
+      setTimeout(poll, 100);
+    };
+    poll();
+  });
+}
+
 function startDaemonDetached() {
   const existing = readRunningDaemonPid();
   if (existing) {
@@ -246,6 +261,7 @@ async function main() {
     if (wantCdp) {
       startDaemonDetached();
       if (wantAutostart) installAutostart();
+      await waitForDaemonPid(1500);
     }
     await printStatus();
     return;
