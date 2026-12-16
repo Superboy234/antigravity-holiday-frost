@@ -12,7 +12,7 @@
 (function initHolidayFrostCore(globalScope) {
   'use strict';
 
-  const CORE_VERSION = '1.5.0';
+  const CORE_VERSION = '1.6.0';
 
   const THEMES = Object.freeze({
     'winter-frost': {
@@ -543,9 +543,10 @@
 
   /**
    * Resolves effective palette + gradient stops + active particle/corner styles for a given config & time.
+   * Accepts an already-normalized config when `isNormalized=true` to avoid hot-path allocations.
    */
-  function resolveEffectiveVisuals(config, surface, timeSec = 0) {
-    const cfg = normalizeConfig(config);
+  function resolveEffectiveVisuals(config, surface, timeSec = 0, isNormalized = false) {
+    const cfg = isNormalized ? config : normalizeConfig(config);
     const { theme, palette: basePalette } = resolveThemeBundle(cfg.theme, surface);
     const particleShape = cfg.particleShape === 'auto' ? theme.particleShape || 'flake' : cfg.particleShape;
     const cornerStyle = cfg.cornerStyle || theme.cornerStyle || 'frost-ferns';
@@ -758,9 +759,12 @@
     return 'dark';
   }
 
-  function createLruCache(limit = 24) {
+  function createLruCache(limit = 8) {
     const map = new Map();
     return {
+      get size() {
+        return map.size;
+      },
       get(key) {
         if (!map.has(key)) return undefined;
         const val = map.get(key);
@@ -788,95 +792,106 @@
 
   class FrostCrystalRenderer {
     constructor() {
-      this._speckCache = createLruCache(24);
-      this._fernCache = createLruCache(24);
-      this._starCache = createLruCache(24);
+      this._speckCache = createLruCache(8);
+      this._fernCache = createLruCache(8);
+      this._starCache = createLruCache(8);
+      // Reusable 8-bucket buffer to eliminate per-render array allocations
+      this._buckets = Array.from({ length: 8 }, () => []);
     }
 
-    _getCornerGeometry(seed, scale, cornerRadius) {
+    _getCornerGeometry(seed, scale, cornerRadius, cornerStyle = 'frost-ferns') {
       const speckKey = `${seed}:${scale.toFixed(3)}`;
-      let specks = this._speckCache.get(speckKey);
-      if (!specks) {
-        const radius = FROST_BASE_RADIUS * scale;
-        const rng = createRng(seed);
-        const count = Math.max(40, Math.round(1300 * scale));
-        specks = new Array(count);
-        for (let i = 0; i < count; i++) {
-          const dist = Math.pow(rng(), 1.7) * radius;
-          const angle = rng() * (Math.PI * 0.5);
-          const tone = rng();
-          const large = rng() < 0.08;
-          specks[i] = {
-            x: Math.cos(angle) * dist,
-            y: Math.sin(angle) * dist,
-            dist,
-            baseAlpha: 0.05 + tone * 0.3,
-            size: large ? 1.4 : 0.8
-          };
+      let specks = null;
+      if (cornerStyle === 'frost-ferns') {
+        specks = this._speckCache.get(speckKey);
+        if (!specks) {
+          const radius = FROST_BASE_RADIUS * scale;
+          const rng = createRng(seed);
+          const count = Math.max(40, Math.round(1300 * scale));
+          specks = new Array(count);
+          for (let i = 0; i < count; i++) {
+            const dist = Math.pow(rng(), 1.7) * radius;
+            const angle = rng() * (Math.PI * 0.5);
+            const tone = rng();
+            const large = rng() < 0.08;
+            specks[i] = {
+              x: Math.cos(angle) * dist,
+              y: Math.sin(angle) * dist,
+              dist,
+              baseAlpha: 0.05 + tone * 0.3,
+              size: large ? 1.4 : 0.8
+            };
+          }
+          this._speckCache.set(speckKey, specks);
         }
-        this._speckCache.set(speckKey, specks);
       }
 
-      const fernKey = `${speckKey}:${cornerRadius.toFixed(1)}`;
-      let ferns = this._fernCache.get(fernKey);
-      if (!ferns) {
-        const rng = createRng(seed + 137);
-        const anchors = [];
-        const horizontalReach = 152 * scale;
-        const verticalReach = 86 * scale + 12;
+      let ferns = null;
+      if (cornerStyle === 'frost-ferns') {
+        const fernKey = `${speckKey}:${cornerRadius.toFixed(1)}`;
+        ferns = this._fernCache.get(fernKey);
+        if (!ferns) {
+          const rng = createRng(seed + 137);
+          const anchors = [];
+          const horizontalReach = 152 * scale;
+          const verticalReach = 86 * scale + 12;
 
-        for (let x = Math.max(0, cornerRadius - 2); x < horizontalReach; x += 9 + rng() * 7) {
-          anchors.push({ x, y: 0, angle: Math.PI * 0.5 + (rng() - 0.5) * 0.86, dist: x });
-        }
-        for (let y = Math.max(0, cornerRadius - 2); y < verticalReach; y += 9 + rng() * 7) {
-          anchors.push({ x: 0, y, angle: (rng() - 0.5) * 0.86, dist: y * 1.65 });
-        }
-        for (let k = 0; k < 2; k++) {
-          const arcAngle = Math.PI + ((k + 0.5) / 2) * (Math.PI * 0.5);
-          anchors.push({
-            x: cornerRadius + Math.cos(arcAngle) * cornerRadius,
-            y: cornerRadius + Math.sin(arcAngle) * cornerRadius,
-            angle: arcAngle + Math.PI + (rng() - 0.5) * 0.38,
-            dist: 28 * scale
+          for (let x = Math.max(0, cornerRadius - 2); x < horizontalReach; x += 9 + rng() * 7) {
+            anchors.push({ x, y: 0, angle: Math.PI * 0.5 + (rng() - 0.5) * 0.86, dist: x });
+          }
+          for (let y = Math.max(0, cornerRadius - 2); y < verticalReach; y += 9 + rng() * 7) {
+            anchors.push({ x: 0, y, angle: (rng() - 0.5) * 0.86, dist: y * 1.65 });
+          }
+          for (let k = 0; k < 2; k++) {
+            const arcAngle = Math.PI + ((k + 0.5) / 2) * (Math.PI * 0.5);
+            anchors.push({
+              x: cornerRadius + Math.cos(arcAngle) * cornerRadius,
+              y: cornerRadius + Math.sin(arcAngle) * cornerRadius,
+              angle: arcAngle + Math.PI + (rng() - 0.5) * 0.38,
+              dist: 28 * scale
+            });
+          }
+
+          ferns = anchors.map((item, idx) => {
+            const nearness = 1 - clamp01(item.dist / Math.max(1, horizontalReach));
+            const length =
+              (5.5 + 24 * Math.pow(nearness, 1.28)) * Math.sqrt(Math.max(0.05, scale)) * (0.62 + rng() * 0.68);
+            return {
+              seed: seed * 17 + idx * 97 + 11,
+              x: item.x,
+              y: item.y,
+              angle: item.angle,
+              length,
+              nearness,
+              baseAlpha: 0.1 + 0.3 * nearness
+            };
           });
+          this._fernCache.set(fernKey, ferns);
         }
-
-        ferns = anchors.map((item, idx) => {
-          const nearness = 1 - clamp01(item.dist / Math.max(1, horizontalReach));
-          const length =
-            (5.5 + 24 * Math.pow(nearness, 1.28)) * Math.sqrt(Math.max(0.05, scale)) * (0.62 + rng() * 0.68);
-          return {
-            seed: seed * 17 + idx * 97 + 11,
-            x: item.x,
-            y: item.y,
-            angle: item.angle,
-            length,
-            nearness,
-            baseAlpha: 0.1 + 0.3 * nearness
-          };
-        });
-        this._fernCache.set(fernKey, ferns);
       }
 
-      let stars = this._starCache.get(speckKey);
-      if (!stars) {
-        const radius = FROST_BASE_RADIUS * scale;
-        const rng = createRng(seed + 503);
-        const starCount = Math.max(10, Math.round(42 * scale));
-        stars = new Array(starCount);
-        for (let i = 0; i < starCount; i++) {
-          const dist = Math.pow(rng(), 1.35) * radius * 0.88;
-          const angle = rng() * (Math.PI * 0.5);
-          stars[i] = {
-            x: Math.cos(angle) * dist,
-            y: Math.sin(angle) * dist,
-            dist,
-            r: 1.8 + rng() * 3.8,
-            rot: rng() * Math.PI,
-            alpha: 0.25 + rng() * 0.55
-          };
+      let stars = null;
+      if (cornerStyle === 'soft-glow' || cornerStyle === 'sparkle-burst') {
+        stars = this._starCache.get(speckKey);
+        if (!stars) {
+          const radius = FROST_BASE_RADIUS * scale;
+          const rng = createRng(seed + 503);
+          const starCount = Math.max(10, Math.round(42 * scale));
+          stars = new Array(starCount);
+          for (let i = 0; i < starCount; i++) {
+            const dist = Math.pow(rng(), 1.35) * radius * 0.88;
+            const angle = rng() * (Math.PI * 0.5);
+            stars[i] = {
+              x: Math.cos(angle) * dist,
+              y: Math.sin(angle) * dist,
+              dist,
+              r: 1.8 + rng() * 3.8,
+              rot: rng() * Math.PI,
+              alpha: 0.25 + rng() * 0.55
+            };
+          }
+          this._starCache.set(speckKey, stars);
         }
-        this._starCache.set(speckKey, stars);
       }
 
       return { specks, ferns, stars };
@@ -970,7 +985,7 @@
       if (reach <= 1) return;
 
       const clampedRadius = Math.max(1, Math.min(cornerRadius, reach));
-      const { specks, ferns, stars } = this._getCornerGeometry(seed, scale, clampedRadius);
+      const { specks, ferns, stars } = this._getCornerGeometry(seed, scale, clampedRadius, cornerStyle);
 
       ctx.save();
       ctx.translate(originX, originY);
@@ -1019,7 +1034,8 @@
       if (cornerStyle === 'frost-ferns') {
         const maxSpeckAlpha = 0.36 * palette.speckAlphaScale * growth * intensity;
         if (maxSpeckAlpha > 0.002) {
-          const buckets = Array.from({ length: 8 }, () => []);
+          const buckets = this._buckets;
+          for (let b = 0; b < 8; b++) buckets[b].length = 0;
           for (let i = 0; i < specks.length; i++) {
             const sp = specks[i];
             if (sp.dist > reach) continue;
@@ -1145,7 +1161,7 @@
   // ============================================================================
   // Layer 2: Multi-Shape Falling Particle & Snow Ridge Simulation
   // ============================================================================
-  const MAX_FLAKE_POOL = 96;
+  const MAX_FLAKE_POOL = 72;
   const RIDGE_MOUND_EXTRA_PX = 2.4;
 
   class SnowRidgeSimulation {
@@ -1153,6 +1169,7 @@
       this._rng = createRng(seed);
       this._flakes = [];
       this._puffs = [];
+      this._flakeBuckets = [[], [], [], []];
       this._canvasW = 0;
       this._canvasH = 0;
       this._deck = { x: 0, y: 0, width: 0, cornerRadiusPx: 20 };
@@ -1469,8 +1486,12 @@
 
         const baseCount = 20 + 24 * Math.pow(clamp01(this._snowpack), 1.5);
         const activeCount = Math.min(this._flakes.length, Math.max(4, Math.round(baseCount * this._density)));
+        const canBatchCircles = !gradient && (particleShape === 'flake' || particleShape === 'ember');
         if (!gradient) {
           ctx.fillStyle = `rgb(${palette.flakeRgb})`;
+        }
+        if (canBatchCircles) {
+          for (let b = 0; b < 4; b++) this._flakeBuckets[b].length = 0;
         }
 
         for (let i = 0; i < activeCount; i++) {
@@ -1514,13 +1535,36 @@
           const fadeBottom = fl.y > deckY + 4 ? clamp01(1 - (fl.y - (deckY + 4)) / 18) : 1;
           const alpha = fl.alpha * palette.flakeAlphaScale * fadeTop * fadeBottom;
           if (alpha > 0.01) {
-            if (gradient) {
-              const gradT = clamp01(fl.x / Math.max(1, this._canvasW) * 0.7 + fl.tintT * 0.3);
-              const rgb = sampleGradientRgb(gradient, gradT);
-              if (rgb) ctx.fillStyle = `rgb(${rgbToStr(rgb)})`;
+            if (canBatchCircles) {
+              const bi = Math.min(3, Math.floor(clamp01(alpha) * 4));
+              this._flakeBuckets[bi].push(fl);
+            } else {
+              if (gradient) {
+                const gradT = clamp01((fl.x / Math.max(1, this._canvasW)) * 0.7 + fl.tintT * 0.3);
+                const rgb = sampleGradientRgb(gradient, gradT);
+                if (rgb) ctx.fillStyle = `rgb(${rgbToStr(rgb)})`;
+              }
+              ctx.globalAlpha = clamp01(alpha);
+              this._drawParticle(ctx, particleShape, fl.x, fl.y, fl.radius, fl.rot);
             }
-            ctx.globalAlpha = clamp01(alpha);
-            this._drawParticle(ctx, particleShape, fl.x, fl.y, fl.radius, fl.rot);
+          }
+        }
+
+        // Batched circle draw: collapses up to 72 draw calls into at most 4
+        if (canBatchCircles) {
+          const rMul = particleShape === 'ember' ? this._particleScale * 1.35 : this._particleScale;
+          for (let b = 0; b < 4; b++) {
+            const list = this._flakeBuckets[b];
+            if (list.length === 0) continue;
+            ctx.globalAlpha = (b + 0.5) / 4;
+            ctx.beginPath();
+            for (let j = 0; j < list.length; j++) {
+              const fl = list[j];
+              const r = fl.radius * rMul;
+              ctx.moveTo(fl.x + r, fl.y);
+              ctx.arc(fl.x, fl.y, r, 0, Math.PI * 2);
+            }
+            ctx.fill();
           }
         }
       }
@@ -1754,6 +1798,8 @@
     let snowTimer = null;
     let snowLastTs = 0;
     let isIntersecting = true;
+    let windowFocused = typeof document === 'undefined' ? true : document.hasFocus();
+    let cachedVisuals = null;
     let lastPuffAt = 0;
     let hoverRaf = 0;
     let pointerX = -1;
@@ -1779,6 +1825,24 @@
       );
     }
 
+    function getVisuals(timeSec = 0) {
+      if (isLiveGradientActive()) {
+        return resolveEffectiveVisuals(config, currentSurface, timeSec, true);
+      }
+      if (!cachedVisuals) {
+        cachedVisuals = resolveEffectiveVisuals(config, currentSurface, 0, true);
+      }
+      return cachedVisuals;
+    }
+
+    function invalidateVisuals() {
+      cachedVisuals = null;
+    }
+
+    function isAnimatingAllowed() {
+      return !disposed && !reducedMotion && isIntersecting && !document.hidden && windowFocused;
+    }
+
     function applyVisibility() {
       const showAll = config.enabled;
       frostWrap.style.display = showAll && config.frostEnabled ? '' : 'none';
@@ -1795,7 +1859,7 @@
       }
       if (!frostCtx) return;
       clearCanvas(frostCtx, frostDpr);
-      const vis = resolveEffectiveVisuals(config, currentSurface, timeSec);
+      const vis = getVisuals(timeSec);
       frostRenderer.render({
         ctx: frostCtx,
         width: frostW,
@@ -1845,15 +1909,15 @@
 
       if (melting) {
         frostRaf = window.requestAnimationFrame(stepFrost);
-      } else if (isLiveGradientActive()) {
+      } else if (isLiveGradientActive() && windowFocused) {
         frostLastTs = 0;
         if (frostTimer === null) {
           frostTimer = window.setTimeout(() => {
             frostTimer = null;
-            if (!disposed && !document.hidden && isIntersecting && config.enabled && config.frostEnabled && !frostRaf) {
+            if (isAnimatingAllowed() && config.enabled && config.frostEnabled && !frostRaf) {
               frostRaf = window.requestAnimationFrame(stepFrost);
             }
-          }, 70);
+          }, 100);
         }
       } else {
         frostLastTs = 0;
@@ -1864,7 +1928,7 @@
       if (disposed || reducedMotion || document.hidden || !isIntersecting || !config.enabled || !config.frostEnabled) {
         return;
       }
-      const needsLoop = Math.abs(targetGrowth - currentGrowth) > 0.003 || isLiveGradientActive();
+      const needsLoop = Math.abs(targetGrowth - currentGrowth) > 0.003 || (isLiveGradientActive() && windowFocused);
       if (needsLoop && !frostRaf && frostTimer === null) {
         frostLastTs = 0;
         frostRaf = window.requestAnimationFrame(stepFrost);
@@ -1913,7 +1977,7 @@
       if (nextDpr !== snowDpr) syncSnowLayout(true);
       if (!snowCtx) return;
       clearCanvas(snowCtx, snowDpr);
-      const vis = resolveEffectiveVisuals(config, currentSurface, performance.now() / 1000);
+      const vis = getVisuals(performance.now() / 1000);
       snowSim.stepAndDraw(snowCtx, 0, 0, vis.palette, vis.particleShape, {
         ridgeStyle: vis.ridgeStyle,
         gradient: vis.gradient
@@ -1921,7 +1985,7 @@
     }
 
     function scheduleSnowNext() {
-      if (disposed || reducedMotion || !isIntersecting || document.hidden || !config.enabled || !config.snowEnabled) {
+      if (!isAnimatingAllowed() || !config.enabled || !config.snowEnabled) {
         return;
       }
       if (snowSim.hasActivePuffs()) {
@@ -1931,20 +1995,21 @@
         }
         if (!snowRaf) snowRaf = window.requestAnimationFrame(stepSnow);
       } else if (!snowRaf && snowTimer === null) {
+        // Ultra-light ~14.5fps ambient snow cadence; ramps instantaneously to 60fps during puffs
         snowTimer = window.setTimeout(() => {
           snowTimer = null;
-          if (!disposed && !reducedMotion && isIntersecting && !document.hidden && config.enabled && config.snowEnabled) {
+          if (isAnimatingAllowed() && config.enabled && config.snowEnabled) {
             if (!snowRaf) snowRaf = window.requestAnimationFrame(stepSnow);
           } else {
             snowLastTs = 0;
           }
-        }, 50);
+        }, 68);
       }
     }
 
     function stepSnow(ts) {
       snowRaf = 0;
-      if (disposed || reducedMotion || !isIntersecting || document.hidden || !config.enabled || !config.snowEnabled) {
+      if (!isAnimatingAllowed() || !config.enabled || !config.snowEnabled) {
         snowLastTs = 0;
         return;
       }
@@ -1953,7 +2018,7 @@
       if (getDevicePixelRatio() !== snowDpr) syncSnowLayout(true);
       if (snowCtx) {
         clearCanvas(snowCtx, snowDpr);
-        const vis = resolveEffectiveVisuals(config, currentSurface, ts / 1000);
+        const vis = getVisuals(ts / 1000);
         snowSim.stepAndDraw(snowCtx, ts / 1000, dt, vis.palette, vis.particleShape, {
           ridgeStyle: vis.ridgeStyle,
           gradient: vis.gradient
@@ -1963,7 +2028,7 @@
     }
 
     function startSnowLoop() {
-      if (disposed || reducedMotion || !isIntersecting || document.hidden || !config.enabled || !config.snowEnabled) {
+      if (!isAnimatingAllowed() || !config.enabled || !config.snowEnabled) {
         return;
       }
       if (!snowRaf && snowTimer === null) {
@@ -2063,6 +2128,7 @@
     function refreshAll(forceLayout = false) {
       if (disposed) return;
       currentSurface = resolveSurface();
+      invalidateVisuals();
       reducedMotion = config.respectReducedMotion && prefersReducedMotionNow();
       snowSim.setDensity(config.snowDensity);
       snowSim.setPhysics({
@@ -2212,8 +2278,25 @@
       setDismissVisible(false);
     };
 
+    const onWindowBlur = () => {
+      windowFocused = false;
+      stopFrostLoop();
+      stopSnowLoop();
+      snowSim.clearPuffs();
+      drawStaticSnow();
+      onPointerLeave();
+    };
+    const onWindowFocus = () => {
+      windowFocused = true;
+      if (!document.hidden && isIntersecting) {
+        scheduleFrostAnim();
+        startSnowLoop();
+      }
+    };
+
     window.addEventListener('pointermove', onPointerMove, { passive: true });
-    window.addEventListener('blur', onPointerLeave);
+    window.addEventListener('blur', onWindowBlur);
+    window.addEventListener('focus', onWindowFocus);
     document.documentElement.addEventListener('pointerleave', onPointerLeave);
 
     const onDismissClick = (evt) => {
@@ -2270,6 +2353,7 @@
         const nextSurface = resolveSurface();
         if (nextSurface !== currentSurface) {
           currentSurface = nextSurface;
+          invalidateVisuals();
           drawFrostFrame();
           drawStaticSnow();
         }
@@ -2294,7 +2378,8 @@
         frostCanvas.removeEventListener('contextrestored', onContextRestored);
         snowCanvas.removeEventListener('contextrestored', onContextRestored);
         window.removeEventListener('pointermove', onPointerMove);
-        window.removeEventListener('blur', onPointerLeave);
+        window.removeEventListener('blur', onWindowBlur);
+        window.removeEventListener('focus', onWindowFocus);
         document.documentElement.removeEventListener('pointerleave', onPointerLeave);
         dismissBtn.removeEventListener('click', onDismissClick);
         ridgeHit.removeEventListener('contextmenu', onRidgeContextMenu);

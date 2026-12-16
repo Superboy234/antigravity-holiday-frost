@@ -3,7 +3,9 @@
  *
  * Features:
  *   - Built-in Node >= 22 WebSocket CDP client (zero external npm packages)
- *   - Automatic hot-reload when src/engine-core.js, runtime-bootstrap.js, or holiday-frost.json change
+ *   - Event-driven fs.watch hot-reload (0 idle statSync syscalls; automatic fallback polling)
+ *   - Lazy bundle construction (0 disk reads / allocations when all targets are already attached)
+ *   - Adaptive target probe cadence (15s when connected; exponential backoff when idle)
  *   - Bidirectional RPC binding (__agHolidayFrostAction) for in-UI hot reload & GitHub updates
  */
 import fs from 'node:fs';
@@ -254,8 +256,10 @@ export function createCdpBridge({
   configPath = resolveConfigPath(),
   channel = 'auto',
   explicitPort = null,
-  pollTargetMs = 4000,
-  pollConfigMs = 1000,
+  pollTargetMs = 15000,
+  idleRetryMinMs = 3000,
+  idleRetryMaxMs = 12000,
+  fallbackPollConfigMs = 5000,
   onRestartRequested = null,
   logger = null
 } = {}) {
@@ -265,13 +269,17 @@ export function createCdpBridge({
   let activePort = null;
   let activeSource = null;
   let targetTimer = null;
-  let configTimer = null;
+  let fallbackConfigTimer = null;
+  let configDebounceTimer = null;
+  let sourceDebounceTimer = null;
+  let idleRetryDelayMs = idleRetryMinMs;
   let syncing = false;
   let reloading = false;
   let stopped = false;
   let hotReloadCount = 0;
   let cachedBuildMeta = null;
   const sessions = new Map();
+  const watchers = [];
 
   async function refreshBuildMeta() {
     const info = await getLocalBuildInfo();
@@ -286,6 +294,7 @@ export function createCdpBridge({
   async function broadcastConfig(cfg, skipTargetId = null) {
     currentConfig = cfg;
     lastConfigSig = getConfigMtimeSignature(configPath);
+    if (sessions.size === 0) return;
     const snippet = buildConfigSyncSnippet(cfg);
     for (const [tid, sess] of sessions.entries()) {
       if (tid === skipTargetId) continue;
@@ -305,6 +314,7 @@ export function createCdpBridge({
       hotReloadCount += 1;
       const meta = await refreshBuildMeta();
       meta.lastReloadReason = reason;
+      if (sessions.size === 0) return 0;
       const bundle = buildInjectedBundle(currentConfig, meta);
       let updated = 0;
       for (const [, sess] of sessions.entries()) {
@@ -381,12 +391,38 @@ export function createCdpBridge({
     }
   }
 
+  function scheduleNextTargetSync(delayOverrideMs = null) {
+    if (stopped) return;
+    if (targetTimer) {
+      clearTimeout(targetTimer);
+      targetTimer = null;
+    }
+    const delay =
+      typeof delayOverrideMs === 'number'
+        ? delayOverrideMs
+        : sessions.size > 0
+          ? pollTargetMs
+          : idleRetryDelayMs;
+    targetTimer = setTimeout(async () => {
+      targetTimer = null;
+      if (stopped) return;
+      await syncTargets();
+      if (sessions.size > 0) {
+        idleRetryDelayMs = idleRetryMinMs;
+      } else {
+        idleRetryDelayMs = Math.min(idleRetryMaxMs, Math.round(idleRetryDelayMs * 1.6));
+      }
+      scheduleNextTargetSync();
+    }, delay);
+    targetTimer.unref?.();
+  }
+
   async function syncTargets() {
     if (stopped || syncing) return 0;
     syncing = true;
     try {
       const probe = await probeActiveTargets({ channel, explicitPort });
-      if (probe.targets.length === 0) return 0;
+      if (stopped || probe.targets.length === 0) return 0;
 
       if (probe.port !== activePort) {
         activePort = probe.port;
@@ -394,11 +430,16 @@ export function createCdpBridge({
         logger?.(`[holiday-frost] Connected to Antigravity CDP on 127.0.0.1:${probe.port} (${probe.source})`);
       }
 
+      // Lazy bundle build: skip reading & assembling source files if all targets are already attached
+      const newTargets = probe.targets.filter((target) => !sessions.has(target.id));
+      if (newTargets.length === 0) return 0;
+
       const meta = cachedBuildMeta || (await refreshBuildMeta());
+      if (stopped) return 0;
       const bundle = buildInjectedBundle(currentConfig, meta);
       let injectedNow = 0;
-      for (const target of probe.targets) {
-        if (sessions.has(target.id)) continue;
+      for (const target of newTargets) {
+        if (stopped) break;
         const session = new CdpTargetSession(target, {
           onSaveConfig: handleSaveFromRenderer,
           onAction: (payload, tid) => {
@@ -406,16 +447,31 @@ export function createCdpBridge({
           },
           onClosed: (tid) => {
             sessions.delete(tid);
+            if (!stopped && sessions.size === 0) {
+              idleRetryDelayMs = idleRetryMinMs;
+              scheduleNextTargetSync(1500);
+            }
           }
         });
         try {
           await session.connect();
+          if (stopped) {
+            session.close();
+            break;
+          }
           await session.inject(bundle, false);
+          if (stopped) {
+            session.close();
+            break;
+          }
           sessions.set(target.id, session);
           injectedNow++;
         } catch {
           session.close();
         }
+      }
+      if (sessions.size > 0) {
+        idleRetryDelayMs = idleRetryMinMs;
       }
       return injectedNow;
     } catch {
@@ -425,43 +481,135 @@ export function createCdpBridge({
     }
   }
 
+  function checkConfigChange() {
+    if (stopped) return;
+    const nextSig = getConfigMtimeSignature(configPath);
+    if (nextSig !== lastConfigSig) {
+      lastConfigSig = nextSig;
+      const fresh = readConfig(configPath);
+      void broadcastConfig(fresh);
+    }
+  }
+
+  function checkSourceChange() {
+    if (stopped) return;
+    const nextSourceSig = getSourceBundleSignature();
+    if (nextSourceSig !== lastSourceSig) {
+      lastSourceSig = nextSourceSig;
+      void hotReloadAll('source-change');
+    }
+  }
+
+  function scheduleConfigCheck() {
+    if (stopped) return;
+    if (configDebounceTimer) clearTimeout(configDebounceTimer);
+    configDebounceTimer = setTimeout(() => {
+      configDebounceTimer = null;
+      checkConfigChange();
+    }, 220);
+    configDebounceTimer.unref?.();
+  }
+
+  function scheduleSourceCheck() {
+    if (stopped) return;
+    if (sourceDebounceTimer) clearTimeout(sourceDebounceTimer);
+    sourceDebounceTimer = setTimeout(() => {
+      sourceDebounceTimer = null;
+      checkSourceChange();
+    }, 280);
+    sourceDebounceTimer.unref?.();
+  }
+
+  function ensureFallbackConfigPoll() {
+    if (stopped || fallbackConfigTimer) return;
+    fallbackConfigTimer = setInterval(() => {
+      checkSourceChange();
+      checkConfigChange();
+    }, fallbackPollConfigMs);
+    fallbackConfigTimer.unref?.();
+  }
+
+  function setupFileWatchers() {
+    const watchSpecs = [
+      {
+        dir: path.dirname(configPath),
+        names: new Set([path.basename(configPath)]),
+        trigger: scheduleConfigCheck
+      },
+      {
+        dir: path.dirname(ENGINE_PATH),
+        names: new Set([path.basename(ENGINE_PATH)]),
+        trigger: scheduleSourceCheck
+      },
+      {
+        dir: path.dirname(BOOTSTRAP_PATH),
+        names: new Set([path.basename(BOOTSTRAP_PATH)]),
+        trigger: scheduleSourceCheck
+      },
+      {
+        dir: ROOT_DIR,
+        names: new Set([path.basename(PKG_PATH)]),
+        trigger: scheduleSourceCheck
+      }
+    ];
+
+    let allWatched = true;
+    for (const spec of watchSpecs) {
+      try {
+        if (!fs.existsSync(spec.dir)) {
+          fs.mkdirSync(spec.dir, { recursive: true });
+        }
+        const watcher = fs.watch(spec.dir, { persistent: false }, (_eventType, filename) => {
+          if (stopped) return;
+          if (!filename || spec.names.has(String(filename))) {
+            spec.trigger();
+          }
+        });
+        watcher.on('error', () => {
+          ensureFallbackConfigPoll();
+        });
+        watchers.push(watcher);
+      } catch {
+        allWatched = false;
+      }
+    }
+    if (!allWatched) {
+      ensureFallbackConfigPoll();
+    }
+  }
+
   function start() {
     stopped = false;
-    void syncTargets();
-    if (!targetTimer) {
-      targetTimer = setInterval(() => {
-        void syncTargets();
-      }, pollTargetMs);
-      targetTimer.unref?.();
-    }
-    if (!configTimer) {
-      configTimer = setInterval(() => {
-        const nextSourceSig = getSourceBundleSignature();
-        if (nextSourceSig !== lastSourceSig) {
-          lastSourceSig = nextSourceSig;
-          void hotReloadAll('source-change');
-          return;
-        }
-        const nextSig = getConfigMtimeSignature(configPath);
-        if (nextSig !== lastConfigSig) {
-          lastConfigSig = nextSig;
-          const fresh = readConfig(configPath);
-          void broadcastConfig(fresh);
-        }
-      }, pollConfigMs);
-      configTimer.unref?.();
-    }
+    idleRetryDelayMs = idleRetryMinMs;
+    setupFileWatchers();
+    void syncTargets().then(() => {
+      scheduleNextTargetSync();
+    });
   }
 
   function stop() {
     stopped = true;
     if (targetTimer) {
-      clearInterval(targetTimer);
+      clearTimeout(targetTimer);
       targetTimer = null;
     }
-    if (configTimer) {
-      clearInterval(configTimer);
-      configTimer = null;
+    if (fallbackConfigTimer) {
+      clearInterval(fallbackConfigTimer);
+      fallbackConfigTimer = null;
+    }
+    if (configDebounceTimer) {
+      clearTimeout(configDebounceTimer);
+      configDebounceTimer = null;
+    }
+    if (sourceDebounceTimer) {
+      clearTimeout(sourceDebounceTimer);
+      sourceDebounceTimer = null;
+    }
+    while (watchers.length > 0) {
+      const w = watchers.pop();
+      try {
+        w.close();
+      } catch {}
     }
     for (const sess of sessions.values()) sess.close();
     sessions.clear();
@@ -472,7 +620,8 @@ export function createCdpBridge({
       port: activePort,
       source: activeSource,
       connectedTargets: sessions.size,
-      hotReloadCount
+      hotReloadCount,
+      watchMode: fallbackConfigTimer ? 'poll-fallback' : watchers.length > 0 ? 'fs.watch' : 'stopped'
     };
   }
 

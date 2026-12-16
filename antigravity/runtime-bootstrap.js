@@ -1,12 +1,13 @@
 /**
  * Antigravity Holiday Frost — Native Antigravity-Styled Renderer Runtime (antigravity/runtime-bootstrap.js)
- * Version 1.5.0
+ * Version 1.6.0
  *
  * - Native Antigravity Settings aesthetic (Light & Dark dual tokens, pill controls, blue-glow cards)
  * - Persistent non-flickering live Antigravity composer preview
  * - Top section:    Official Seasonal Archive (2-column grid with future official holiday slot)
  * - Bottom section: Collapsible Custom Themes group (inline expandable Level-2 drawer under target)
  * - Footer:         Hardened JSON Preset Export / Import (anti-XSS/RCE/Prototype Pollution) & Live Hot-Reload Updater
+ * - Performance:    Split top-level attribute observer (no subtree attr churn), Element-only childList filter, cached ridge gap, focus-aware polling
  */
 (function initHolidayFrostRuntime(globalScope) {
   'use strict';
@@ -104,8 +105,12 @@
   const pendingActions = new Map();
   let actionSeq = 0;
   let scanTimer = null;
+  let themeTimer = null;
   let contextTimer = null;
   let domObserver = null;
+  let attrObserver = null;
+  let dlgAttrObserver = null;
+  let ridgeGapCache = new WeakMap();
   let lastDetectedCtxPct = null;
 
   let settingsTabOpen = Boolean(prevUiState?.settingsTabOpen);
@@ -1054,12 +1059,18 @@ ${alignNativeSnowOnCodex}
     if (!document.body || !document.body.hasAttribute('data-agy-theme')) return 0;
     if (document.documentElement?.hasAttribute('data-ag-preset')) return 0;
     if (outerEl) {
+      if (ridgeGapCache.has(outerEl)) {
+        return ridgeGapCache.get(outerEl);
+      }
+      let gap = 5;
       try {
         const cs = window.getComputedStyle(outerEl);
         const padTop = Number.parseFloat(cs.paddingTop) || 0;
         const beforeContent = window.getComputedStyle(outerEl, '::before')?.content;
-        if (padTop <= 2 && (!beforeContent || beforeContent === 'none')) return 0;
+        if (padTop <= 2 && (!beforeContent || beforeContent === 'none')) gap = 0;
       } catch {}
+      ridgeGapCache.set(outerEl, gap);
+      return gap;
     }
     return 5;
   }
@@ -1159,7 +1170,7 @@ ${alignNativeSnowOnCodex}
     syncComposers();
   }
 
-  function syncComposers() {
+  function syncComposers(forceThemeRefresh = false) {
     if (disposed) return;
     const targets = findComposerTargets();
     const activeOuters = new Set(targets.map((t) => t.outer));
@@ -1175,7 +1186,9 @@ ${alignNativeSnowOnCodex}
       const existing = attachedMap.get(outer);
       if (existing) {
         if (existing.cardEl === card && existing.inputEl === input) {
-          existing.controller.refreshTheme();
+          if (forceThemeRefresh) {
+            existing.controller.refreshTheme();
+          }
           continue;
         }
         existing.controller.destroy();
@@ -1300,6 +1313,10 @@ ${alignNativeSnowOnCodex}
     }
     activeSidebar = null;
     boundSidebarClick = null;
+    if (dlgAttrObserver) {
+      dlgAttrObserver.disconnect();
+      dlgAttrObserver = null;
+    }
     if (activeDlg && activeDlg.isConnected) {
       activeDlg.removeAttribute('data-ag-hf-settings-open');
     }
@@ -2159,7 +2176,27 @@ ${alignNativeSnowOnCodex}
     const rightPane = splitRow && splitRow.children && splitRow.children[1];
     if (!dlg || !firstNavGroup || !rightPane) return;
 
-    activeDlg = dlg;
+    if (activeDlg !== dlg) {
+      activeDlg = dlg;
+      if (dlgAttrObserver) {
+        dlgAttrObserver.disconnect();
+        dlgAttrObserver = null;
+      }
+      if (typeof MutationObserver === 'function') {
+        dlgAttrObserver = new MutationObserver(() => {
+          if (
+            settingsTabOpen &&
+            (dlg.hasAttribute('data-ag-codex-settings-open') || dlg.hasAttribute('data-ag-usage-analytics-open'))
+          ) {
+            setSettingsTabOpen(false);
+          }
+        });
+        dlgAttrObserver.observe(dlg, {
+          attributes: true,
+          attributeFilter: ['data-ag-codex-settings-open', 'data-ag-usage-analytics-open']
+        });
+      }
+    }
     rightPane.setAttribute('data-ag-hf-right-pane', '1');
 
     if (activeSidebar !== sidebar) {
@@ -2239,32 +2276,80 @@ ${alignNativeSnowOnCodex}
     }
   }
 
-  function scheduleDomSync() {
+  function hasElementMutation(mutations) {
+    for (let i = 0; i < mutations.length; i++) {
+      const m = mutations[i];
+      const added = m.addedNodes;
+      for (let j = 0; j < added.length; j++) {
+        if (added[j].nodeType === 1) return true;
+      }
+      const removed = m.removedNodes;
+      for (let j = 0; j < removed.length; j++) {
+        if (removed[j].nodeType === 1) return true;
+      }
+    }
+    return false;
+  }
+
+  function scheduleDomSync(mutations) {
     if (disposed || scanTimer !== null) return;
+    if (Array.isArray(mutations) && !hasElementMutation(mutations)) return;
     scanTimer = window.setTimeout(() => {
       scanTimer = null;
       if (disposed) return;
-      syncComposers();
+      syncComposers(false);
       syncSettingsNavItem();
-    }, 180);
+    }, 350);
+  }
+
+  function scheduleThemeRefresh() {
+    if (disposed || themeTimer !== null) return;
+    themeTimer = window.setTimeout(() => {
+      themeTimer = null;
+      if (disposed) return;
+      ridgeGapCache = new WeakMap();
+      for (const entry of attachedMap.values()) {
+        entry.controller.refreshTheme();
+      }
+      previewController?.refreshTheme();
+    }, 120);
   }
 
   ensureStyleTag();
-  syncComposers();
+  syncComposers(true);
   syncSettingsNavItem();
 
   if (typeof MutationObserver === 'function' && document.body) {
+    // 1. Structural childList observer (attributes OFF -> zero overhead during AI text/class streaming)
     domObserver = new MutationObserver(scheduleDomSync);
     domObserver.observe(document.body, {
       childList: true,
-      subtree: true,
+      subtree: true
+    });
+
+    // 2. Top-level theme/preset attribute observer (subtree OFF -> only 2 root elements)
+    attrObserver = new MutationObserver(scheduleThemeRefresh);
+    if (document.documentElement) {
+      attrObserver.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ['class', 'data-theme', 'data-ag-preset', 'data-ag-theme-mode']
+      });
+    }
+    attrObserver.observe(document.body, {
       attributes: true,
-      attributeFilter: ['class', 'data-theme', 'data-agy-theme', 'data-ag-codex-settings-open']
+      attributeFilter: ['class', 'data-theme', 'data-agy-theme', 'data-ag-preset']
     });
   }
 
   contextTimer = window.setInterval(() => {
-    if (disposed || document.hidden || !config.enabled || !config.snowEnabled || !config.followContextUsage) {
+    if (
+      disposed ||
+      document.hidden ||
+      (typeof document.hasFocus === 'function' && !document.hasFocus()) ||
+      !config.enabled ||
+      !config.snowEnabled ||
+      !config.followContextUsage
+    ) {
       return;
     }
     for (const [outerEl, entry] of attachedMap.entries()) {
@@ -2273,7 +2358,7 @@ ${alignNativeSnowOnCodex}
         entry.controller.setSnowpack(frac, { snap: false });
       }
     }
-  }, 2500);
+  }, 4000);
 
   globalScope[RUNTIME_KEY] = {
     version: CORE.version,
@@ -2335,6 +2420,10 @@ ${alignNativeSnowOnCodex}
         window.clearTimeout(scanTimer);
         scanTimer = null;
       }
+      if (themeTimer !== null) {
+        window.clearTimeout(themeTimer);
+        themeTimer = null;
+      }
       if (contextTimer !== null) {
         window.clearInterval(contextTimer);
         contextTimer = null;
@@ -2342,6 +2431,14 @@ ${alignNativeSnowOnCodex}
       if (domObserver) {
         domObserver.disconnect();
         domObserver = null;
+      }
+      if (attrObserver) {
+        attrObserver.disconnect();
+        attrObserver = null;
+      }
+      if (dlgAttrObserver) {
+        dlgAttrObserver.disconnect();
+        dlgAttrObserver = null;
       }
       closeQuickMenu();
       cleanupSettingsUi();

@@ -114,7 +114,7 @@ async function main() {
   process.on('unhandledRejection', () => {});
 
   bridge.start();
-  setInterval(() => {}, 60000);
+  setInterval(() => {}, 3600000);
 }
 
 const isEntrypoint = process.argv[1] && path.resolve(process.argv[1]) === __filename;

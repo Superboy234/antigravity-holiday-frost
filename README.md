@@ -3,7 +3,7 @@
 永久保留 Antigravity 原版 **「節慶點綴（Seasonal Touches）」** 結霜與頂部飄雪特效——突破 1 月 1 日到期鎖定，即使未來更新被官方從 App 移除也能無縫接手。
 
 > **與 `antigravity-codex-theme` 同款零側欄干擾架構 · 零二進位修改 · 零外部 npm 依賴（Node.js ≥ 22）**
-> 預設**不佔用左側對話列表**，只以靜默背景常駐守護程式（Windows `HKCU\...\Run` + 靜默 `.vbs` / macOS LaunchAgent / Linux systemd user）共用本地 CDP 端口，並在 Antigravity **系統設定側邊欄** 整合貼合 Antigravity 原生視覺風格的 **`節慶點綴 v1.5.0`** 分頁（常駐即時預覽框、官方裝飾存檔雙欄格位、可折疊自創主題、安全設定檔導出／導入與線上熱重載更新）。
+> 預設**不佔用左側對話列表**，只以靜默背景常駐守護程式（Windows `HKCU\...\Run` + 靜默 `.vbs` / macOS LaunchAgent / Linux systemd user）共用本地 CDP 端口，並在 Antigravity **系統設定側邊欄** 整合貼合 Antigravity 原生視覺風格的 **`節慶點綴 v1.6.0`** 分頁（常駐即時預覽框、官方裝飾存檔雙欄格位、可折疊自創主題、安全設定檔導出／導入與線上熱重載更新）。
 
 ---
 
@@ -19,8 +19,13 @@
 - **安全設定檔導出與導入（`src/preset-io.mjs` · 防注入 / RCE / 原型污染）**
   - 採用純資料格式（`$schema: "antigravity-holiday-frost/preset/v1"`），支援 **導出 JSON**、**導入 JSON** 與 **一鍵複製**。
   - 內建多層防禦：16 KB 容量上限、控制字元與 NUL 位元組拒收、巢狀深度（≤ 4）與鍵數（≤ 64）上限、明文封鎖 `__proto__ / constructor / prototype` 原型污染、封閉式視覺白名單（忽略任何未知鍵並禁止覆寫 `injectSettingsPanel`）、嚴格 `#RRGGBB` 色彩正則防 CSS 注入、全前端 `textContent` 防 XSS，加上背景端二次正規化清洗。
+- **極簡輕量效能架構（`v1.6.0`）**
+  - **渲染與 GC 零浪費**：預設靜止態視覺結構快取（0 次/幀 `normalizeConfig` 與臨時物件配置）、`FrostCrystalRenderer` 實例級分桶陣列重用與 8-slot 精簡 LRU 快取、`SnowRidgeSimulation` 4-Bucket 透明度合併繪製（44 顆圓晶雪花僅需 ≤ 4 次 `fill()` 繪製呼叫，draw calls 降低 6–10×）。
+  - **焦點與閒置省電**：平靜飄雪節奏自動節流至 `68ms`（約 14.5fps），打字揚雪／雪爆瞬間升頻至 60fps；視窗失焦（`blur`）或隱藏時立即休眠渲染與輪詢迴圈，保留靜態積雪脊並將背景 CPU/GPU 佔用降至接近 `0%`。
+  - **OS 事件驅動零空轉背景守護**：以原生 `fs.watch` 取代每秒 `fs.statSync` 磁碟輪詢（閒置 0 次/秒 syscall），採 Lazy Bundle Build（目標皆已連線時 0 磁碟讀取與字串組裝）及自適應探測頻率（已連線 15s／斷線指數退避）。
+  - **頂層分離式 DOM 監聽**：關閉全頁 `subtree` 屬性監聽，將主題屬性監聽限定於 `<html>`/`<body>` 兩節點；`childList` 過濾純文字串流（AI 串流輸出時零掃描開銷），並快取雪脊位移避免重複 `getComputedStyle` Reflow。
 - **熱重載與一鍵線上更新（`antigravity/updater.mjs`）**
-  - 背景守護程式自動監聽 `src/engine-core.js`、`antigravity/runtime-bootstrap.js` 與 `holiday-frost.json`，檔案異動時 1 秒內自動無感熱重載（不關閉目前開啟的設定分頁，無需重啟 Antigravity）。
+  - 背景守護程式透過 OS `fs.watch` 即時監聽 `src/engine-core.js`、`antigravity/runtime-bootstrap.js` 與 `holiday-frost.json`，檔案異動時 0.3 秒內自動無感熱重載（不關閉目前開啟的設定分頁，無需重啟 Antigravity）。
   - 設定分頁內建 **「立即熱重載」**、**「檢查更新」** 與 **「更新並熱重載」**（透過 `git pull --ff-only origin main` 安全拉取更新並自動熱重載／必要時自重啟守護程式）。
 - **官方裝飾存檔 + 可展開自創主題收納區（點擊目標就地展開二級菜單）**
   - **上方「官方裝飾存檔」**：專門收錄官方推出過的節日裝飾（目前為 `winter-frost` 2026 冬日結霜 1:1，未來官方推出新節日可持續存檔），點擊該目標即可在正下方原地展開二級自訂義菜單。
@@ -65,7 +70,7 @@ npm run install:plugin
 npm run status
 ```
 
-安裝完成後，打開 Antigravity **系統設定** 即可在左側選單底部看見 **`節慶點綴 v1.1`** 分頁；完全不會在主介面左側對話欄新增多餘按鈕。
+安裝完成後，打開 Antigravity **系統設定** 即可在左側選單底部看見 **`節慶點綴 v1.6.0`** 分頁；完全不會在主介面左側對話欄新增多餘按鈕。
 
 > **共用 CDP 端口說明**：若您已安裝 `antigravity-codex-theme` 或已在 `~/.antigravity/argv.json` 啟用 `"remote-debugging-port"`，本插件會自動讀取 `DevToolsActivePort` 並共用同一個本地 CDP 端口，無需重新啟動 Antigravity。
 

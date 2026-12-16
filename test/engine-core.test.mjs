@@ -188,3 +188,34 @@ test('custom RGB, animated rainbow gradient, all corner styles/layouts, and all 
     }
   }
 });
+
+test('v1.6.0 perf: 4-bucket flake batching keeps fill draw calls <= 5 and FrostCrystalRenderer LRU bounded to 8', () => {
+  const sim = new CORE.SnowRidgeSimulation(123);
+  sim.resize(632, 124, { x: 16, y: 96, width: 600, cornerRadiusPx: 20 });
+  sim.setSnowpack(1.0, { snap: true }); // spawns full 44 flakes
+  const { palette } = CORE.resolveThemeBundle('winter-frost', 'dark');
+  const ctx = createMockCanvasContext();
+  sim.stepAndDraw(ctx, 2.0, 0.05, palette, 'flake', { ridgeStyle: 'snow-ridge', gradient: null });
+
+  assert.ok(ctx.counts.arc >= 30, `Expected >= 30 active flakes drawn, got ${ctx.counts.arc}`);
+  assert.ok(
+    ctx.counts.fill <= 5,
+    `Expected batched 4-bucket flake fills + 1 ridge fill <= 5, got ${ctx.counts.fill}`
+  );
+
+  // Verify LRU cache bound <= 8 and lazy geometry skipping unused stars for frost-ferns
+  const renderer = new CORE.FrostCrystalRenderer();
+  for (let i = 0; i < 12; i++) {
+    renderer.render({
+      ctx: createMockCanvasContext(),
+      width: 300 + i * 18,
+      height: 110,
+      growth: 1,
+      palette,
+      cornerStyle: 'frost-ferns'
+    });
+  }
+  assert.ok(renderer._speckCache.size <= 8, `Expected speck LRU <= 8, got ${renderer._speckCache.size}`);
+  assert.ok(renderer._fernCache.size <= 8, `Expected fern LRU <= 8, got ${renderer._fernCache.size}`);
+  assert.equal(renderer._starCache.size, 0, 'Expected star cache untouched for frost-ferns style');
+});
