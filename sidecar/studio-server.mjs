@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url';
 import { DEFAULT_CONFIG, THEME_CATALOG } from '../src/config.mjs';
 import { readConfig, writeConfig, resolveConfigPath } from '../src/config-store.mjs';
 import { probeActiveTargets } from '../antigravity/cdp-discovery.mjs';
+import { createCdpBridge } from '../antigravity/cdp-bridge.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -505,9 +506,17 @@ function renderStudioHtml({ csrfToken, isSidebar }) {
 </html>`;
 }
 
-export function createStudioServer({ configPath = resolveConfigPath(), authToken = '' } = {}) {
+export function createStudioServer({
+  configPath = resolveConfigPath(),
+  authToken = '',
+  enableCdp = false
+} = {}) {
   const token = authToken || crypto.randomBytes(24).toString('hex');
   const engineSrc = fs.readFileSync(ENGINE_CORE_PATH, 'utf8');
+  const cdpBridge = enableCdp ? createCdpBridge({ configPath }) : null;
+  if (cdpBridge) {
+    cdpBridge.start();
+  }
 
   const server = http.createServer(async (req, res) => {
     try {
@@ -547,11 +556,22 @@ export function createStudioServer({ configPath = resolveConfigPath(), authToken
       }
 
       if (method === 'GET' && pathname === '/api/status') {
+        const bridgeStatus = cdpBridge ? cdpBridge.getStatus() : null;
+        if (bridgeStatus && bridgeStatus.port) {
+          sendJson(res, 200, {
+            cdpPort: bridgeStatus.port,
+            cdpSource: bridgeStatus.source,
+            targetCount: bridgeStatus.connectedTargets,
+            managedBridge: true
+          });
+          return;
+        }
         const probe = await probeActiveTargets();
         sendJson(res, 200, {
           cdpPort: probe.port,
           cdpSource: probe.source,
-          targetCount: probe.targets.length
+          targetCount: probe.targets.length,
+          managedBridge: Boolean(cdpBridge)
         });
         return;
       }
@@ -564,6 +584,9 @@ export function createStudioServer({ configPath = resolveConfigPath(), authToken
         }
         const body = await readJsonBody(req);
         const saved = writeConfig(body, configPath);
+        if (cdpBridge) {
+          await cdpBridge.broadcastConfig(saved);
+        }
         sendJson(res, 200, { ok: true, config: saved });
         return;
       }
@@ -574,7 +597,11 @@ export function createStudioServer({ configPath = resolveConfigPath(), authToken
     }
   });
 
-  return { server, token };
+  server.on('close', () => {
+    cdpBridge?.stop();
+  });
+
+  return { server, token, cdpBridge };
 }
 
 function resolvePortFromEnvOrArgs(argv = process.argv.slice(2)) {
@@ -594,9 +621,18 @@ function resolvePortFromEnvOrArgs(argv = process.argv.slice(2)) {
 
 const isEntrypoint = process.argv[1] && path.resolve(process.argv[1]) === __filename;
 if (isEntrypoint) {
-  const port = resolvePortFromEnvOrArgs();
+  const argv = process.argv.slice(2);
+  const port = resolvePortFromEnvOrArgs(argv);
   const envToken = (process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN || '').trim();
-  const { server } = createStudioServer({ authToken: envToken });
+  const enableCdp = argv.includes('--with-cdp') || process.env.AG_HOLIDAY_FROST_WITH_CDP === '1';
+  const { server, cdpBridge } = createStudioServer({ authToken: envToken, enableCdp });
+  const shutdown = () => {
+    cdpBridge?.stop();
+    server.close(() => process.exit(0));
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+  process.on('unhandledRejection', () => {});
   server.listen(port, LOOPBACK_HOST, () => {
     const addr = server.address();
     const boundPort = typeof addr === 'object' && addr ? addr.port : port;

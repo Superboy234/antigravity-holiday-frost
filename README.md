@@ -30,14 +30,12 @@
 ```mermaid
 flowchart LR
   Config["~/.gemini/antigravity/holiday-frost.json"]
-  Studio["Official Sidecar Web-UI<br/>(Holiday Frost Studio)"]
-  Daemon["Zero-Dep CDP Daemon<br/>(antigravity/cdp-daemon.mjs)"]
+  Studio["Managed Official Sidecar<br/>(Holiday Frost Studio + Built-in CDP Bridge)"]
   Renderer["Antigravity Renderer<br/>(runtime-bootstrap.js + engine-core.js)"]
   Demo["Standalone Demo / Userscript<br/>(demo/index.html)"]
 
-  Studio <-->|"讀寫與 CSRF 保護 API"| Config
-  Daemon <-->|"檔案熱監聽 + Runtime.addBinding 回寫"| Config
-  Daemon -->|"本地 CDP WebSocket (無檔案修補)"| Renderer
+  Studio <-->|"CSRF 保護設定 API + 0ms 熱同步"| Config
+  Studio <-->|"本地 CDP WebSocket (無檔案修補 / 隨 App 同起同關)"| Renderer
   Demo -.->|"共用同一核心引擎"| Renderer
 ```
 
@@ -60,22 +58,18 @@ cd antigravity-holiday-frost
 # 檢查本機 Antigravity CDP 端點與狀態
 npm run status
 
-# 一鍵安裝官方 Sidecar Studio（左側欄面板）+ 啟動主視窗 CDP 注入守護程式
+# 一鍵安裝一體化官方 Sidecar 插件（內建左側欄 Studio 面板 + 託管 CDP 即時注入，免額外背景常駐程序）
 npm run install:all
-
-# （可選）加上開機自動啟動
-node antigravity/install.mjs install --all --autostart
 ```
 
-也可以單獨選擇其中一種模式：
+也可以單獨使用獨立 CLI 模式（不安裝 Sidecar）：
 
 ```bash
-# 只安裝官方 Sidecar 控制與預覽面板（~/.gemini/config/plugins/antigravity-holiday-frost）
-npm run install:sidecar
-
-# 只啟動主視窗即時注入（或單次注入測試）
-npm run install:cdp
+# 單次注入測試（不常駐）
 npm run once
+
+# 啟動獨立背景 CDP 守護程式（可加 --autostart 註冊開機自動啟動）
+npm run install:cdp
 ```
 
 > **提示**：主視窗即時注入需要 Antigravity 開啟本地 CDP 端口（若您已安裝 `antigravity-codex-theme` 或已在 `~/.antigravity/argv.json` 設定 `"remote-debugging-port": 9222`，本工具會自動偵測並直接共用同一個端口，無需重新啟動 App）。

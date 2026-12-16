@@ -192,10 +192,9 @@ function installSidecarPlugin() {
   }
   const dstAg = path.join(dstPlugin, 'antigravity');
   fs.mkdirSync(dstAg, { recursive: true });
-  fs.copyFileSync(
-    path.join(REPO_ROOT, 'antigravity', 'cdp-discovery.mjs'),
-    path.join(dstAg, 'cdp-discovery.mjs')
-  );
+  for (const file of ['cdp-discovery.mjs', 'cdp-bridge.mjs', 'runtime-bootstrap.js']) {
+    fs.copyFileSync(path.join(REPO_ROOT, 'antigravity', file), path.join(dstAg, file));
+  }
 
   // Materialize sidecar.json from template with local Node executable & server path
   const templatePath = path.join(srcSidecar, 'sidecars', 'studio', 'sidecar.json.template');
@@ -204,11 +203,11 @@ function installSidecarPlugin() {
 
   const tpl = JSON.parse(fs.readFileSync(templatePath, 'utf8'));
   tpl.command = process.execPath;
-  tpl.args = [path.join(dstServerDir, 'studio-server.mjs')];
+  tpl.args = [path.join(dstServerDir, 'studio-server.mjs'), '--with-cdp'];
   fs.writeFileSync(outSidecarJson, JSON.stringify(tpl, null, 2) + '\n', 'utf8');
 
-  console.log(`[holiday-frost] Installed official Sidecar Studio plugin -> ${dstPlugin}`);
-  console.log('[holiday-frost] Restart Antigravity or reload plugins to see "Holiday Frost Studio" in the sidebar.');
+  console.log(`[holiday-frost] Installed unified Sidecar Studio + live CDP bridge -> ${dstPlugin}`);
+  console.log('[holiday-frost] Antigravity manages the sidecar lifecycle automatically (no extra background daemon needed).');
 }
 
 function uninstallSidecarPlugin() {
@@ -225,12 +224,28 @@ async function printStatus() {
   const cfg = readConfig(cfgPath);
   const pid = readRunningDaemonPid();
   const probe = await probeActiveTargets();
-  const sidecarInstalled = fs.existsSync(path.join(SIDECAR_PLUGIN_DIR, 'sidecars', 'studio', 'sidecar.json'));
+  const sidecarJsonPath = path.join(SIDECAR_PLUGIN_DIR, 'sidecars', 'studio', 'sidecar.json');
+  const sidecarInstalled = fs.existsSync(sidecarJsonPath);
+  let sidecarHasCdp = false;
+  if (sidecarInstalled) {
+    try {
+      const sj = JSON.parse(fs.readFileSync(sidecarJsonPath, 'utf8'));
+      sidecarHasCdp = Array.isArray(sj.args) && sj.args.includes('--with-cdp');
+    } catch {}
+  }
 
   console.log('=== Antigravity Holiday Frost Status ===');
   console.log(`Config file     : ${cfgPath} (${fs.existsSync(cfgPath) ? 'exists' : 'using defaults'})`);
   console.log(`Enabled / Theme : ${cfg.enabled ? 'ON' : 'OFF'} / ${cfg.theme}`);
-  console.log(`CDP daemon      : ${pid ? `running (PID ${pid})` : 'stopped'}`);
+  console.log(
+    `Live CDP bridge : ${
+      pid
+        ? `standalone daemon running (PID ${pid})`
+        : sidecarHasCdp
+          ? 'managed inside official Sidecar plugin'
+          : 'stopped'
+    }`
+  );
   console.log(
     `CDP endpoint    : ${probe.port ? `127.0.0.1:${probe.port} (${probe.source}, ${probe.targets.length} page target(s))` : 'not detected'}`
   );
@@ -240,9 +255,11 @@ async function printStatus() {
 async function main() {
   const args = process.argv.slice(2);
   const cmd = args[0] || 'status';
-  const wantAll = args.includes('--all') || (!args.includes('--cdp') && !args.includes('--sidecar'));
-  const wantCdp = wantAll || args.includes('--cdp');
-  const wantSidecar = wantAll || args.includes('--sidecar');
+  const explicitCdp = args.includes('--cdp');
+  const explicitSidecar = args.includes('--sidecar');
+  const wantAll = args.includes('--all') || (!explicitCdp && !explicitSidecar);
+  const wantSidecar = wantAll || explicitSidecar;
+  const wantStandaloneCdp = explicitCdp;
   const wantAutostart = args.includes('--autostart');
 
   if (cmd === 'status') {
@@ -257,8 +274,10 @@ async function main() {
     }
     if (wantSidecar) {
       installSidecarPlugin();
+      // Immediately inject into any already-open window while Antigravity reloads the sidecar
+      spawnSync(process.execPath, [DAEMON_SCRIPT, '--once', '--quiet'], { stdio: 'ignore' });
     }
-    if (wantCdp) {
+    if (wantStandaloneCdp) {
       startDaemonDetached();
       if (wantAutostart) installAutostart();
       await waitForDaemonPid(1500);
@@ -268,14 +287,14 @@ async function main() {
   }
 
   if (cmd === 'uninstall') {
-    if (wantCdp) {
+    if (wantAll || explicitCdp) {
       stopDaemon();
       removeAutostart();
-      spawnSync(process.execPath, [DAEMON_SCRIPT, '--uninstall-live'], { stdio: 'inherit' });
     }
     if (wantSidecar) {
       uninstallSidecarPlugin();
     }
+    spawnSync(process.execPath, [DAEMON_SCRIPT, '--uninstall-live'], { stdio: 'inherit' });
     return;
   }
 
