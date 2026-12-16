@@ -3,7 +3,7 @@
 永久保留 Antigravity 原版 **「節慶點綴（Seasonal Touches）」** 結霜與頂部飄雪特效——突破 1 月 1 日到期鎖定，即使未來更新被官方從 App 移除也能無縫接手。
 
 > **與 `antigravity-codex-theme` 同款零側欄干擾架構 · 零二進位修改 · 零外部 npm 依賴（Node.js ≥ 22）**
-> 預設**不佔用左側對話列表**，只以靜默背景常駐守護程式（Windows `HKCU\...\Run` + 靜默 `.vbs` / macOS LaunchAgent / Linux systemd user）共用本地 CDP 端口，並在 Antigravity **系統設定側邊欄** 整合與 `Codex 主题` 像素對齊的 **`節慶點綴 v1.3.1`** 分頁，支援原始碼變更自動熱重載與設定頁內一鍵檢查／拉取 GitHub 更新。
+> 預設**不佔用左側對話列表**，只以靜默背景常駐守護程式（Windows `HKCU\...\Run` + 靜默 `.vbs` / macOS LaunchAgent / Linux systemd user）共用本地 CDP 端口，並在 Antigravity **系統設定側邊欄** 整合貼合 Antigravity 原生視覺風格的 **`節慶點綴 v1.4.0`** 分頁（內建常駐即時預覽框、官方裝飾存檔與可展開自創主題），支援原始碼變更自動熱重載與設定頁內一鍵檢查／拉取 GitHub 更新。
 
 ---
 

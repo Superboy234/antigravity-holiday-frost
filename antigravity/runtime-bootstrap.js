@@ -1,11 +1,13 @@
 /**
- * Antigravity Holiday Frost — Native-Style Renderer Runtime (antigravity/runtime-bootstrap.js)
- * Version 1.3.1
+ * Antigravity Holiday Frost — Native Antigravity-Styled Renderer Runtime (antigravity/runtime-bootstrap.js)
+ * Version 1.4.0
  *
- * Clean accordion 2-level menu layout:
- *   - Top section:    Official Seasonal Archive (click any archived official effect to expand its inline Level-2 customization menu)
- *   - Bottom section: Collapsible Custom Themes container (click any custom theme to apply & expand its inline Level-2 customization menu)
- *   - Footer:         Compact hot-reload & GitHub update controls
+ * UI crafted to match Antigravity's native Settings visual language:
+ *   - Borderless airy section headers, 1px hairline dividers, pill controls, blue-glow selection cards
+ *   - Persistent live Antigravity-style composer preview (zero flicker across tabs/toggles/sliders)
+ *   - Top section:    Official Seasonal Archive (click target to expand inline Level-2 drawer)
+ *   - Bottom section: Collapsible Custom Themes group (click target to apply & expand inline Level-2 drawer)
+ *   - Footer:         Hairline live hot-reload & GitHub update row
  */
 (function initHolidayFrostRuntime(globalScope) {
   'use strict';
@@ -58,7 +60,6 @@
     ['none', '僅飄落（無堆積）']
   ]);
 
-  // Preserve open UI state across hot-reloads
   let prevUiState = null;
   if (globalScope[RUNTIME_KEY] && typeof globalScope[RUNTIME_KEY].destroy === 'function') {
     try {
@@ -82,9 +83,9 @@
   let buildMeta = { ...INITIAL_META };
   const initialReloadMsg =
     buildMeta.lastReloadReason === 'git-update'
-      ? `已更新至 v${buildMeta.version || CORE.version} (${buildMeta.commit || ''}) 並完成熱重載 ✓`
+      ? `已更新至 v${buildMeta.version || CORE.version} (${buildMeta.commit || ''}) 並完成熱重載`
       : buildMeta.lastReloadReason === 'manual'
-        ? `已完成熱重載 (#${buildMeta.hotReloadCount || 1}) ✓`
+        ? `已完成熱重載 (#${buildMeta.hotReloadCount || 1})`
         : '';
   let updateState = {
     checking: false,
@@ -107,18 +108,21 @@
   let domObserver = null;
   let lastDetectedCtxPct = null;
 
-  // Inline 2-level accordion UI state
   let settingsTabOpen = Boolean(prevUiState?.settingsTabOpen);
   let expandedTargetId = prevUiState?.expandedTargetId ?? null;
-  let activeDrawerTab = prevUiState?.activeDrawerTab || 'color'; // 'color' | 'style' | 'interact'
+  let activeDrawerTab = prevUiState?.activeDrawerTab || 'color';
   let customSectionOpen =
     prevUiState?.customSectionOpen !== undefined
       ? Boolean(prevUiState.customSectionOpen)
-      : (CORE.THEMES[config.theme]?.source === 'custom');
+      : CORE.THEMES[config.theme]?.source === 'custom';
+  let previewSurfaceOverride = prevUiState?.previewSurfaceOverride || 'auto'; // 'auto' | 'dark' | 'light'
 
   let activeDlg = null;
   let activeSidebar = null;
   let boundSidebarClick = null;
+  let previewController = null;
+  let previewStageEl = null;
+  let controlsHostEl = null;
 
   function isChineseUi() {
     const lang = (document.documentElement?.lang || navigator.language || '').toLowerCase();
@@ -171,7 +175,9 @@
 ${hideNative}
 ${alignNativeSnowOnCodex}
 
-/* Settings sidebar entry — pixel-aligned with native items & Codex Theme */
+/* =====================================================================
+ * Settings sidebar entry — pixel-aligned with native & Codex Theme
+ * ===================================================================== */
 #${SETTINGS_NAV_WRAP_ID} {
   position: relative;
   margin: 0 8px;
@@ -233,15 +239,24 @@ ${alignNativeSnowOnCodex}
   flex-shrink: 0;
 }
 
-/* Right pane */
+/* =====================================================================
+ * Native Antigravity Settings Right Pane Aesthetic
+ * ===================================================================== */
 #${SETTINGS_PANE_ID} {
+  --hf-line: var(--border, rgba(148, 163, 184, 0.14));
+  --hf-surface: rgba(148, 163, 184, 0.045);
+  --hf-surface-hover: rgba(148, 163, 184, 0.085);
+  --hf-pill-bg: var(--secondary, rgba(148, 163, 184, 0.1));
+  --hf-pill-active: var(--card, rgba(255, 255, 255, 0.14));
+  --hf-sel-border: rgba(59, 130, 246, 0.56);
+  --hf-sel-bg: rgba(59, 130, 246, 0.09);
   display: none;
   width: 100%;
   height: 100%;
   overflow-y: auto;
-  padding: 26px 32px 48px;
+  padding: 32px 44px 56px;
   color: var(--foreground, inherit);
-  font-family: inherit;
+  font-family: var(--font-sans, inherit);
   box-sizing: border-box;
 }
 [data-ag-hf-settings-open="1"] [data-ag-hf-right-pane="1"] > :not(#${SETTINGS_PANE_ID}) {
@@ -251,254 +266,451 @@ ${alignNativeSnowOnCodex}
   display: block !important;
 }
 
-#${SETTINGS_PANE_ID} .ag-hf-inner {
+#${SETTINGS_PANE_ID} .ag-hf-shell {
   max-width: 680px;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 16px;
-}
-#${SETTINGS_PANE_ID} .ag-hf-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  flex-wrap: wrap;
-}
-#${SETTINGS_PANE_ID} h2 {
-  margin: 0;
-  font-size: 19px;
-  font-weight: 650;
-  letter-spacing: -0.01em;
-}
-#${SETTINGS_PANE_ID} .ag-hf-sub {
-  margin: 4px 0 0;
-  font-size: 12.5px;
-  color: var(--muted-foreground, rgba(161, 161, 170, 0.85));
-}
-#${SETTINGS_PANE_ID} .ag-hf-card {
-  border: 1px solid var(--card-border, var(--border, rgba(148, 163, 184, 0.2)));
-  border-radius: 12px;
-  background: var(--card, rgba(128, 128, 128, 0.04));
-  overflow: hidden;
-}
-#${SETTINGS_PANE_ID} .ag-hf-card-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 10px 16px;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--muted-foreground, rgba(161, 161, 170, 0.86));
-  border-bottom: 1px solid var(--border, rgba(148, 163, 184, 0.14));
-}
-#${SETTINGS_PANE_ID} .ag-hf-collapse-btn {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  width: 100%;
-  padding: 11px 16px;
-  border: none;
-  background: transparent;
-  color: var(--muted-foreground, rgba(161, 161, 170, 0.88));
-  font-family: inherit;
-  font-size: 12.5px;
-  font-weight: 600;
-  cursor: pointer;
-  text-align: left;
-  transition: background-color 120ms ease;
-}
-#${SETTINGS_PANE_ID} .ag-hf-collapse-btn:hover {
-  background: var(--muted, rgba(128, 128, 128, 0.06));
-  color: var(--foreground, inherit);
-}
-#${SETTINGS_PANE_ID} .ag-hf-collapse-btn[data-open="true"] {
-  border-bottom: 1px solid var(--border, rgba(148, 163, 184, 0.14));
+  gap: 28px;
 }
 
-/* Target item row + inline expandable Level-2 drawer */
-#${SETTINGS_PANE_ID} .ag-hf-item + .ag-hf-item {
-  border-top: 1px solid var(--border, rgba(148, 163, 184, 0.14));
+/* Page header (mirrors Antigravity "常规设置" title hierarchy) */
+#${SETTINGS_PANE_ID} .ag-hf-page-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
 }
-#${SETTINGS_PANE_ID} .ag-hf-target-row {
+#${SETTINGS_PANE_ID} .ag-hf-page-title {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: -0.015em;
+  color: var(--foreground, inherit);
+}
+#${SETTINGS_PANE_ID} .ag-hf-page-desc {
+  margin: 6px 0 0;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--muted-foreground, rgba(161, 161, 170, 0.85));
+}
+
+/* Live Preview Stage — mirrors real Antigravity bottom composer */
+#${SETTINGS_PANE_ID} .ag-hf-preview-stage {
+  position: relative;
+  border-radius: 14px;
+  border: 1px solid var(--hf-line);
+  padding: 78px 24px 20px;
+  background: radial-gradient(circle at 50% 0%, rgba(96, 165, 250, 0.06), transparent 65%), var(--hf-surface);
+  transition: background-color 180ms ease;
+}
+#${SETTINGS_PANE_ID} .ag-hf-preview-stage[data-preview-surface="dark"] {
+  background: radial-gradient(circle at 50% 0%, rgba(96, 165, 250, 0.08), transparent 65%), #141416;
+  color: #f4f4f5;
+  border-color: rgba(255, 255, 255, 0.08);
+}
+#${SETTINGS_PANE_ID} .ag-hf-preview-stage[data-preview-surface="light"] {
+  background: radial-gradient(circle at 50% 0%, rgba(59, 130, 246, 0.07), transparent 65%), #f3f5f8;
+  color: #0f172a;
+  border-color: rgba(15, 23, 42, 0.1);
+}
+#${SETTINGS_PANE_ID} .ag-hf-preview-toolbar {
+  position: absolute;
+  top: 10px;
+  left: 14px;
+  right: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  z-index: 4;
+}
+#${SETTINGS_PANE_ID} .ag-hf-preview-tag {
+  font-size: 11.5px;
+  font-weight: 500;
+  opacity: 0.62;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+#${SETTINGS_PANE_ID} .ag-hf-preview-outer {
+  position: relative;
+  border-radius: 21px;
+  padding: 1px;
+  background: rgba(148, 163, 184, 0.22);
+}
+#${SETTINGS_PANE_ID} .ag-hf-preview-stage[data-preview-surface="dark"] .ag-hf-preview-outer {
+  background: #262626;
+}
+#${SETTINGS_PANE_ID} .ag-hf-preview-stage[data-preview-surface="light"] .ag-hf-preview-outer {
+  background: rgba(15, 23, 42, 0.14);
+}
+#${SETTINGS_PANE_ID} .ag-hf-preview-card {
+  position: relative;
+  z-index: 1;
+  border-radius: 20px;
+  background: var(--card, #27272a);
+  color: var(--foreground, inherit);
+  padding: 11px 14px 9px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
+  transition: background-color 180ms ease, color 180ms ease;
+}
+#${SETTINGS_PANE_ID} .ag-hf-preview-stage[data-preview-surface="dark"] .ag-hf-preview-card {
+  background: #363636;
+  color: #f4f4f5;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+#${SETTINGS_PANE_ID} .ag-hf-preview-stage[data-preview-surface="light"] .ag-hf-preview-card {
+  background: #ffffff;
+  color: #0f172a;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  box-shadow: 0 3px 12px rgba(15, 23, 42, 0.06);
+}
+#${SETTINGS_PANE_ID} .ag-hf-preview-input {
+  width: 100%;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  font-size: 13.5px;
+  line-height: 1.45;
+  padding: 0;
+}
+#${SETTINGS_PANE_ID} .ag-hf-preview-input::placeholder {
+  color: inherit;
+  opacity: 0.48;
+}
+#${SETTINGS_PANE_ID} .ag-hf-preview-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 10px;
+  font-size: 11.5px;
+  opacity: 0.72;
+}
+#${SETTINGS_PANE_ID} .ag-hf-preview-send {
+  width: 24px;
+  height: 24px;
+  border-radius: 9999px;
+  border: none;
+  background: var(--primary, #3b82f6);
+  color: #ffffff;
+  font-size: 13px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: transform 120ms ease, opacity 120ms ease;
+}
+#${SETTINGS_PANE_ID} .ag-hf-preview-send:hover {
+  opacity: 0.9;
+  transform: translateY(-1px);
+}
+
+/* Native Airy Sections (title sits cleanly outside cards, matching screenshot) */
+#${SETTINGS_PANE_ID} .ag-hf-controls-host {
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+}
+#${SETTINGS_PANE_ID} .ag-hf-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+#${SETTINGS_PANE_ID} .ag-hf-sec-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+#${SETTINGS_PANE_ID} .ag-hf-sec-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--foreground, inherit);
+}
+#${SETTINGS_PANE_ID} .ag-hf-sec-sub {
+  margin: 3px 0 0;
+  font-size: 12.5px;
+  color: var(--muted-foreground, rgba(161, 161, 170, 0.82));
+}
+
+/* Official & Custom Target Selection Cards (mirrors "知识工作 / 软件工程" blue-glow card) */
+#${SETTINGS_PANE_ID} .ag-hf-card-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+#${SETTINGS_PANE_ID} .ag-hf-card-grid[data-cols="1"] {
+  grid-template-columns: minmax(0, 1fr);
+}
+#${SETTINGS_PANE_ID} .ag-hf-target-card {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   width: 100%;
-  padding: 12px 16px;
-  border: none;
-  background: transparent;
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--hf-line);
+  background: var(--hf-surface);
   color: var(--foreground, inherit);
-  cursor: pointer;
   text-align: left;
+  cursor: pointer;
   font-family: inherit;
-  transition: background-color 120ms ease;
+  transition: border-color 140ms ease, background-color 140ms ease;
 }
-#${SETTINGS_PANE_ID} .ag-hf-target-row:hover {
-  background: var(--muted, rgba(128, 128, 128, 0.07));
+#${SETTINGS_PANE_ID} .ag-hf-target-card:hover {
+  background: var(--hf-surface-hover);
+  border-color: rgba(148, 163, 184, 0.28);
 }
-#${SETTINGS_PANE_ID} .ag-hf-target-row[data-active="true"] {
-  background: rgba(96, 165, 250, 0.08);
+#${SETTINGS_PANE_ID} .ag-hf-target-card[data-active="true"] {
+  border-color: var(--hf-sel-border);
+  background: var(--hf-sel-bg);
 }
 #${SETTINGS_PANE_ID} .ag-hf-target-left {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   min-width: 0;
 }
-#${SETTINGS_PANE_ID} .ag-hf-dots {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
+#${SETTINGS_PANE_ID} .ag-hf-swatch-ring {
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
   flex-shrink: 0;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
 }
-#${SETTINGS_PANE_ID} .ag-hf-dot {
-  width: 9px;
-  height: 9px;
-  border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.25);
+#${SETTINGS_PANE_ID} .ag-hf-target-title {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--foreground, inherit);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+#${SETTINGS_PANE_ID} .ag-hf-target-desc {
+  font-size: 12px;
+  color: var(--muted-foreground, rgba(161, 161, 170, 0.82));
+  margin-top: 2px;
 }
 #${SETTINGS_PANE_ID} .ag-hf-target-right {
   display: inline-flex;
   align-items: center;
   gap: 8px;
   flex-shrink: 0;
-  font-size: 12px;
-  color: var(--muted-foreground, rgba(161, 161, 170, 0.85));
-}
-#${SETTINGS_PANE_ID} .ag-hf-badge {
-  padding: 2px 7px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 500;
-  border: 1px solid var(--border, rgba(148, 163, 184, 0.24));
-  background: var(--secondary, rgba(128, 128, 128, 0.1));
-  color: var(--secondary-foreground, inherit);
-}
-#${SETTINGS_PANE_ID} .ag-hf-badge-active {
-  border-color: rgba(96, 165, 250, 0.45);
-  background: rgba(96, 165, 250, 0.14);
-  color: var(--foreground, inherit);
+  color: var(--muted-foreground, rgba(161, 161, 170, 0.8));
 }
 #${SETTINGS_PANE_ID} .ag-hf-chev {
   display: inline-block;
   font-size: 12px;
-  opacity: 0.72;
-  transition: transform 140ms ease;
+  transition: transform 150ms ease;
 }
 #${SETTINGS_PANE_ID} .ag-hf-chev[data-open="true"] {
   transform: rotate(90deg);
 }
 
-/* Inline Level-2 menu drawer directly under clicked target */
-#${SETTINGS_PANE_ID} .ag-hf-drawer {
-  border-top: 1px solid var(--border, rgba(148, 163, 184, 0.14));
-  background: var(--background, rgba(0, 0, 0, 0.12));
-  padding: 12px 16px 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-#${SETTINGS_PANE_ID} .ag-hf-drawer-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-#${SETTINGS_PANE_ID} .ag-hf-seg {
+/* Native subtle disclosure toggle (mirrors "高级选项 ›") */
+#${SETTINGS_PANE_ID} .ag-hf-disclosure {
   display: inline-flex;
-  padding: 2px;
-  border-radius: 8px;
-  background: var(--secondary, rgba(128, 128, 128, 0.12));
-  border: 1px solid var(--border, rgba(148, 163, 184, 0.18));
-  gap: 2px;
-}
-#${SETTINGS_PANE_ID} .ag-hf-seg button {
-  padding: 4px 10px;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0;
   border: none;
-  border-radius: 6px;
   background: transparent;
-  color: var(--muted-foreground, inherit);
-  font-size: 12px;
+  color: var(--foreground, inherit);
+  font-family: inherit;
+  font-size: 14px;
   font-weight: 500;
   cursor: pointer;
 }
-#${SETTINGS_PANE_ID} .ag-hf-seg button[data-active="true"] {
-  background: var(--card, var(--background, #27272a));
-  color: var(--foreground, inherit);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+#${SETTINGS_PANE_ID} .ag-hf-disclosure:hover {
+  opacity: 0.85;
+}
+#${SETTINGS_PANE_ID} .ag-hf-count-pill {
+  font-size: 11px;
+  padding: 1px 8px;
+  border-radius: 9999px;
+  background: var(--hf-pill-bg);
+  color: var(--muted-foreground, inherit);
+  font-weight: 500;
 }
 
-#${SETTINGS_PANE_ID} .ag-hf-drawer-body {
-  border: 1px solid var(--border, rgba(148, 163, 184, 0.14));
-  border-radius: 10px;
-  background: var(--card, rgba(128, 128, 128, 0.04));
-  overflow: hidden;
+/* Inline Level-2 Drawer (opens cleanly right below clicked target) */
+#${SETTINGS_PANE_ID} .ag-hf-drawer {
+  border-radius: 12px;
+  border: 1px solid var(--hf-line);
+  background: var(--hf-surface);
+  padding: 16px 20px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+#${SETTINGS_PANE_ID} .ag-hf-drawer-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--hf-line);
+}
+#${SETTINGS_PANE_ID} .ag-hf-drawer-title {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--muted-foreground, rgba(161, 161, 170, 0.9));
+}
+
+/* Native Pill Segmented Control (mirrors "排队等待 | 立即发送") */
+#${SETTINGS_PANE_ID} .ag-hf-seg {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px;
+  border-radius: 9999px;
+  background: var(--hf-pill-bg);
+  border: 1px solid var(--hf-line);
+  gap: 2px;
+}
+#${SETTINGS_PANE_ID} .ag-hf-seg button {
+  padding: 4px 12px;
+  border: none;
+  border-radius: 9999px;
+  background: transparent;
+  color: var(--muted-foreground, inherit);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+#${SETTINGS_PANE_ID} .ag-hf-seg button[data-active="true"] {
+  background: var(--hf-pill-active);
+  color: var(--foreground, inherit);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
+}
+
+/* Native Hairline List Rows (mirrors "本机 / 远程" & "排队消息 / 发送消息") */
+#${SETTINGS_PANE_ID} .ag-hf-list {
+  display: flex;
+  flex-direction: column;
 }
 #${SETTINGS_PANE_ID} .ag-hf-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
-  padding: 10px 14px;
+  gap: 18px;
+  padding: 12px 0;
 }
 #${SETTINGS_PANE_ID} .ag-hf-row + .ag-hf-row {
-  border-top: 1px solid var(--border, rgba(148, 163, 184, 0.11));
+  border-top: 1px solid var(--hf-line);
 }
 #${SETTINGS_PANE_ID} .ag-hf-label {
-  font-size: 13px;
+  font-size: 13.5px;
   font-weight: 500;
   color: var(--foreground, inherit);
 }
 #${SETTINGS_PANE_ID} .ag-hf-desc {
-  font-size: 11.5px;
-  color: var(--muted-foreground, rgba(161, 161, 170, 0.82));
+  font-size: 12px;
+  color: var(--muted-foreground, rgba(161, 161, 170, 0.8));
   margin-top: 2px;
+  line-height: 1.4;
 }
 #${SETTINGS_PANE_ID} .ag-hf-mono {
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
   font-size: 11.5px;
 }
+
+/* Pill buttons & Pill selects (mirrors "全自动放行 (Turbo) ▾" & "更改") */
+#${SETTINGS_PANE_ID} .ag-hf-pill-btn {
+  padding: 5px 13px;
+  border-radius: 9999px;
+  border: 1px solid var(--hf-line);
+  background: var(--hf-pill-bg);
+  color: var(--foreground, inherit);
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  transition: background-color 120ms ease, border-color 120ms ease, opacity 120ms ease;
+}
+#${SETTINGS_PANE_ID} .ag-hf-pill-btn:hover:not(:disabled) {
+  background: var(--hf-surface-hover);
+  border-color: rgba(148, 163, 184, 0.34);
+}
+#${SETTINGS_PANE_ID} .ag-hf-pill-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+#${SETTINGS_PANE_ID} .ag-hf-pill-btn-primary {
+  border-color: var(--hf-sel-border);
+  background: var(--hf-sel-bg);
+}
+#${SETTINGS_PANE_ID} .ag-hf-pill-btn-sm {
+  padding: 3px 10px;
+  font-size: 11.5px;
+}
+#${SETTINGS_PANE_ID} select {
+  padding: 5px 12px;
+  border-radius: 9999px;
+  border: 1px solid var(--hf-line);
+  background: var(--hf-pill-bg);
+  color: var(--foreground, inherit);
+  font-family: inherit;
+  font-size: 12px;
+  outline: none;
+  cursor: pointer;
+}
+#${SETTINGS_PANE_ID} select:hover {
+  border-color: rgba(148, 163, 184, 0.34);
+}
+#${SETTINGS_PANE_ID} input[type="range"] {
+  width: 156px;
+  accent-color: var(--primary, #3b82f6);
+  cursor: pointer;
+}
+
+/* Color controls */
 #${SETTINGS_PANE_ID} .ag-hf-color-ctl {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
 }
 #${SETTINGS_PANE_ID} input[type="color"] {
-  width: 28px;
-  height: 22px;
+  width: 26px;
+  height: 26px;
   padding: 0;
-  border: 1px solid var(--border, rgba(148, 163, 184, 0.3));
-  border-radius: 6px;
+  border: 1px solid var(--hf-line);
+  border-radius: 9999px;
   background: transparent;
   cursor: pointer;
+  overflow: hidden;
+}
+#${SETTINGS_PANE_ID} input[type="color"]::-webkit-color-swatch-wrapper {
+  padding: 0;
+}
+#${SETTINGS_PANE_ID} input[type="color"]::-webkit-color-swatch {
+  border: none;
+  border-radius: 9999px;
 }
 #${SETTINGS_PANE_ID} .ag-hf-hex-input {
-  width: 74px;
-  padding: 3px 6px;
-  border-radius: 6px;
-  border: 1px solid var(--border, rgba(148, 163, 184, 0.28));
-  background: var(--secondary, rgba(128, 128, 128, 0.1));
+  width: 76px;
+  padding: 4px 10px;
+  border-radius: 9999px;
+  border: 1px solid var(--hf-line);
+  background: var(--hf-pill-bg);
   color: var(--foreground, inherit);
   font-family: var(--font-mono, ui-monospace, monospace);
   font-size: 11.5px;
+  text-align: center;
   text-transform: uppercase;
-}
-#${SETTINGS_PANE_ID} input[type="range"] {
-  width: 144px;
-  accent-color: var(--primary, #60a5fa);
-}
-#${SETTINGS_PANE_ID} select {
-  padding: 4px 8px;
-  border-radius: 7px;
-  border: 1px solid var(--border, rgba(148, 163, 184, 0.28));
-  background: var(--secondary, rgba(128, 128, 128, 0.12));
-  color: var(--foreground, inherit);
-  font-size: 12px;
   outline: none;
 }
 
@@ -506,8 +718,8 @@ ${alignNativeSnowOnCodex}
 #${SETTINGS_PANE_ID} .ag-hf-switch {
   position: relative;
   display: inline-flex;
-  width: 34px;
-  height: 19px;
+  width: 36px;
+  height: 20px;
   flex-shrink: 0;
   cursor: pointer;
 }
@@ -520,7 +732,7 @@ ${alignNativeSnowOnCodex}
 #${SETTINGS_PANE_ID} .ag-hf-track {
   position: absolute;
   inset: 0;
-  border-radius: 999px;
+  border-radius: 9999px;
   background: rgba(128, 128, 128, 0.34);
   transition: background-color 150ms ease;
 }
@@ -529,9 +741,9 @@ ${alignNativeSnowOnCodex}
   position: absolute;
   top: 2px;
   left: 2px;
-  width: 15px;
-  height: 15px;
-  border-radius: 999px;
+  width: 16px;
+  height: 16px;
+  border-radius: 9999px;
   background: #ffffff;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
   transition: transform 150ms ease;
@@ -540,37 +752,14 @@ ${alignNativeSnowOnCodex}
   background: var(--primary, #3b82f6);
 }
 #${SETTINGS_PANE_ID} .ag-hf-switch input:checked + .ag-hf-track::after {
-  transform: translateX(15px);
+  transform: translateX(16px);
 }
 
 #${SETTINGS_PANE_ID} .ag-hf-actions {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-}
-#${SETTINGS_PANE_ID} .ag-hf-btn {
-  padding: 5px 10px;
-  border-radius: 7px;
-  border: 1px solid var(--border, rgba(148, 163, 184, 0.28));
-  background: var(--secondary, rgba(128, 128, 128, 0.1));
-  color: var(--foreground, inherit);
-  cursor: pointer;
-  font-size: 12px;
-  font-weight: 500;
-  transition: background-color 120ms ease, border-color 120ms ease, opacity 120ms ease;
-}
-#${SETTINGS_PANE_ID} .ag-hf-btn:hover:not(:disabled) {
-  border-color: var(--primary, #60a5fa);
-  background: rgba(96, 165, 250, 0.14);
-}
-#${SETTINGS_PANE_ID} .ag-hf-btn:disabled {
-  opacity: 0.48;
-  cursor: not-allowed;
-}
-#${SETTINGS_PANE_ID} .ag-hf-btn-primary {
-  border-color: var(--primary, #60a5fa);
-  background: rgba(96, 165, 250, 0.2);
 }
 
 /* Snow ridge right-click quick menu */
@@ -613,7 +802,29 @@ ${alignNativeSnowOnCodex}
 `;
   }
 
-  function persistConfig(nextPartial, pushToHost = true, rerenderPane = true) {
+  function destroyPreviewController() {
+    if (previewController) {
+      try {
+        previewController.destroy();
+      } catch {}
+      previewController = null;
+    }
+    previewStageEl = null;
+    controlsHostEl = null;
+  }
+
+  function syncPreviewController() {
+    if (!previewController) return;
+    previewController.updateConfig({
+      ...config,
+      followContextUsage: false,
+      showDismissButton: false
+    });
+    previewController.setSnowpack(config.snowpackLevel, { snap: false });
+    previewController.refreshTheme();
+  }
+
+  function persistConfig(nextPartial, pushToHost = true, rerenderControls = true) {
     config = CORE.normalizeConfig({ ...config, ...(nextPartial || {}) });
     try {
       globalScope.localStorage?.setItem(STORAGE_KEY, JSON.stringify(config));
@@ -627,8 +838,9 @@ ${alignNativeSnowOnCodex}
 
     ensureStyleTag();
     applyConfigToAll();
-    if (settingsTabOpen && rerenderPane) {
-      renderSettingsPane();
+    syncPreviewController();
+    if (settingsTabOpen && rerenderControls) {
+      renderControlsSection();
     }
   }
 
@@ -827,10 +1039,13 @@ ${alignNativeSnowOnCodex}
   }
 
   // ============================================================================
-  // Inline 2-Level Accordion Settings UI
+  // Native Antigravity-Styled Settings UI (Persistent Preview + Inline 2-Level Menu)
   // ============================================================================
   function setSettingsTabOpen(open) {
     settingsTabOpen = Boolean(open);
+    if (!settingsTabOpen) {
+      destroyPreviewController();
+    }
     if (activeDlg && activeDlg.isConnected) {
       if (settingsTabOpen) {
         activeDlg.setAttribute('data-ag-hf-settings-open', '1');
@@ -841,12 +1056,14 @@ ${alignNativeSnowOnCodex}
       }
     }
     if (settingsTabOpen) {
-      renderSettingsPane();
+      ensureSettingsPaneShell();
+      renderControlsSection();
     }
   }
 
   function cleanupSettingsUi() {
     settingsTabOpen = false;
+    destroyPreviewController();
     if (activeSidebar && boundSidebarClick) {
       try {
         activeSidebar.removeEventListener('click', boundSidebarClick, true);
@@ -878,7 +1095,153 @@ ${alignNativeSnowOnCodex}
     return label;
   }
 
-  function addSwitchRow(container, label, desc, key, extraOnTrue = null) {
+  function ensureSettingsPaneShell() {
+    const pane = document.getElementById(SETTINGS_PANE_ID);
+    if (!pane) return;
+    if (controlsHostEl && pane.contains(controlsHostEl) && previewController) {
+      syncPreviewController();
+      return;
+    }
+
+    destroyPreviewController();
+    pane.innerHTML = '';
+
+    const shell = document.createElement('div');
+    shell.className = 'ag-hf-shell';
+    pane.appendChild(shell);
+
+    // 1. Page Header (mirrors native Antigravity title + subtitle + master toggle)
+    const head = document.createElement('div');
+    head.className = 'ag-hf-page-head';
+    const headLeft = document.createElement('div');
+    const h1 = document.createElement('h2');
+    h1.className = 'ag-hf-page-title';
+    h1.textContent = '節慶點綴';
+    const desc = document.createElement('p');
+    desc.className = 'ag-hf-page-desc';
+    desc.textContent = '永久存檔官方節日裝飾（突破 1 月 1 日限制），並可點選目標展開自訂配色、漸層與速度樣式。';
+    headLeft.append(h1, desc);
+
+    const masterSwitch = makeToggleSwitch(config.enabled, (val) => {
+      persistConfig({ enabled: val }, true, true);
+    });
+    masterSwitch.setAttribute('data-ag-hf-master-switch', '1');
+    head.append(headLeft, masterSwitch);
+    shell.appendChild(head);
+
+    // 2. Persistent Live Antigravity-Style Composer Preview (never flickers when switching controls!)
+    const stage = document.createElement('div');
+    stage.className = 'ag-hf-preview-stage';
+    if (previewSurfaceOverride !== 'auto') {
+      stage.setAttribute('data-preview-surface', previewSurfaceOverride);
+    }
+    previewStageEl = stage;
+
+    const toolbar = document.createElement('div');
+    toolbar.className = 'ag-hf-preview-toolbar';
+    const tag = document.createElement('span');
+    tag.className = 'ag-hf-preview-tag';
+    tag.textContent = '即時預覽 · 可直接輸入測試融霜與雪爆';
+
+    const toolBtns = document.createElement('div');
+    toolBtns.className = 'ag-hf-actions';
+
+    const surfaceBtn = document.createElement('button');
+    surfaceBtn.type = 'button';
+    surfaceBtn.className = 'ag-hf-pill-btn ag-hf-pill-btn-sm';
+    const syncSurfaceLabel = () => {
+      surfaceBtn.textContent =
+        previewSurfaceOverride === 'auto'
+          ? '背景：跟隨介面'
+          : previewSurfaceOverride === 'dark'
+            ? '背景：深色'
+            : '背景：淺色';
+    };
+    syncSurfaceLabel();
+    surfaceBtn.addEventListener('click', () => {
+      previewSurfaceOverride =
+        previewSurfaceOverride === 'auto' ? 'dark' : previewSurfaceOverride === 'dark' ? 'light' : 'auto';
+      if (previewSurfaceOverride === 'auto') {
+        stage.removeAttribute('data-preview-surface');
+      } else {
+        stage.setAttribute('data-preview-surface', previewSurfaceOverride);
+      }
+      syncSurfaceLabel();
+      previewController?.refreshTheme();
+    });
+
+    const avalancheBtn = document.createElement('button');
+    avalancheBtn.type = 'button';
+    avalancheBtn.className = 'ag-hf-pill-btn ag-hf-pill-btn-sm';
+    avalancheBtn.textContent = '雪崩';
+    avalancheBtn.addEventListener('click', () => {
+      previewController?.triggerBurst(28, true);
+      for (const entry of attachedMap.values()) entry.controller.triggerBurst(28, true);
+    });
+
+    toolBtns.append(surfaceBtn, avalancheBtn);
+    toolbar.append(tag, toolBtns);
+    stage.appendChild(toolbar);
+
+    const outer = document.createElement('div');
+    outer.className = 'ag-hf-preview-outer';
+    const card = document.createElement('div');
+    card.className = 'ag-hf-preview-card';
+
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'ag-hf-preview-input';
+    input.placeholder = '向智能體提問，輸入文字試看角落體溫融霜，按 Enter 體驗雪爆…';
+
+    const bar = document.createElement('div');
+    bar.className = 'ag-hf-preview-bar';
+    const barLeft = document.createElement('span');
+    barLeft.textContent = '+   Seasonal Preview · Ctx 35%';
+    const sendBtn = document.createElement('button');
+    sendBtn.type = 'button';
+    sendBtn.className = 'ag-hf-preview-send';
+    sendBtn.title = '送出測試雪爆';
+    sendBtn.textContent = '↑';
+
+    const fireSend = () => {
+      if (input.value.trim().length < 2) {
+        previewController?.triggerBurst(22, false);
+      } else {
+        input.value = '';
+        previewController?.setTextLength(0);
+      }
+      for (const entry of attachedMap.values()) entry.controller.triggerBurst(22, false);
+    };
+    sendBtn.addEventListener('click', fireSend);
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        fireSend();
+      }
+    });
+
+    bar.append(barLeft, sendBtn);
+    card.append(input, bar);
+    outer.appendChild(card);
+    stage.appendChild(outer);
+    shell.appendChild(stage);
+
+    previewController = CORE.attachHolidayFrost({
+      outerEl: outer,
+      cardEl: card,
+      inputEl: input,
+      config: { ...config, followContextUsage: false, showDismissButton: false },
+      ridgeTopGap: 0,
+      getSurfaceMode: () => (previewSurfaceOverride === 'auto' ? null : previewSurfaceOverride)
+    });
+
+    // 3. Dynamic Controls Host (re-rendered cleanly without touching the live preview canvas)
+    controlsHostEl = document.createElement('div');
+    controlsHostEl.className = 'ag-hf-controls-host';
+    shell.appendChild(controlsHostEl);
+  }
+
+  function addSwitchRow(listEl, label, desc, key, extraOnTrue = null) {
     const row = document.createElement('div');
     row.className = 'ag-hf-row';
     const left = document.createElement('div');
@@ -898,10 +1261,10 @@ ${alignNativeSnowOnCodex}
         persistConfig({ [key]: val, ...(val && extraOnTrue ? extraOnTrue : {}) }, true, true);
       })
     );
-    container.appendChild(row);
+    listEl.appendChild(row);
   }
 
-  function addLiveRangeRow(container, label, desc, key, min, max, step, fmt, autoReplace = true) {
+  function addLiveRangeRow(listEl, label, desc, key, min, max, step, fmt, autoReplace = true) {
     const row = document.createElement('div');
     row.className = 'ag-hf-row';
     const left = document.createElement('div');
@@ -930,10 +1293,10 @@ ${alignNativeSnowOnCodex}
       persistConfig(patch, true, false);
     });
     row.append(left, input);
-    container.appendChild(row);
+    listEl.appendChild(row);
   }
 
-  function addSelectRow(container, label, desc, key, options, onAfter = null) {
+  function addSelectRow(listEl, label, desc, key, options, onAfter = null) {
     const row = document.createElement('div');
     row.className = 'ag-hf-row';
     const left = document.createElement('div');
@@ -961,10 +1324,10 @@ ${alignNativeSnowOnCodex}
       persistConfig({ [key]: sel.value, ...extra }, true, true);
     });
     row.append(left, sel);
-    container.appendChild(row);
+    listEl.appendChild(row);
   }
 
-  function addColorRow(container, label, desc, key) {
+  function addColorRow(listEl, label, desc, key) {
     const row = document.createElement('div');
     row.className = 'ag-hf-row';
     const left = document.createElement('div');
@@ -1014,16 +1377,15 @@ ${alignNativeSnowOnCodex}
 
     ctl.append(picker, hexInput);
     row.append(left, ctl);
-    container.appendChild(row);
+    listEl.appendChild(row);
   }
 
-  function renderInlineLevel2Drawer(themeObj) {
+  function buildInlineLevel2Drawer(themeObj) {
     const drawer = document.createElement('div');
     drawer.className = 'ag-hf-drawer';
 
-    // Drawer sub-tabs (Color & Gradient / Style & Speed / Interaction & Coexist) + Reset target
-    const bar = document.createElement('div');
-    bar.className = 'ag-hf-drawer-bar';
+    const top = document.createElement('div');
+    top.className = 'ag-hf-drawer-top';
 
     const seg = document.createElement('div');
     seg.className = 'ag-hf-seg';
@@ -1038,15 +1400,21 @@ ${alignNativeSnowOnCodex}
       b.setAttribute('data-active', String(activeDrawerTab === tabId));
       b.addEventListener('click', () => {
         activeDrawerTab = tabId;
-        renderSettingsPane();
+        renderControlsSection();
       });
       seg.appendChild(b);
     });
 
+    const rightBox = document.createElement('div');
+    rightBox.className = 'ag-hf-actions';
+    const titleSpan = document.createElement('span');
+    titleSpan.className = 'ag-hf-drawer-title';
+    titleSpan.textContent = themeObj.labelZh;
+
     const resetBtn = document.createElement('button');
     resetBtn.type = 'button';
-    resetBtn.className = 'ag-hf-btn';
-    resetBtn.textContent = themeObj.source === 'official' ? '還原官方原版 1:1' : '還原此主題預設';
+    resetBtn.className = 'ag-hf-pill-btn ag-hf-pill-btn-sm';
+    resetBtn.textContent = themeObj.source === 'official' ? '還原官方 1:1' : '還原預設';
     resetBtn.addEventListener('click', () => {
       const isOfficial = themeObj.source === 'official';
       persistConfig({
@@ -1058,18 +1426,19 @@ ${alignNativeSnowOnCodex}
       });
     });
 
-    bar.append(seg, resetBtn);
-    drawer.appendChild(bar);
+    rightBox.append(titleSpan, resetBtn);
+    top.append(seg, rightBox);
+    drawer.appendChild(top);
 
-    const body = document.createElement('div');
-    body.className = 'ag-hf-drawer-body';
-    drawer.appendChild(body);
+    const list = document.createElement('div');
+    list.className = 'ag-hf-list';
+    drawer.appendChild(list);
 
     if (activeDrawerTab === 'color') {
       addSwitchRow(
-        body,
+        list,
         '啟用自訂 RGB / 漸層覆寫',
-        '開啟後覆蓋預設配色，並自動切為插件接管以即時生效。',
+        '開啟後覆蓋預設配色，立即呈現自選單色或多色漸層效果。',
         'customColorEnabled',
         { nativeBehavior: 'replace', enabled: true }
       );
@@ -1077,13 +1446,13 @@ ${alignNativeSnowOnCodex}
       const modeRow = document.createElement('div');
       modeRow.className = 'ag-hf-row';
       const ml = document.createElement('div');
-      const mTitle = document.createElement('div');
-      mTitle.className = 'ag-hf-label';
-      mTitle.textContent = '色彩模式';
-      const mDesc = document.createElement('div');
-      mDesc.className = 'ag-hf-desc';
-      mDesc.textContent = '自選單色 RGB，或多色漸層（線性／放射／彩虹流光）。';
-      ml.append(mTitle, mDesc);
+      const mt = document.createElement('div');
+      mt.className = 'ag-hf-label';
+      mt.textContent = '色彩模式';
+      const md = document.createElement('div');
+      md.className = 'ag-hf-desc';
+      md.textContent = '單色 RGB 三通道，或多色漸層（線性／放射／彩虹流光）。';
+      ml.append(mt, md);
 
       const modeSeg = document.createElement('div');
       modeSeg.className = 'ag-hf-seg';
@@ -1106,30 +1475,30 @@ ${alignNativeSnowOnCodex}
         modeSeg.appendChild(b);
       });
       modeRow.append(ml, modeSeg);
-      body.appendChild(modeRow);
+      list.appendChild(modeRow);
 
-      addColorRow(body, '主色（Primary）', '角落霧氣／漸層起點', 'primaryColor');
-      addColorRow(body, '輔色（Secondary）', '霜蕨與微粒／漸層中段', 'secondaryColor');
-      addColorRow(body, '點綴色（Accent）', '粒子與積雪高光／漸層終點', 'accentColor');
+      addColorRow(list, '主色（Primary）', '角落霧氣／漸層起點', 'primaryColor');
+      addColorRow(list, '輔色（Secondary）', '霜蕨與微粒／漸層中段', 'secondaryColor');
+      addColorRow(list, '點綴色（Accent）', '粒子與積雪高光／漸層終點', 'accentColor');
 
       if (config.colorMode === 'gradient') {
         addSelectRow(
-          body,
-          '漸層效果類型',
+          list,
+          '漸層類型',
           '線性角度、放射極光或全色域流光彩虹循環。',
           'gradientType',
           [
-            ['linear', '線性漸層 (Linear)'],
-            ['radial', '放射漸層 (Radial)'],
-            ['rainbow', '流光彩虹 (Rainbow)']
+            ['linear', '線性漸層'],
+            ['radial', '放射漸層'],
+            ['rainbow', '流光彩虹']
           ],
           () => ({ customColorEnabled: true, colorMode: 'gradient', nativeBehavior: 'replace' })
         );
-        addLiveRangeRow(body, '漸層角度', null, 'gradientAngle', 0, 360, 5, (v) => `${Math.round(v)}°`);
+        addLiveRangeRow(list, '漸層角度', null, 'gradientAngle', 0, 360, 5, (v) => `${Math.round(v)}°`);
         addLiveRangeRow(
-          body,
+          list,
           '漸層流動速度',
-          '0.0x 為靜止漸層；調高則隨時間流動變色。',
+          '0.0x 為靜止漸層；調高則隨時間柔和流光變色。',
           'gradientShiftSpeed',
           0,
           2.0,
@@ -1138,43 +1507,49 @@ ${alignNativeSnowOnCodex}
         );
       }
     } else if (activeDrawerTab === 'style') {
-      addSelectRow(body, '角落樣式', null, 'cornerStyle', CORNER_STYLE_OPTIONS, (v) =>
+      addSelectRow(list, '角落樣式', null, 'cornerStyle', CORNER_STYLE_OPTIONS, (v) =>
         v !== 'frost-ferns' ? { nativeBehavior: 'replace' } : {}
       );
-      addSelectRow(body, '角落佈局', null, 'cornerLayout', CORNER_LAYOUT_OPTIONS, (v) =>
+      addSelectRow(list, '角落佈局', null, 'cornerLayout', CORNER_LAYOUT_OPTIONS, (v) =>
         v !== 'diagonal' ? { nativeBehavior: 'replace' } : {}
       );
-      addSelectRow(body, '飄落粒子樣式', null, 'particleShape', PARTICLE_SHAPE_OPTIONS, (v) =>
+      addSelectRow(list, '飄落粒子樣式', null, 'particleShape', PARTICLE_SHAPE_OPTIONS, (v) =>
         v !== 'auto' ? { nativeBehavior: 'replace' } : {}
       );
-      addSelectRow(body, '頂部堆積樣式', null, 'ridgeStyle', RIDGE_STYLE_OPTIONS, (v) =>
+      addSelectRow(list, '頂部堆積樣式', null, 'ridgeStyle', RIDGE_STYLE_OPTIONS, (v) =>
         v !== 'snow-ridge' ? { nativeBehavior: 'replace' } : {}
       );
-      addLiveRangeRow(body, '飄落速度', null, 'fallSpeed', 0.2, 2.5, 0.1, (v) => `${v.toFixed(1)}x`);
-      addLiveRangeRow(body, '風力搖擺', null, 'windSway', 0, 2.5, 0.1, (v) => `${v.toFixed(1)}x`);
-      addLiveRangeRow(body, '粒子大小', null, 'particleScale', 0.5, 2.0, 0.1, (v) => `${v.toFixed(1)}x`);
-      addLiveRangeRow(body, '角落濃郁度', null, 'frostIntensity', 0.2, 1.8, 0.05, (v) => `${Math.round(v * 100)}%`);
-      addLiveRangeRow(body, '粒子密度', null, 'snowDensity', 0.2, 2.0, 0.1, (v) => `${Math.round(v * 100)}%`);
-      addLiveRangeRow(body, '基準堆積厚度', null, 'snowpackLevel', 0, 1, 0.05, (v) => `${Math.round(v * 100)}%`);
+      addLiveRangeRow(list, '飄落速度', null, 'fallSpeed', 0.2, 2.5, 0.1, (v) => `${v.toFixed(1)}x`);
+      addLiveRangeRow(list, '風力搖擺', null, 'windSway', 0, 2.5, 0.1, (v) => `${v.toFixed(1)}x`);
+      addLiveRangeRow(list, '粒子大小', null, 'particleScale', 0.5, 2.0, 0.1, (v) => `${v.toFixed(1)}x`);
+      addLiveRangeRow(list, '角落濃郁度', null, 'frostIntensity', 0.2, 1.8, 0.05, (v) => `${Math.round(v * 100)}%`);
+      addLiveRangeRow(list, '粒子密度', null, 'snowDensity', 0.2, 2.0, 0.1, (v) => `${Math.round(v * 100)}%`);
+      addLiveRangeRow(list, '基準堆積厚度', null, 'snowpackLevel', 0, 1, 0.05, (v) => `${Math.round(v * 100)}%`);
     } else {
-      addSwitchRow(body, '角落特效層', null, 'frostEnabled');
-      addSwitchRow(body, '頂部飄落與堆積層', null, 'snowEnabled');
+      addSwitchRow(list, '角落特效層', null, 'frostEnabled');
+      addSwitchRow(list, '頂部飄落與堆積層', null, 'snowEnabled');
       addSwitchRow(
-        body,
+        list,
         '跟隨對話上下文 (Ctx %)',
         lastDetectedCtxPct !== null ? `目前偵測 Ctx ${lastDetectedCtxPct}%` : '未偵測到時使用基準厚度',
         'followContextUsage'
       );
-      addSelectRow(body, '官方原生共存策略', '官方開啟時「自動退讓」並校正 Codex 5px 對齊；1/1 後無縫接手。', 'nativeBehavior', [
-        ['yield', '自動退讓（1/1 後接手）'],
-        ['replace', '一律由插件接管'],
-        ['coexist', '並存顯示']
-      ]);
-      addSwitchRow(body, '打字體溫融霜', null, 'typingMelt');
-      addLiveRangeRow(body, '融霜達滿字數', null, 'meltCharCount', 6, 80, 2, (v) => `${Math.round(v)} 字`, false);
-      addSwitchRow(body, '打字揚雪與送出雪爆', null, 'typingPuffs');
-      addSwitchRow(body, '懸停顯示快速關閉鈕', null, 'showDismissButton');
-      addSelectRow(body, '作用輸入框範圍', null, 'targetScope', [
+      addSelectRow(
+        list,
+        '官方原生共存策略',
+        '官方開啟時「自動退讓」並校正 Codex 5px 對齊；1/1 後無縫接手。',
+        'nativeBehavior',
+        [
+          ['yield', '自動退讓（1/1 後接手）'],
+          ['replace', '一律由插件接管'],
+          ['coexist', '並存顯示']
+        ]
+      );
+      addSwitchRow(list, '打字體溫融霜', null, 'typingMelt');
+      addLiveRangeRow(list, '融霜達滿字數', null, 'meltCharCount', 6, 80, 2, (v) => `${Math.round(v)} 字`, false);
+      addSwitchRow(list, '打字揚雪與送出雪爆', null, 'typingPuffs');
+      addSwitchRow(list, '懸停顯示快速關閉鈕', null, 'showDismissButton');
+      addSelectRow(list, '作用輸入框範圍', null, 'targetScope', [
         ['all', '全部聊天輸入框'],
         ['primary', '僅主對話輸入框']
       ]);
@@ -1183,67 +1558,59 @@ ${alignNativeSnowOnCodex}
     return drawer;
   }
 
-  function renderTargetItem(container, themeObj) {
+  function makeTargetCard(themeObj) {
     const isActive = config.theme === themeObj.id;
     const isExpanded = expandedTargetId === themeObj.id;
 
-    const item = document.createElement('div');
-    item.className = 'ag-hf-item';
-
-    const rowBtn = document.createElement('button');
-    rowBtn.type = 'button';
-    rowBtn.className = 'ag-hf-target-row';
-    rowBtn.setAttribute('data-active', String(isActive));
-    rowBtn.setAttribute('aria-expanded', String(isExpanded));
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'ag-hf-target-card';
+    btn.setAttribute('data-active', String(isActive));
+    btn.setAttribute('aria-expanded', String(isExpanded));
 
     const left = document.createElement('div');
     left.className = 'ag-hf-target-left';
 
-    const dots = document.createElement('span');
-    dots.className = 'ag-hf-dots';
-    const previewHexes =
+    const ring = document.createElement('span');
+    ring.className = 'ag-hf-swatch-ring';
+    const colors =
       isActive && config.customColorEnabled
         ? [config.primaryColor, config.secondaryColor, config.accentColor]
         : themeObj.previewColors || ['#C4E0FF', '#E6F2FF', '#FFFFFF'];
-    previewHexes.forEach((hex) => {
-      const d = document.createElement('span');
-      d.className = 'ag-hf-dot';
-      d.style.background = hex;
-      dots.appendChild(d);
-    });
+    ring.style.background = `linear-gradient(135deg, ${colors[0]}, ${colors[1] || colors[0]}, ${colors[2] || colors[1] || colors[0]})`;
 
     const textBox = document.createElement('div');
     const title = document.createElement('div');
-    title.className = 'ag-hf-label';
+    title.className = 'ag-hf-target-title';
     title.textContent = themeObj.labelZh;
+    if (isActive && config.customColorEnabled) {
+      const pill = document.createElement('span');
+      pill.className = 'ag-hf-count-pill';
+      pill.textContent = config.colorMode === 'gradient' ? '漸層已自訂' : 'RGB 已自訂';
+      title.appendChild(pill);
+    }
     const sub = document.createElement('div');
-    sub.className = 'ag-hf-desc';
+    sub.className = 'ag-hf-target-desc';
     sub.textContent =
       themeObj.source === 'official'
         ? `${themeObj.archiveTag || 'Official Archive'} · 點擊展開自訂義`
-        : `${themeObj.label} · 點擊套用並展開自訂義`;
+        : `${themeObj.label} · 點擊套用並展開`;
     textBox.append(title, sub);
-    left.append(dots, textBox);
+    left.append(ring, textBox);
 
     const right = document.createElement('div');
     right.className = 'ag-hf-target-right';
-    if (isActive) {
-      const badge = document.createElement('span');
-      badge.className = 'ag-hf-badge ag-hf-badge-active';
-      badge.textContent = config.customColorEnabled ? '使用中 · 已自訂' : '使用中';
-      right.appendChild(badge);
-    }
     const chev = document.createElement('span');
     chev.className = 'ag-hf-chev';
     chev.setAttribute('data-open', String(isExpanded));
-    chev.textContent = '▸';
+    chev.textContent = '›';
     right.appendChild(chev);
 
-    rowBtn.append(left, right);
-    rowBtn.addEventListener('click', () => {
+    btn.append(left, right);
+    btn.addEventListener('click', () => {
       if (isActive && isExpanded) {
         expandedTargetId = null;
-        renderSettingsPane();
+        renderControlsSection();
         return;
       }
       expandedTargetId = themeObj.id;
@@ -1260,20 +1627,16 @@ ${alignNativeSnowOnCodex}
           nativeBehavior: isOfficial ? 'yield' : 'replace'
         });
       } else {
-        renderSettingsPane();
+        renderControlsSection();
       }
     });
 
-    item.appendChild(rowBtn);
-    if (isExpanded) {
-      item.appendChild(renderInlineLevel2Drawer(themeObj));
-    }
-    container.appendChild(item);
+    return btn;
   }
 
   async function runCheckUpdate() {
     updateState = { ...updateState, checking: true, message: '正在檢查更新…' };
-    renderSettingsPane();
+    renderControlsSection();
     const res = await invokeHostAction('checkUpdate');
     updateState = {
       ...updateState,
@@ -1287,12 +1650,12 @@ ${alignNativeSnowOnCodex}
     };
     if (res.localVersion) buildMeta.version = res.localVersion;
     if (res.localCommit) buildMeta.commit = res.localCommit;
-    if (settingsTabOpen) renderSettingsPane();
+    if (settingsTabOpen) renderControlsSection();
   }
 
   async function runApplyUpdate() {
     updateState = { ...updateState, applying: true, message: '正在拉取更新並熱重載…' };
-    renderSettingsPane();
+    renderControlsSection();
     const res = await invokeHostAction('applyUpdate', {}, 30000);
     updateState = {
       ...updateState,
@@ -1303,12 +1666,12 @@ ${alignNativeSnowOnCodex}
     };
     if (res.localVersion) buildMeta.version = res.localVersion;
     if (res.localCommit) buildMeta.commit = res.localCommit;
-    if (settingsTabOpen) renderSettingsPane();
+    if (settingsTabOpen) renderControlsSection();
   }
 
   async function runHotReload() {
     updateState = { ...updateState, reloading: true, message: '熱重載中…' };
-    renderSettingsPane();
+    renderControlsSection();
     const res = await invokeHostAction('hotReload');
     updateState = {
       ...updateState,
@@ -1316,109 +1679,110 @@ ${alignNativeSnowOnCodex}
       message: res.message || '熱重載完成'
     };
     if (res.meta) buildMeta = { ...buildMeta, ...res.meta };
-    if (settingsTabOpen) renderSettingsPane();
+    if (settingsTabOpen) renderControlsSection();
   }
 
-  function renderSettingsPane() {
-    const pane = document.getElementById(SETTINGS_PANE_ID);
-    if (!pane) return;
-    pane.innerHTML = '';
+  function renderControlsSection() {
+    ensureSettingsPaneShell();
+    if (!controlsHostEl) return;
+    controlsHostEl.innerHTML = '';
 
-    const inner = document.createElement('div');
-    inner.className = 'ag-hf-inner';
-    pane.appendChild(inner);
-
-    // Header: Title + Master Toggle + Quick Burst
-    const head = document.createElement('div');
-    head.className = 'ag-hf-head';
-    const headLeft = document.createElement('div');
-    const h2 = document.createElement('h2');
-    h2.textContent = '節慶點綴';
-    const sub = document.createElement('p');
-    sub.className = 'ag-hf-sub';
-    sub.textContent = '永久存檔官方節日裝飾（突破 1/1 移除），點擊任一項目展開二級自訂義菜單。';
-    headLeft.append(h2, sub);
-
-    const headRight = document.createElement('div');
-    headRight.className = 'ag-hf-actions';
-    const burstBtn = document.createElement('button');
-    burstBtn.type = 'button';
-    burstBtn.className = 'ag-hf-btn';
-    burstBtn.textContent = '雪爆 ❄';
-    burstBtn.addEventListener('click', () => {
-      for (const entry of attachedMap.values()) entry.controller.triggerBurst(22, false);
-    });
-    headRight.append(burstBtn, makeToggleSwitch(config.enabled, (val) => persistConfig({ enabled: val })));
-    head.append(headLeft, headRight);
-    inner.appendChild(head);
+    // Keep header master switch synced
+    const masterInput = document.querySelector(`#${SETTINGS_PANE_ID} [data-ag-hf-master-switch="1"] input`);
+    if (masterInput) masterInput.checked = Boolean(config.enabled);
 
     const allThemes = Object.values(CORE.THEMES);
     const officialThemes = allThemes.filter((t) => t.source === 'official');
     const customThemes = allThemes.filter((t) => t.source !== 'official');
 
-    // Top Section: Official Seasonal Archive
-    const officialCard = document.createElement('div');
-    officialCard.className = 'ag-hf-card';
+    // Section 1: Official Seasonal Archive (Top)
+    const offSec = document.createElement('section');
+    offSec.className = 'ag-hf-section';
     const offHead = document.createElement('div');
-    offHead.className = 'ag-hf-card-head';
-    const offTitle = document.createElement('span');
+    const offTitle = document.createElement('h3');
+    offTitle.className = 'ag-hf-sec-title';
     offTitle.textContent = '官方裝飾存檔';
-    const offCount = document.createElement('span');
-    offCount.className = 'ag-hf-mono';
-    offCount.textContent = `${officialThemes.length} 項 · 持續收錄未來官方節日`;
-    offHead.append(offTitle, offCount);
-    officialCard.appendChild(offHead);
-    officialThemes.forEach((t) => renderTargetItem(officialCard, t));
-    inner.appendChild(officialCard);
+    const offSub = document.createElement('p');
+    offSub.className = 'ag-hf-sec-sub';
+    offSub.textContent = '保留官方推出過的季節裝飾（未來新節日將持續收錄於此）。點選卡片展開自訂二級菜單。';
+    offHead.append(offTitle, offSub);
+    offSec.appendChild(offHead);
 
-    // Bottom Section: Collapsible Custom Themes Container
-    const customCard = document.createElement('div');
-    customCard.className = 'ag-hf-card';
-    const colBtn = document.createElement('button');
-    colBtn.type = 'button';
-    colBtn.className = 'ag-hf-collapse-btn';
-    colBtn.setAttribute('data-open', String(customSectionOpen));
-    colBtn.setAttribute('aria-expanded', String(customSectionOpen));
+    const offGrid = document.createElement('div');
+    offGrid.className = 'ag-hf-card-grid';
+    offGrid.setAttribute('data-cols', officialThemes.length > 1 ? '2' : '1');
+    officialThemes.forEach((t) => offGrid.appendChild(makeTargetCard(t)));
+    offSec.appendChild(offGrid);
 
+    const expandedOfficial = officialThemes.find((t) => t.id === expandedTargetId);
+    if (expandedOfficial) {
+      offSec.appendChild(buildInlineLevel2Drawer(expandedOfficial));
+    }
+    controlsHostEl.appendChild(offSec);
+
+    // Section 2: Collapsible Custom Themes Group (Bottom)
+    const custSec = document.createElement('section');
+    custSec.className = 'ag-hf-section';
+    const custHead = document.createElement('div');
+    custHead.className = 'ag-hf-sec-head';
+
+    const discBtn = document.createElement('button');
+    discBtn.type = 'button';
+    discBtn.className = 'ag-hf-disclosure';
+    discBtn.setAttribute('aria-expanded', String(customSectionOpen));
     const activeCustom = customThemes.find((t) => t.id === config.theme);
-    const colLeft = document.createElement('span');
-    colLeft.textContent = activeCustom ? `自創主題 · 目前：${activeCustom.labelZh}` : '自創主題';
-    const colRight = document.createElement('span');
-    colRight.style.cssText = 'display:inline-flex;align-items:center;gap:8px;';
-    const colCount = document.createElement('span');
-    colCount.className = 'ag-hf-mono';
-    colCount.textContent = `${customThemes.length} 項`;
-    const colChev = document.createElement('span');
-    colChev.className = 'ag-hf-chev';
-    colChev.setAttribute('data-open', String(customSectionOpen));
-    colChev.textContent = '▸';
-    colRight.append(colCount, colChev);
-
-    colBtn.append(colLeft, colRight);
-    colBtn.addEventListener('click', () => {
+    const discLabel = document.createElement('span');
+    discLabel.textContent = activeCustom ? `自創主題 · ${activeCustom.labelZh}` : '自創主題';
+    const countPill = document.createElement('span');
+    countPill.className = 'ag-hf-count-pill';
+    countPill.textContent = `${customThemes.length}`;
+    const discChev = document.createElement('span');
+    discChev.className = 'ag-hf-chev';
+    discChev.setAttribute('data-open', String(customSectionOpen));
+    discChev.textContent = '›';
+    discBtn.append(discLabel, countPill, discChev);
+    discBtn.addEventListener('click', () => {
       customSectionOpen = !customSectionOpen;
-      renderSettingsPane();
+      renderControlsSection();
     });
-    customCard.appendChild(colBtn);
+    custHead.appendChild(discBtn);
+    custSec.appendChild(custHead);
 
     if (customSectionOpen) {
-      customThemes.forEach((t) => renderTargetItem(customCard, t));
-    }
-    inner.appendChild(customCard);
+      const custGrid = document.createElement('div');
+      custGrid.className = 'ag-hf-card-grid';
+      customThemes.forEach((t) => custGrid.appendChild(makeTargetCard(t)));
+      custSec.appendChild(custGrid);
 
-    // Footer: Compact Hot Reload & Update Bar
-    const updCard = document.createElement('div');
-    updCard.className = 'ag-hf-card';
+      const expandedCustom = customThemes.find((t) => t.id === expandedTargetId);
+      if (expandedCustom) {
+        custSec.appendChild(buildInlineLevel2Drawer(expandedCustom));
+      }
+    }
+    controlsHostEl.appendChild(custSec);
+
+    // Section 3: Maintenance & Live Updates (Native hairline list row)
+    const updSec = document.createElement('section');
+    updSec.className = 'ag-hf-section';
+    const updTitle = document.createElement('h3');
+    updTitle.className = 'ag-hf-sec-title';
+    updTitle.textContent = '熱重載與更新';
+    updSec.appendChild(updTitle);
+
+    const updList = document.createElement('div');
+    updList.className = 'ag-hf-list';
+    updList.style.borderTop = '1px solid var(--hf-line)';
     const updRow = document.createElement('div');
     updRow.className = 'ag-hf-row';
+
     const updLeft = document.createElement('div');
     const ul = document.createElement('div');
     ul.className = 'ag-hf-label';
-    ul.textContent = `熱重載與更新 · v${buildMeta.version || CORE.version}${buildMeta.commit ? ` (${buildMeta.commit})` : ''}`;
+    ul.textContent = `版本 v${buildMeta.version || CORE.version}${buildMeta.commit ? ` (${buildMeta.commit})` : ''}`;
     const ud = document.createElement('div');
     ud.className = 'ag-hf-desc';
     const reloadTag = buildMeta.hotReloadCount > 0 ? `已熱重載 ${buildMeta.hotReloadCount} 次 · ` : '';
-    ud.textContent = updateState.message || `${reloadTag}檔案變動自動熱重載，無需重啟 Antigravity。`;
+    ud.textContent = updateState.message || `${reloadTag}修改程式碼時背景守護程式會自動熱重載。`;
     updLeft.append(ul, ud);
 
     const updActions = document.createElement('div');
@@ -1426,21 +1790,21 @@ ${alignNativeSnowOnCodex}
 
     const hotBtn = document.createElement('button');
     hotBtn.type = 'button';
-    hotBtn.className = 'ag-hf-btn';
+    hotBtn.className = 'ag-hf-pill-btn';
     hotBtn.disabled = updateState.reloading || updateState.applying;
-    hotBtn.textContent = updateState.reloading ? '熱重載中…' : '熱重載';
+    hotBtn.textContent = updateState.reloading ? '重載中…' : '熱重載';
     hotBtn.addEventListener('click', () => void runHotReload());
 
     const chkBtn = document.createElement('button');
     chkBtn.type = 'button';
-    chkBtn.className = 'ag-hf-btn';
+    chkBtn.className = 'ag-hf-pill-btn';
     chkBtn.disabled = updateState.checking || updateState.applying;
     chkBtn.textContent = updateState.checking ? '檢查中…' : '檢查更新';
     chkBtn.addEventListener('click', () => void runCheckUpdate());
 
     const applyBtn = document.createElement('button');
     applyBtn.type = 'button';
-    applyBtn.className = `ag-hf-btn${updateState.canAutoUpdate ? ' ag-hf-btn-primary' : ''}`;
+    applyBtn.className = `ag-hf-pill-btn${updateState.canAutoUpdate ? ' ag-hf-pill-btn-primary' : ''}`;
     applyBtn.disabled = !updateState.canAutoUpdate || updateState.applying || updateState.checking;
     applyBtn.textContent = updateState.applying
       ? '更新中…'
@@ -1451,8 +1815,9 @@ ${alignNativeSnowOnCodex}
 
     updActions.append(hotBtn, chkBtn, applyBtn);
     updRow.append(updLeft, updActions);
-    updCard.appendChild(updRow);
-    inner.appendChild(updCard);
+    updList.appendChild(updRow);
+    updSec.appendChild(updList);
+    controlsHostEl.appendChild(updSec);
   }
 
   function syncSettingsNavItem() {
@@ -1541,7 +1906,10 @@ ${alignNativeSnowOnCodex}
 
     if (settingsTabOpen) {
       activeDlg.setAttribute('data-ag-hf-settings-open', '1');
-      if (!pane.firstChild) renderSettingsPane();
+      if (!pane.firstChild) {
+        ensureSettingsPaneShell();
+        renderControlsSection();
+      }
     }
   }
 
@@ -1594,7 +1962,8 @@ ${alignNativeSnowOnCodex}
         settingsTabOpen,
         expandedTargetId,
         activeDrawerTab,
-        customSectionOpen
+        customSectionOpen,
+        previewSurfaceOverride
       };
     },
     onHostActionResult(payload) {
@@ -1606,6 +1975,7 @@ ${alignNativeSnowOnCodex}
       entry.resolve(payload.result || { ok: false });
     },
     triggerBurst(count = 22) {
+      previewController?.triggerBurst(count, false);
       for (const entry of attachedMap.values()) entry.controller.triggerBurst(count, false);
     },
     getStats() {
