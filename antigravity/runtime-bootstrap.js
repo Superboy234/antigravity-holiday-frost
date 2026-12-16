@@ -1,13 +1,12 @@
 /**
  * Antigravity Holiday Frost — Native Antigravity-Styled Renderer Runtime (antigravity/runtime-bootstrap.js)
- * Version 1.4.0
+ * Version 1.5.0
  *
- * UI crafted to match Antigravity's native Settings visual language:
- *   - Borderless airy section headers, 1px hairline dividers, pill controls, blue-glow selection cards
- *   - Persistent live Antigravity-style composer preview (zero flicker across tabs/toggles/sliders)
- *   - Top section:    Official Seasonal Archive (click target to expand inline Level-2 drawer)
- *   - Bottom section: Collapsible Custom Themes group (click target to apply & expand inline Level-2 drawer)
- *   - Footer:         Hairline live hot-reload & GitHub update row
+ * - Native Antigravity Settings aesthetic (Light & Dark dual tokens, pill controls, blue-glow cards)
+ * - Persistent non-flickering live Antigravity composer preview
+ * - Top section:    Official Seasonal Archive (2-column grid with future official holiday slot)
+ * - Bottom section: Collapsible Custom Themes group (inline expandable Level-2 drawer under target)
+ * - Footer:         Hardened JSON Preset Export / Import (anti-XSS/RCE/Prototype Pollution) & Live Hot-Reload Updater
  */
 (function initHolidayFrostRuntime(globalScope) {
   'use strict';
@@ -98,6 +97,7 @@
     remoteSubject: '',
     behindCount: 0
   };
+  let presetNotice = { tone: 'idle', text: '' }; // tone: 'idle' | 'ok' | 'err'
 
   let disposed = false;
   const attachedMap = new Map();
@@ -115,13 +115,13 @@
     prevUiState?.customSectionOpen !== undefined
       ? Boolean(prevUiState.customSectionOpen)
       : CORE.THEMES[config.theme]?.source === 'custom';
-  let previewSurfaceOverride = prevUiState?.previewSurfaceOverride || 'auto'; // 'auto' | 'dark' | 'light'
+  let previewSurfaceOverride = prevUiState?.previewSurfaceOverride || 'auto';
 
   let activeDlg = null;
   let activeSidebar = null;
   let boundSidebarClick = null;
   let previewController = null;
-  let previewStageEl = null;
+  let previewStatusTagEl = null;
   let controlsHostEl = null;
 
   function isChineseUi() {
@@ -129,6 +129,26 @@
     if (lang.startsWith('zh')) return true;
     const sidebarText = document.querySelector('[data-testid="settings-sidebar"]')?.textContent || '';
     return /[\u4e00-\u9fff]/.test(sidebarText);
+  }
+
+  function createSvgElement(viewBox, width, height, paths) {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', viewBox);
+    svg.setAttribute('width', String(width));
+    svg.setAttribute('height', String(height));
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '1.5');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    for (let i = 0; i < paths.length; i++) {
+      const p = document.createElementNS(ns, 'path');
+      p.setAttribute('d', paths[i]);
+      svg.appendChild(p);
+    }
+    return svg;
   }
 
   function invokeHostAction(action, extra = {}, timeoutMs = 20000) {
@@ -170,6 +190,11 @@
       'html[data-ag-preset] body[data-agy-theme] [data-testid="holiday-snow-overlay"] > canvas,' +
       'html[data-ag-preset] body[data-agy-theme] [data-testid="holiday-snow-ridge-hit"]' +
       '{transform:translateY(5px);}';
+
+    const selectArrowLight =
+      'url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 width=%2712%27 height=%2712%27 viewBox=%270 0 12 12%27 fill=%27none%27 stroke=%27%23475569%27 stroke-width=%271.6%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27%3E%3Cpath d=%27M3 4.5l3 3 3-3%27/%3E%3C/svg%3E")';
+    const selectArrowDark =
+      'url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 width=%2712%27 height=%2712%27 viewBox=%270 0 12 12%27 fill=%27none%27 stroke=%27%23a1a1aa%27 stroke-width=%271.6%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27%3E%3Cpath d=%27M3 4.5l3 3 3-3%27/%3E%3C/svg%3E")';
 
     style.textContent = `
 ${hideNative}
@@ -245,9 +270,9 @@ ${alignNativeSnowOnCodex}
 #${SETTINGS_PANE_ID} {
   --hf-fg: var(--foreground, #0f172a);
   --hf-muted: var(--muted-foreground, #64748b);
-  --hf-line: var(--border, rgba(15, 23, 42, 0.12));
-  --hf-surface: rgba(15, 23, 42, 0.03);
-  --hf-surface-hover: rgba(15, 23, 42, 0.065);
+  --hf-line: var(--border, rgba(15, 23, 42, 0.11));
+  --hf-surface: rgba(15, 23, 42, 0.028);
+  --hf-surface-hover: rgba(15, 23, 42, 0.06);
   --hf-pill-bg: var(--secondary, rgba(15, 23, 42, 0.055));
   --hf-pill-border: rgba(15, 23, 42, 0.13);
   --hf-pill-active: var(--card, #ffffff);
@@ -258,6 +283,9 @@ ${alignNativeSnowOnCodex}
   --hf-sel-bg: rgba(59, 130, 246, 0.08);
   --hf-option-bg: #ffffff;
   --hf-option-fg: #0f172a;
+  --hf-ok: #059669;
+  --hf-err: #dc2626;
+  --hf-select-arrow: ${selectArrowLight};
   color-scheme: light;
   display: none;
   width: 100%;
@@ -271,11 +299,11 @@ ${alignNativeSnowOnCodex}
 :is(html.dark, body.dark, body.theme-dark, html[data-ag-theme-mode="dark"], body[data-theme="dark"]) #${SETTINGS_PANE_ID} {
   --hf-fg: var(--foreground, #f4f4f5);
   --hf-muted: var(--muted-foreground, #a1a1aa);
-  --hf-line: var(--border, rgba(255, 255, 255, 0.1));
-  --hf-surface: rgba(255, 255, 255, 0.035);
-  --hf-surface-hover: rgba(255, 255, 255, 0.07);
-  --hf-pill-bg: var(--secondary, rgba(255, 255, 255, 0.07));
-  --hf-pill-border: rgba(255, 255, 255, 0.14);
+  --hf-line: var(--border, rgba(255, 255, 255, 0.095));
+  --hf-surface: rgba(255, 255, 255, 0.03);
+  --hf-surface-hover: rgba(255, 255, 255, 0.068);
+  --hf-pill-bg: var(--secondary, rgba(255, 255, 255, 0.065));
+  --hf-pill-border: rgba(255, 255, 255, 0.13);
   --hf-pill-active: rgba(255, 255, 255, 0.15);
   --hf-pill-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
   --hf-swatch-border: rgba(255, 255, 255, 0.2);
@@ -284,6 +312,9 @@ ${alignNativeSnowOnCodex}
   --hf-sel-bg: rgba(59, 130, 246, 0.1);
   --hf-option-bg: #232326;
   --hf-option-fg: #f4f4f5;
+  --hf-ok: #34d399;
+  --hf-err: #f87171;
+  --hf-select-arrow: ${selectArrowDark};
   color-scheme: dark;
 }
 [data-ag-hf-settings-open="1"] [data-ag-hf-right-pane="1"] > :not(#${SETTINGS_PANE_ID}) {
@@ -323,7 +354,7 @@ ${alignNativeSnowOnCodex}
   color: var(--hf-muted);
 }
 
-/* Live Preview Stage — self-contained light/dark tokens so toolbar buttons NEVER lose contrast */
+/* Live Preview Stage */
 #${SETTINGS_PANE_ID} .ag-hf-preview-stage {
   --hf-pv-fg: var(--hf-fg);
   --hf-pv-muted: var(--hf-muted);
@@ -407,7 +438,7 @@ ${alignNativeSnowOnCodex}
   background: var(--card, #ffffff);
   color: var(--hf-fg);
   border: 1px solid rgba(15, 23, 42, 0.08);
-  padding: 11px 14px 9px;
+  padding: 12px 15px 10px;
   box-shadow: 0 3px 12px rgba(15, 23, 42, 0.07);
   transition: background-color 180ms ease, color 180ms ease;
 }
@@ -451,7 +482,7 @@ ${alignNativeSnowOnCodex}
   gap: 8px;
   margin-top: 10px;
   font-size: 11.5px;
-  opacity: 0.72;
+  opacity: 0.7;
 }
 #${SETTINGS_PANE_ID} .ag-hf-preview-send {
   width: 24px;
@@ -474,7 +505,7 @@ ${alignNativeSnowOnCodex}
   transform: translateY(-1px);
 }
 
-/* Native Airy Sections (title sits cleanly outside cards, matching screenshot) */
+/* Native Airy Sections */
 #${SETTINGS_PANE_ID} .ag-hf-controls-host {
   display: flex;
   flex-direction: column;
@@ -495,22 +526,19 @@ ${alignNativeSnowOnCodex}
   margin: 0;
   font-size: 14px;
   font-weight: 500;
-  color: var(--foreground, inherit);
+  color: var(--hf-fg);
 }
 #${SETTINGS_PANE_ID} .ag-hf-sec-sub {
   margin: 3px 0 0;
   font-size: 12.5px;
-  color: var(--muted-foreground, rgba(161, 161, 170, 0.82));
+  color: var(--hf-muted);
 }
 
-/* Official & Custom Target Selection Cards (mirrors "知识工作 / 软件工程" blue-glow card) */
+/* Official & Custom 2-Column Grid (future-ready for multiple official seasonal drops) */
 #${SETTINGS_PANE_ID} .ag-hf-card-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
-}
-#${SETTINGS_PANE_ID} .ag-hf-card-grid[data-cols="1"] {
-  grid-template-columns: minmax(0, 1fr);
 }
 #${SETTINGS_PANE_ID} .ag-hf-target-card {
   display: flex;
@@ -518,11 +546,11 @@ ${alignNativeSnowOnCodex}
   justify-content: space-between;
   gap: 12px;
   width: 100%;
-  padding: 14px 16px;
+  padding: 13px 15px;
   border-radius: 12px;
   border: 1px solid var(--hf-line);
   background: var(--hf-surface);
-  color: var(--foreground, inherit);
+  color: var(--hf-fg);
   text-align: left;
   cursor: pointer;
   font-family: inherit;
@@ -530,16 +558,38 @@ ${alignNativeSnowOnCodex}
 }
 #${SETTINGS_PANE_ID} .ag-hf-target-card:hover {
   background: var(--hf-surface-hover);
-  border-color: rgba(148, 163, 184, 0.28);
+  border-color: rgba(148, 163, 184, 0.3);
 }
 #${SETTINGS_PANE_ID} .ag-hf-target-card[data-active="true"] {
   border-color: var(--hf-sel-border);
   background: var(--hf-sel-bg);
 }
+#${SETTINGS_PANE_ID} .ag-hf-archive-slot {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 13px 15px;
+  border-radius: 12px;
+  border: 1px dashed var(--hf-line);
+  background: transparent;
+  color: var(--hf-muted);
+  user-select: none;
+}
+#${SETTINGS_PANE_ID} .ag-hf-slot-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  border: 1px dashed var(--hf-line);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  opacity: 0.72;
+}
 #${SETTINGS_PANE_ID} .ag-hf-target-left {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 11px;
   min-width: 0;
 }
 #${SETTINGS_PANE_ID} .ag-hf-swatch-ring {
@@ -553,15 +603,15 @@ ${alignNativeSnowOnCodex}
 #${SETTINGS_PANE_ID} .ag-hf-target-title {
   font-size: 13.5px;
   font-weight: 500;
-  color: var(--foreground, inherit);
+  color: var(--hf-fg);
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   flex-wrap: wrap;
 }
 #${SETTINGS_PANE_ID} .ag-hf-target-desc {
-  font-size: 12px;
-  color: var(--muted-foreground, rgba(161, 161, 170, 0.82));
+  font-size: 11.5px;
+  color: var(--hf-muted);
   margin-top: 2px;
 }
 #${SETTINGS_PANE_ID} .ag-hf-target-right {
@@ -569,7 +619,7 @@ ${alignNativeSnowOnCodex}
   align-items: center;
   gap: 8px;
   flex-shrink: 0;
-  color: var(--muted-foreground, rgba(161, 161, 170, 0.8));
+  color: var(--hf-muted);
 }
 #${SETTINGS_PANE_ID} .ag-hf-chev {
   display: inline-block;
@@ -580,15 +630,15 @@ ${alignNativeSnowOnCodex}
   transform: rotate(90deg);
 }
 
-/* Native subtle disclosure toggle (mirrors "高级选项 ›") */
+/* Native disclosure toggle */
 #${SETTINGS_PANE_ID} .ag-hf-disclosure {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   padding: 2px 0;
   border: none;
   background: transparent;
-  color: var(--foreground, inherit);
+  color: var(--hf-fg);
   font-family: inherit;
   font-size: 14px;
   font-weight: 500;
@@ -602,19 +652,19 @@ ${alignNativeSnowOnCodex}
   padding: 1px 8px;
   border-radius: 9999px;
   background: var(--hf-pill-bg);
-  color: var(--muted-foreground, inherit);
+  color: var(--hf-muted);
   font-weight: 500;
 }
 
-/* Inline Level-2 Drawer (opens cleanly right below clicked target) */
+/* Inline Level-2 Drawer */
 #${SETTINGS_PANE_ID} .ag-hf-drawer {
   border-radius: 12px;
   border: 1px solid var(--hf-line);
   background: var(--hf-surface);
-  padding: 16px 20px 8px;
+  padding: 15px 20px 6px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
 }
 #${SETTINGS_PANE_ID} .ag-hf-drawer-top {
   display: flex;
@@ -626,12 +676,12 @@ ${alignNativeSnowOnCodex}
   border-bottom: 1px solid var(--hf-line);
 }
 #${SETTINGS_PANE_ID} .ag-hf-drawer-title {
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 500;
-  color: var(--muted-foreground, rgba(161, 161, 170, 0.9));
+  color: var(--hf-muted);
 }
 
-/* Native Pill Segmented Control (mirrors "排队等待 | 立即发送") */
+/* Pill Segmented Control */
 #${SETTINGS_PANE_ID} .ag-hf-seg {
   display: inline-flex;
   align-items: center;
@@ -659,7 +709,7 @@ ${alignNativeSnowOnCodex}
   box-shadow: var(--hf-pill-shadow);
 }
 
-/* Native Hairline List Rows (mirrors "本机 / 远程" & "排队消息 / 发送消息") */
+/* Native Hairline List Rows */
 #${SETTINGS_PANE_ID} .ag-hf-list {
   display: flex;
   flex-direction: column;
@@ -677,20 +727,51 @@ ${alignNativeSnowOnCodex}
 #${SETTINGS_PANE_ID} .ag-hf-label {
   font-size: 13.5px;
   font-weight: 500;
-  color: var(--foreground, inherit);
+  color: var(--hf-fg);
 }
 #${SETTINGS_PANE_ID} .ag-hf-desc {
   font-size: 12px;
-  color: var(--muted-foreground, rgba(161, 161, 170, 0.8));
+  color: var(--hf-muted);
   margin-top: 2px;
   line-height: 1.4;
+}
+#${SETTINGS_PANE_ID} .ag-hf-desc[data-tone="ok"] {
+  color: var(--hf-ok);
+}
+#${SETTINGS_PANE_ID} .ag-hf-desc[data-tone="err"] {
+  color: var(--hf-err);
 }
 #${SETTINGS_PANE_ID} .ag-hf-mono {
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
   font-size: 11.5px;
 }
 
-/* Pill buttons & Pill selects */
+/* Aligned slider + fixed-width readout pill */
+#${SETTINGS_PANE_ID} .ag-hf-range-ctl {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+#${SETTINGS_PANE_ID} .ag-hf-val-pill {
+  min-width: 52px;
+  padding: 3px 8px;
+  border-radius: 9999px;
+  border: 1px solid var(--hf-line);
+  background: var(--hf-pill-bg);
+  color: var(--hf-fg);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
+  text-align: center;
+}
+#${SETTINGS_PANE_ID} input[type="range"] {
+  width: 138px;
+  accent-color: var(--primary, #3b82f6);
+  cursor: pointer;
+}
+
+/* Pill buttons & Styled Select */
 #${SETTINGS_PANE_ID} .ag-hf-pill-btn {
   padding: 5px 13px;
   border-radius: 9999px;
@@ -720,10 +801,15 @@ ${alignNativeSnowOnCodex}
   font-size: 11.5px;
 }
 #${SETTINGS_PANE_ID} select {
-  padding: 5px 12px;
+  appearance: none;
+  -webkit-appearance: none;
+  padding: 5px 28px 5px 12px;
   border-radius: 9999px;
   border: 1px solid var(--hf-pill-border);
-  background: var(--hf-pill-bg);
+  background-color: var(--hf-pill-bg);
+  background-image: var(--hf-select-arrow);
+  background-repeat: no-repeat;
+  background-position: right 10px center;
   color: var(--hf-fg);
   font-family: inherit;
   font-size: 12px;
@@ -737,11 +823,6 @@ ${alignNativeSnowOnCodex}
 #${SETTINGS_PANE_ID} select:hover {
   border-color: rgba(148, 163, 184, 0.38);
 }
-#${SETTINGS_PANE_ID} input[type="range"] {
-  width: 156px;
-  accent-color: var(--primary, #3b82f6);
-  cursor: pointer;
-}
 
 /* Color controls */
 #${SETTINGS_PANE_ID} .ag-hf-color-ctl {
@@ -753,7 +834,7 @@ ${alignNativeSnowOnCodex}
   width: 26px;
   height: 26px;
   padding: 0;
-  border: 1px solid var(--hf-line);
+  border: 1px solid var(--hf-swatch-border);
   border-radius: 9999px;
   background: transparent;
   cursor: pointer;
@@ -767,12 +848,12 @@ ${alignNativeSnowOnCodex}
   border-radius: 9999px;
 }
 #${SETTINGS_PANE_ID} .ag-hf-hex-input {
-  width: 76px;
+  width: 78px;
   padding: 4px 10px;
   border-radius: 9999px;
-  border: 1px solid var(--hf-line);
+  border: 1px solid var(--hf-pill-border);
   background: var(--hf-pill-bg);
-  color: var(--foreground, inherit);
+  color: var(--hf-fg);
   font-family: var(--font-mono, ui-monospace, monospace);
   font-size: 11.5px;
   text-align: center;
@@ -881,11 +962,16 @@ ${alignNativeSnowOnCodex}
       } catch {}
       previewController = null;
     }
-    previewStageEl = null;
+    previewStatusTagEl = null;
     controlsHostEl = null;
   }
 
   function syncPreviewController() {
+    if (previewStatusTagEl) {
+      previewStatusTagEl.textContent = config.enabled
+        ? '即時預覽 · 可直接輸入測試融霜與雪爆'
+        : '即時預覽 · 目前已停用總開關';
+    }
     if (!previewController) return;
     previewController.updateConfig({
       ...config,
@@ -1111,7 +1197,78 @@ ${alignNativeSnowOnCodex}
   }
 
   // ============================================================================
-  // Native Antigravity-Styled Settings UI (Persistent Preview + Inline 2-Level Menu)
+  // Hardened Preset Export / Import Actions
+  // ============================================================================
+  function handleExportPreset() {
+    try {
+      const jsonText = CORE.exportPresetJson(config, { name: CORE.THEMES[config.theme]?.label || config.theme });
+      const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const safeTheme = String(config.theme || 'custom').replace(/[^a-z0-9-]/gi, '');
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `holiday-frost-preset-${safeTheme}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      presetNotice = { tone: 'ok', text: `已導出 ${a.download}（純資料白名單格式）` };
+    } catch (err) {
+      presetNotice = { tone: 'err', text: `導出失敗：${err?.message || '未知錯誤'}` };
+    }
+    renderControlsSection();
+  }
+
+  async function handleCopyPreset() {
+    try {
+      const jsonText = CORE.exportPresetJson(config, { name: CORE.THEMES[config.theme]?.label || config.theme });
+      await navigator.clipboard.writeText(jsonText);
+      presetNotice = { tone: 'ok', text: '已複製安全設定 JSON 至剪貼簿' };
+    } catch {
+      presetNotice = { tone: 'err', text: '無法寫入剪貼簿，請改用「導出 JSON」' };
+    }
+    renderControlsSection();
+  }
+
+  function handleImportFileSelected(file) {
+    if (!file) return;
+    if (file.size > CORE.MAX_PRESET_BYTES) {
+      presetNotice = {
+        tone: 'err',
+        text: `檔案過大（${file.size} bytes，安全上限 ${CORE.MAX_PRESET_BYTES} bytes），已拒絕導入`
+      };
+      renderControlsSection();
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const raw = typeof reader.result === 'string' ? reader.result : '';
+      const result = CORE.importPresetJson(raw, config);
+      if (!result.ok) {
+        presetNotice = { tone: 'err', text: `已攔截導入：${result.error}` };
+        renderControlsSection();
+        return;
+      }
+      const nextThemeObj = CORE.THEMES[result.config.theme];
+      if (nextThemeObj?.source === 'custom') customSectionOpen = true;
+      expandedTargetId = result.config.theme;
+      const ignoredNote =
+        result.ignoredKeys.length > 0 ? `（已自動忽略 ${result.ignoredKeys.length} 個非白名單欄位）` : '';
+      presetNotice = {
+        tone: 'ok',
+        text: `已安全導入 ${result.acceptedCount} 項設定${result.meta.name ? ` · ${result.meta.name}` : ''}${ignoredNote}`
+      };
+      persistConfig(result.config, true, true);
+    };
+    reader.onerror = () => {
+      presetNotice = { tone: 'err', text: '讀取設定檔失敗' };
+      renderControlsSection();
+    };
+    reader.readAsText(file, 'utf-8');
+  }
+
+  // ============================================================================
+  // Native Antigravity-Styled Settings UI
   // ============================================================================
   function setSettingsTabOpen(open) {
     settingsTabOpen = Boolean(open);
@@ -1176,13 +1333,13 @@ ${alignNativeSnowOnCodex}
     }
 
     destroyPreviewController();
-    pane.innerHTML = '';
+    pane.textContent = '';
 
     const shell = document.createElement('div');
     shell.className = 'ag-hf-shell';
     pane.appendChild(shell);
 
-    // 1. Page Header (mirrors native Antigravity title + subtitle + master toggle)
+    // 1. Page Header
     const head = document.createElement('div');
     head.className = 'ag-hf-page-head';
     const headLeft = document.createElement('div');
@@ -1191,7 +1348,7 @@ ${alignNativeSnowOnCodex}
     h1.textContent = '節慶點綴';
     const desc = document.createElement('p');
     desc.className = 'ag-hf-page-desc';
-    desc.textContent = '永久存檔官方節日裝飾（突破 1 月 1 日限制），並可點選目標展開自訂配色、漸層與速度樣式。';
+    desc.textContent = '永久存檔官方節日裝飾（突破 1 月 1 日限制），並可點選目標展開自訂配色、漸層、速度與樣式。';
     headLeft.append(h1, desc);
 
     const masterSwitch = makeToggleSwitch(config.enabled, (val) => {
@@ -1201,19 +1358,19 @@ ${alignNativeSnowOnCodex}
     head.append(headLeft, masterSwitch);
     shell.appendChild(head);
 
-    // 2. Persistent Live Antigravity-Style Composer Preview (never flickers when switching controls!)
+    // 2. Persistent Live Antigravity Composer Preview
     const stage = document.createElement('div');
     stage.className = 'ag-hf-preview-stage';
     if (previewSurfaceOverride !== 'auto') {
       stage.setAttribute('data-preview-surface', previewSurfaceOverride);
     }
-    previewStageEl = stage;
 
     const toolbar = document.createElement('div');
     toolbar.className = 'ag-hf-preview-toolbar';
     const tag = document.createElement('span');
     tag.className = 'ag-hf-preview-tag';
-    tag.textContent = '即時預覽 · 可直接輸入測試融霜與雪爆';
+    tag.textContent = config.enabled ? '即時預覽 · 可直接輸入測試融霜與雪爆' : '即時預覽 · 目前已停用總開關';
+    previewStatusTagEl = tag;
 
     const toolBtns = document.createElement('div');
     toolBtns.className = 'ag-hf-actions';
@@ -1307,7 +1464,7 @@ ${alignNativeSnowOnCodex}
       getSurfaceMode: () => (previewSurfaceOverride === 'auto' ? null : previewSurfaceOverride)
     });
 
-    // 3. Dynamic Controls Host (re-rendered cleanly without touching the live preview canvas)
+    // 3. Controls Host
     controlsHostEl = document.createElement('div');
     controlsHostEl.className = 'ag-hf-controls-host';
     shell.appendChild(controlsHostEl);
@@ -1342,7 +1499,7 @@ ${alignNativeSnowOnCodex}
     const left = document.createElement('div');
     const l = document.createElement('div');
     l.className = 'ag-hf-label';
-    l.textContent = `${label} · ${fmt(config[key])}`;
+    l.textContent = label;
     left.appendChild(l);
     if (desc) {
       const d = document.createElement('div');
@@ -1351,20 +1508,28 @@ ${alignNativeSnowOnCodex}
       left.appendChild(d);
     }
 
+    const ctl = document.createElement('div');
+    ctl.className = 'ag-hf-range-ctl';
     const input = document.createElement('input');
     input.type = 'range';
     input.min = String(min);
     input.max = String(max);
     input.step = String(step);
     input.value = String(config[key]);
+
+    const valPill = document.createElement('span');
+    valPill.className = 'ag-hf-val-pill';
+    valPill.textContent = fmt(config[key]);
+
     input.addEventListener('input', () => {
       const val = Number(input.value);
-      l.textContent = `${label} · ${fmt(val)}`;
+      valPill.textContent = fmt(val);
       const patch = { [key]: val };
       if (autoReplace && config.nativeBehavior === 'yield') patch.nativeBehavior = 'replace';
       persistConfig(patch, true, false);
     });
-    row.append(left, input);
+    ctl.append(input, valPill);
+    row.append(left, ctl);
     listEl.appendChild(row);
   }
 
@@ -1665,7 +1830,7 @@ ${alignNativeSnowOnCodex}
     sub.className = 'ag-hf-target-desc';
     sub.textContent =
       themeObj.source === 'official'
-        ? `${themeObj.archiveTag || 'Official Archive'} · 點擊展開自訂義`
+        ? `${themeObj.archiveTag || 'Official Archive'} · 點擊展開`
         : `${themeObj.label} · 點擊套用並展開`;
     textBox.append(title, sub);
     left.append(ring, textBox);
@@ -1704,6 +1869,27 @@ ${alignNativeSnowOnCodex}
     });
 
     return btn;
+  }
+
+  function makeFutureOfficialSlot() {
+    const slot = document.createElement('div');
+    slot.className = 'ag-hf-archive-slot';
+    const iconBox = document.createElement('span');
+    iconBox.className = 'ag-hf-slot-icon';
+    iconBox.appendChild(
+      createSvgElement('0 0 16 16', 14, 14, ['M8 3.2v9.6', 'M3.2 8h9.6'])
+    );
+    const textBox = document.createElement('div');
+    const title = document.createElement('div');
+    title.className = 'ag-hf-label';
+    title.style.opacity = '0.72';
+    title.textContent = '預留官方節日槽位';
+    const sub = document.createElement('div');
+    sub.className = 'ag-hf-target-desc';
+    sub.textContent = '未來官方推出新節日裝飾將自動收檔至此';
+    textBox.append(title, sub);
+    slot.append(iconBox, textBox);
+    return slot;
   }
 
   async function runCheckUpdate() {
@@ -1757,9 +1943,8 @@ ${alignNativeSnowOnCodex}
   function renderControlsSection() {
     ensureSettingsPaneShell();
     if (!controlsHostEl) return;
-    controlsHostEl.innerHTML = '';
+    controlsHostEl.textContent = '';
 
-    // Keep header master switch synced
     const masterInput = document.querySelector(`#${SETTINGS_PANE_ID} [data-ag-hf-master-switch="1"] input`);
     if (masterInput) masterInput.checked = Boolean(config.enabled);
 
@@ -1767,7 +1952,7 @@ ${alignNativeSnowOnCodex}
     const officialThemes = allThemes.filter((t) => t.source === 'official');
     const customThemes = allThemes.filter((t) => t.source !== 'official');
 
-    // Section 1: Official Seasonal Archive (Top)
+    // Section 1: Official Seasonal Archive (2-column grid with future-ready reserved slot)
     const offSec = document.createElement('section');
     offSec.className = 'ag-hf-section';
     const offHead = document.createElement('div');
@@ -1776,14 +1961,16 @@ ${alignNativeSnowOnCodex}
     offTitle.textContent = '官方裝飾存檔';
     const offSub = document.createElement('p');
     offSub.className = 'ag-hf-sec-sub';
-    offSub.textContent = '保留官方推出過的季節裝飾（未來新節日將持續收錄於此）。點選卡片展開自訂二級菜單。';
+    offSub.textContent = '保留官方推出過的季節裝飾（已預留未來更多官方節日格位）。點選卡片展開自訂二級菜單。';
     offHead.append(offTitle, offSub);
     offSec.appendChild(offHead);
 
     const offGrid = document.createElement('div');
     offGrid.className = 'ag-hf-card-grid';
-    offGrid.setAttribute('data-cols', officialThemes.length > 1 ? '2' : '1');
     officialThemes.forEach((t) => offGrid.appendChild(makeTargetCard(t)));
+    if (officialThemes.length % 2 === 1) {
+      offGrid.appendChild(makeFutureOfficialSlot());
+    }
     offSec.appendChild(offGrid);
 
     const expandedOfficial = officialThemes.find((t) => t.id === expandedTargetId);
@@ -1792,7 +1979,7 @@ ${alignNativeSnowOnCodex}
     }
     controlsHostEl.appendChild(offSec);
 
-    // Section 2: Collapsible Custom Themes Group (Bottom)
+    // Section 2: Collapsible Custom Themes Group
     const custSec = document.createElement('section');
     custSec.className = 'ag-hf-section';
     const custHead = document.createElement('div');
@@ -1833,20 +2020,73 @@ ${alignNativeSnowOnCodex}
     }
     controlsHostEl.appendChild(custSec);
 
-    // Section 3: Maintenance & Live Updates (Native hairline list row)
-    const updSec = document.createElement('section');
-    updSec.className = 'ag-hf-section';
-    const updTitle = document.createElement('h3');
-    updTitle.className = 'ag-hf-sec-title';
-    updTitle.textContent = '熱重載與更新';
-    updSec.appendChild(updTitle);
+    // Section 3: Hardened Preset Export/Import + Maintenance & Live Updates
+    const maintSec = document.createElement('section');
+    maintSec.className = 'ag-hf-section';
+    const maintTitle = document.createElement('h3');
+    maintTitle.className = 'ag-hf-sec-title';
+    maintTitle.textContent = '設定檔與更新';
+    maintSec.appendChild(maintTitle);
 
-    const updList = document.createElement('div');
-    updList.className = 'ag-hf-list';
-    updList.style.borderTop = '1px solid var(--hf-line)';
+    const maintList = document.createElement('div');
+    maintList.className = 'ag-hf-list';
+    maintList.style.borderTop = '1px solid var(--hf-line)';
+
+    // Row 1: Safe Export / Import JSON
+    const ioRow = document.createElement('div');
+    ioRow.className = 'ag-hf-row';
+    const ioLeft = document.createElement('div');
+    const ioLabel = document.createElement('div');
+    ioLabel.className = 'ag-hf-label';
+    ioLabel.textContent = '導出與導入自訂設定檔';
+    const ioDesc = document.createElement('div');
+    ioDesc.className = 'ag-hf-desc';
+    if (presetNotice.tone !== 'idle') {
+      ioDesc.setAttribute('data-tone', presetNotice.tone);
+      ioDesc.textContent = presetNotice.text;
+    } else {
+      ioDesc.textContent = '純資料 JSON 嚴格白名單校驗（上限 16 KB，封鎖原型污染、腳本與 CSS 注入）。';
+    }
+    ioLeft.append(ioLabel, ioDesc);
+
+    const ioActions = document.createElement('div');
+    ioActions.className = 'ag-hf-actions';
+
+    const fileInput = document.createElement('input');
+    fileInput.type = 'file';
+    fileInput.accept = '.json,application/json';
+    fileInput.style.display = 'none';
+    fileInput.addEventListener('change', () => {
+      const f = fileInput.files && fileInput.files[0];
+      fileInput.value = '';
+      if (f) handleImportFileSelected(f);
+    });
+
+    const expBtn = document.createElement('button');
+    expBtn.type = 'button';
+    expBtn.className = 'ag-hf-pill-btn';
+    expBtn.textContent = '導出 JSON';
+    expBtn.addEventListener('click', handleExportPreset);
+
+    const impBtn = document.createElement('button');
+    impBtn.type = 'button';
+    impBtn.className = 'ag-hf-pill-btn';
+    impBtn.textContent = '導入 JSON';
+    impBtn.addEventListener('click', () => fileInput.click());
+
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'ag-hf-pill-btn';
+    copyBtn.textContent = '複製';
+    copyBtn.addEventListener('click', () => void handleCopyPreset());
+
+    ioActions.append(fileInput, expBtn, impBtn, copyBtn);
+    ioRow.append(ioLeft, ioActions);
+    maintList.appendChild(ioRow);
+
+    // Row 2: Hot Reload & GitHub Update
     const updRow = document.createElement('div');
     updRow.className = 'ag-hf-row';
-
     const updLeft = document.createElement('div');
     const ul = document.createElement('div');
     ul.className = 'ag-hf-label';
@@ -1887,9 +2127,10 @@ ${alignNativeSnowOnCodex}
 
     updActions.append(hotBtn, chkBtn, applyBtn);
     updRow.append(updLeft, updActions);
-    updList.appendChild(updRow);
-    updSec.appendChild(updList);
-    controlsHostEl.appendChild(updSec);
+    maintList.appendChild(updRow);
+
+    maintSec.appendChild(maintList);
+    controlsHostEl.appendChild(maintSec);
   }
 
   function syncSettingsNavItem() {
@@ -1946,16 +2187,29 @@ ${alignNativeSnowOnCodex}
       btn.id = SETTINGS_NAV_BTN_ID;
       btn.type = 'button';
       btn.setAttribute('data-testid', SETTINGS_NAV_TESTID);
-      const label = isChineseUi() ? '節慶點綴' : 'Seasonal Touches';
-      btn.innerHTML =
-        '<span class="ag-hf-nav-left">' +
-        '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="opacity:0.85;flex-shrink:0" aria-hidden="true">' +
-        '<path d="M8 1.5v13M2.4 4.75l11.2 6.5M13.6 4.75l-11.2 6.5M6.3 2.8L8 4.4l1.7-1.6M6.3 13.2L8 11.6l1.7 1.6"/>' +
-        '</svg>' +
-        `<span class="ag-hf-nav-label">${label}</span>` +
-        '</span>' +
-        `<span class="ag-hf-nav-ver">v${CORE.version}</span>`;
 
+      const navLeft = document.createElement('span');
+      navLeft.className = 'ag-hf-nav-left';
+      const icon = createSvgElement('0 0 16 16', 13, 13, [
+        'M8 1.5v13',
+        'M2.4 4.75l11.2 6.5',
+        'M13.6 4.75l-11.2 6.5',
+        'M6.3 2.8L8 4.4l1.7-1.6',
+        'M6.3 13.2L8 11.6l1.7 1.6'
+      ]);
+      icon.style.opacity = '0.85';
+      icon.style.flexShrink = '0';
+
+      const navLabel = document.createElement('span');
+      navLabel.className = 'ag-hf-nav-label';
+      navLabel.textContent = isChineseUi() ? '節慶點綴' : 'Seasonal Touches';
+      navLeft.append(icon, navLabel);
+
+      const navVer = document.createElement('span');
+      navVer.className = 'ag-hf-nav-ver';
+      navVer.textContent = `v${CORE.version}`;
+
+      btn.append(navLeft, navVer);
       btn.addEventListener('click', (ev) => {
         ev.preventDefault();
         setSettingsTabOpen(true);

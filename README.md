@@ -3,7 +3,7 @@
 永久保留 Antigravity 原版 **「節慶點綴（Seasonal Touches）」** 結霜與頂部飄雪特效——突破 1 月 1 日到期鎖定，即使未來更新被官方從 App 移除也能無縫接手。
 
 > **與 `antigravity-codex-theme` 同款零側欄干擾架構 · 零二進位修改 · 零外部 npm 依賴（Node.js ≥ 22）**
-> 預設**不佔用左側對話列表**，只以靜默背景常駐守護程式（Windows `HKCU\...\Run` + 靜默 `.vbs` / macOS LaunchAgent / Linux systemd user）共用本地 CDP 端口，並在 Antigravity **系統設定側邊欄** 整合貼合 Antigravity 原生視覺風格的 **`節慶點綴 v1.4.0`** 分頁（內建常駐即時預覽框、官方裝飾存檔與可展開自創主題），支援原始碼變更自動熱重載與設定頁內一鍵檢查／拉取 GitHub 更新。
+> 預設**不佔用左側對話列表**，只以靜默背景常駐守護程式（Windows `HKCU\...\Run` + 靜默 `.vbs` / macOS LaunchAgent / Linux systemd user）共用本地 CDP 端口，並在 Antigravity **系統設定側邊欄** 整合貼合 Antigravity 原生視覺風格的 **`節慶點綴 v1.5.0`** 分頁（常駐即時預覽框、官方裝飾存檔雙欄格位、可折疊自創主題、安全設定檔導出／導入與線上熱重載更新）。
 
 ---
 
@@ -16,6 +16,9 @@
 - **與 `antigravity-codex-theme` 像素級對齊與共存**
   - 設定側邊欄項目與 `Codex 主题`、`用量与分析` 採相同外距（`margin: 0 8px`）、內距（`padding: 4px 8px`）、字級（`14px / 20px`）與等寬版本角標，切換零衝突。
   - 自動偵測 `Codex 主题` 覆寫 `.surface-composer` 為 `padding: 1px` 的情況，消除原生 `data-agy-theme` 的 5px 懸空偏移，讓無論是原版還是插件接管的積雪脊都能 `0px` 貼合輸入框頂部邊緣。
+- **安全設定檔導出與導入（`src/preset-io.mjs` · 防注入 / RCE / 原型污染）**
+  - 採用純資料格式（`$schema: "antigravity-holiday-frost/preset/v1"`），支援 **導出 JSON**、**導入 JSON** 與 **一鍵複製**。
+  - 內建多層防禦：16 KB 容量上限、控制字元與 NUL 位元組拒收、巢狀深度（≤ 4）與鍵數（≤ 64）上限、明文封鎖 `__proto__ / constructor / prototype` 原型污染、封閉式視覺白名單（忽略任何未知鍵並禁止覆寫 `injectSettingsPanel`）、嚴格 `#RRGGBB` 色彩正則防 CSS 注入、全前端 `textContent` 防 XSS，加上背景端二次正規化清洗。
 - **熱重載與一鍵線上更新（`antigravity/updater.mjs`）**
   - 背景守護程式自動監聽 `src/engine-core.js`、`antigravity/runtime-bootstrap.js` 與 `holiday-frost.json`，檔案異動時 1 秒內自動無感熱重載（不關閉目前開啟的設定分頁，無需重啟 Antigravity）。
   - 設定分頁內建 **「立即熱重載」**、**「檢查更新」** 與 **「更新並熱重載」**（透過 `git pull --ff-only origin main` 安全拉取更新並自動熱重載／必要時自重啟守護程式）。

@@ -323,7 +323,14 @@ export function createCdpBridge({
   }
 
   function handleSaveFromRenderer(partialCfg, sourceTargetId) {
-    const saved = writeConfig(partialCfg, configPath);
+    if (!partialCfg || typeof partialCfg !== 'object' || Array.isArray(partialCfg)) return;
+    // Strip any prototype keys before merging on the Node host side (defense-in-depth)
+    const safeObj = Object.create(null);
+    for (const k of Object.keys(partialCfg)) {
+      if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+      safeObj[k] = partialCfg[k];
+    }
+    const saved = writeConfig(safeObj, configPath);
     void broadcastConfig(saved, sourceTargetId);
   }
 
