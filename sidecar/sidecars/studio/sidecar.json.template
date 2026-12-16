@@ -1,0 +1,28 @@
+{
+  "display_name": "Holiday Frost Studio",
+  "description": "Interactive seasonal frost and snow studio for Antigravity: preview frost/snow physics, switch seasonal themes, and hot-sync configuration to the live composer overlay.",
+  "command": "node",
+  "args": [
+    "sidecar/studio-server.mjs"
+  ],
+  "restart_policy": "on-failure",
+  "has_web_ui": true,
+  "agent_permissions": {
+    "allows_user_interactions": false
+  },
+  "ui_config": {
+    "display_name": "Holiday Frost",
+    "views": [
+      {
+        "path": "/",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+        "title": "Holiday Frost Studio"
+      },
+      {
+        "path": "/?view=sidebar",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_SIDEBAR",
+        "title": "Holiday Frost"
+      }
+    ]
+  }
+}

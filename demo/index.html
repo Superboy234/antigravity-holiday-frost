@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Antigravity Holiday Frost — Interactive Demo</title>
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --panel: #131926;
+      --card: #171e2c;
+      --border: rgba(148, 163, 184, 0.24);
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #60a5fa;
+    }
+    body.light {
+      --bg: #eef2f7;
+      --panel: #ffffff;
+      --card: #ffffff;
+      --border: rgba(100, 116, 139, 0.28);
+      --text: #0f172a;
+      --muted: #475569;
+      --accent: #2563eb;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: radial-gradient(circle at 50% 0%, rgba(96, 165, 250, 0.12), transparent 52%), var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans TC", sans-serif;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 28px 18px;
+      transition: background 220ms ease, color 220ms ease;
+    }
+    .shell {
+      width: 100%;
+      max-width: 780px;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+    .hero {
+      text-align: center;
+    }
+    .hero h1 {
+      margin: 0;
+      font-size: 24px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+    .hero p {
+      margin: 6px 0 0;
+      color: var(--muted);
+      font-size: 13.5px;
+    }
+    .stage {
+      padding: 108px 22px 26px;
+      border-radius: 18px;
+      border: 1px solid var(--border);
+      background: var(--panel);
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.22);
+    }
+    .composer-outer {
+      position: relative;
+      border-radius: 20px;
+      padding: 1px;
+      background: var(--border);
+      max-width: 640px;
+      margin: 0 auto;
+    }
+    .composer-card {
+      position: relative;
+      z-index: 1;
+      border-radius: 19px;
+      background: var(--card);
+      padding: 14px 16px 12px;
+      transition: background 180ms ease;
+    }
+    .composer-input {
+      width: 100%;
+      min-height: 58px;
+      border: none;
+      outline: none;
+      resize: none;
+      background: transparent;
+      color: inherit;
+      font: inherit;
+      font-size: 14.5px;
+      line-height: 1.5;
+    }
+    .composer-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--muted);
+      flex-wrap: wrap;
+    }
+    .controls {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 12px;
+    }
+    .box {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px 16px;
+    }
+    .box h2 {
+      margin: 0 0 10px;
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+    }
+    .themes {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+    .btn {
+      padding: 7px 11px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: transparent;
+      color: inherit;
+      cursor: pointer;
+      font-size: 12.5px;
+      transition: border-color 140ms ease, background 140ms ease;
+    }
+    .btn:hover {
+      border-color: var(--accent);
+      background: rgba(96, 165, 250, 0.1);
+    }
+    .btn[data-active="true"] {
+      border-color: var(--accent);
+      background: rgba(96, 165, 250, 0.18);
+      font-weight: 600;
+    }
+    .field {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin: 8px 0;
+      font-size: 12.5px;
+    }
+    .field input[type="range"] {
+      width: 118px;
+      accent-color: var(--accent);
+    }
+    .btn-group {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <div class="hero">
+      <h1>❄ Antigravity Holiday Frost</h1>
+      <p>雙層 Canvas 角落冰晶結霜 × 頂部飄雪與積雪脊 · 打字融霜、揚雪與送出雪爆即時體驗</p>
+    </div>
+
+    <section class="stage">
+      <div id="composerOuter" class="composer-outer">
+        <div id="composerCard" class="composer-card">
+          <textarea
+            id="composerInput"
+            class="composer-input"
+            placeholder="試著連續輸入 10~24 個字觀察右上角冰霜融化與雪花噴散，按下 Enter 送出體驗大雪爆！"
+          ></textarea>
+          <div class="composer-bar">
+            <span id="telemetry">0 chars · Frost 100% · Ctx 35%</span>
+            <div class="btn-group">
+              <button id="surfaceToggle" class="btn" type="button">深 / 淺色</button>
+              <button id="avalancheBtn" class="btn" type="button">模擬壓縮雪崩</button>
+              <button id="sendBtn" class="btn" type="button" data-active="true">送出 ↵</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="controls">
+      <div class="box">
+        <h2>季節主題</h2>
+        <div id="themeButtons" class="themes"></div>
+      </div>
+
+      <div class="box">
+        <h2>積雪與濃度</h2>
+        <div class="field">
+          <label for="frostRange">冰霜濃郁度 <span id="frostVal">100%</span></label>
+          <input id="frostRange" type="range" min="0.2" max="1.8" step="0.05" value="1.0" />
+        </div>
+        <div class="field">
+          <label for="densityRange">飄雪密度 <span id="densityVal">100%</span></label>
+          <input id="densityRange" type="range" min="0.2" max="2.0" step="0.1" value="1.0" />
+        </div>
+        <div class="field">
+          <label for="snowpackRange">上下文 / 積雪 <span id="snowpackVal">35%</span></label>
+          <input id="snowpackRange" type="range" min="0" max="1" step="0.05" value="0.35" />
+        </div>
+      </div>
+
+      <div class="box">
+        <h2>互動開關</h2>
+        <div class="field">
+          <label for="chkEnabled">總開關</label>
+          <input id="chkEnabled" type="checkbox" checked />
+        </div>
+        <div class="field">
+          <label for="chkFrost">角落冰晶霜蕨</label>
+          <input id="chkFrost" type="checkbox" checked />
+        </div>
+        <div class="field">
+          <label for="chkSnow">飄雪與積雪脊</label>
+          <input id="chkSnow" type="checkbox" checked />
+        </div>
+        <div class="field">
+          <label for="chkMelt">打字體溫融霜</label>
+          <input id="chkMelt" type="checkbox" checked />
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="../src/engine-core.js"></script>
+  <script>
+    (function bootDemo() {
+      const CORE = window.__AG_HOLIDAY_FROST_CORE__;
+      let cfg = CORE.normalizeConfig({ ...CORE.DEFAULT_CONFIG, followContextUsage: false });
+
+      const outerEl = document.getElementById('composerOuter');
+      const cardEl = document.getElementById('composerCard');
+      const inputEl = document.getElementById('composerInput');
+      const telemetry = document.getElementById('telemetry');
+
+      const ctrl = CORE.attachHolidayFrost({
+        outerEl,
+        cardEl,
+        inputEl,
+        config: cfg,
+        getSurfaceMode: () => (document.body.classList.contains('light') ? 'light' : 'dark'),
+        onDismiss: () => {
+          cfg.enabled = false;
+          document.getElementById('chkEnabled').checked = false;
+          ctrl.updateConfig(cfg);
+        }
+      });
+
+      function updateTelemetry() {
+        const len = inputEl.value.trim().length;
+        const frostPct = Math.round(CORE.computeWarmthRetention(len, cfg.meltCharCount, cfg.typingMelt) * 100);
+        const ctxPct = Math.round(cfg.snowpackLevel * 100);
+        telemetry.textContent = `${len} chars · Frost ${frostPct}% · Ctx ${ctxPct}%`;
+      }
+
+      function renderThemes() {
+        const host = document.getElementById('themeButtons');
+        host.innerHTML = '';
+        Object.values(CORE.THEMES).forEach((t) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'btn';
+          btn.setAttribute('data-active', String(cfg.theme === t.id));
+          btn.textContent = t.labelZh;
+          btn.addEventListener('click', () => {
+            cfg.theme = t.id;
+            cfg.enabled = true;
+            document.getElementById('chkEnabled').checked = true;
+            ctrl.updateConfig(cfg);
+            renderThemes();
+          });
+          host.appendChild(btn);
+        });
+      }
+
+      inputEl.addEventListener('input', updateTelemetry);
+      inputEl.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.shiftKey) {
+          e.preventDefault();
+          if (inputEl.value.trim().length < 2) {
+            ctrl.triggerBurst(22, false);
+          } else {
+            inputEl.value = '';
+            ctrl.setTextLength(0);
+            updateTelemetry();
+          }
+        }
+      });
+
+      document.getElementById('sendBtn').addEventListener('click', () => {
+        if (inputEl.value.trim().length < 2) {
+          ctrl.triggerBurst(22, false);
+        } else {
+          inputEl.value = '';
+          ctrl.setTextLength(0);
+          updateTelemetry();
+        }
+      });
+
+      document.getElementById('avalancheBtn').addEventListener('click', () => {
+        ctrl.triggerBurst(28, true);
+      });
+
+      document.getElementById('surfaceToggle').addEventListener('click', () => {
+        document.body.classList.toggle('light');
+        ctrl.refreshTheme();
+      });
+
+      document.getElementById('frostRange').addEventListener('input', (e) => {
+        cfg.frostIntensity = Number(e.target.value);
+        document.getElementById('frostVal').textContent = `${Math.round(cfg.frostIntensity * 100)}%`;
+        ctrl.updateConfig(cfg);
+      });
+
+      document.getElementById('densityRange').addEventListener('input', (e) => {
+        cfg.snowDensity = Number(e.target.value);
+        document.getElementById('densityVal').textContent = `${Math.round(cfg.snowDensity * 100)}%`;
+        ctrl.updateConfig(cfg);
+      });
+
+      document.getElementById('snowpackRange').addEventListener('input', (e) => {
+        cfg.snowpackLevel = Number(e.target.value);
+        document.getElementById('snowpackVal').textContent = `${Math.round(cfg.snowpackLevel * 100)}%`;
+        ctrl.updateConfig(cfg);
+        ctrl.setSnowpack(cfg.snowpackLevel, { snap: false });
+        updateTelemetry();
+      });
+
+      document.getElementById('chkEnabled').addEventListener('change', (e) => {
+        cfg.enabled = e.target.checked;
+        ctrl.updateConfig(cfg);
+      });
+      document.getElementById('chkFrost').addEventListener('change', (e) => {
+        cfg.frostEnabled = e.target.checked;
+        ctrl.updateConfig(cfg);
+      });
+      document.getElementById('chkSnow').addEventListener('change', (e) => {
+        cfg.snowEnabled = e.target.checked;
+        ctrl.updateConfig(cfg);
+      });
+      document.getElementById('chkMelt').addEventListener('change', (e) => {
+        cfg.typingMelt = e.target.checked;
+        ctrl.updateConfig(cfg);
+        updateTelemetry();
+      });
+
+      renderThemes();
+      updateTelemetry();
+    })();
+  </script>
+</body>
+</html>

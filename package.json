@@ -1,0 +1,31 @@
+{
+  "name": "antigravity-holiday-frost",
+  "version": "1.0.0",
+  "description": "Standalone clean-room seasonal frost & falling snow plugin for Antigravity App (CDP live injector + Official Sidecar Studio + Web Demo & Userscript).",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "keywords": [
+    "antigravity",
+    "plugin",
+    "sidecar",
+    "seasonal",
+    "holiday-frost",
+    "snow",
+    "canvas",
+    "cdp"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "start": "node antigravity/cdp-daemon.mjs",
+    "once": "node antigravity/cdp-daemon.mjs --once",
+    "status": "node antigravity/install.mjs status",
+    "studio": "node sidecar/studio-server.mjs",
+    "install:cdp": "node antigravity/install.mjs install --cdp",
+    "install:sidecar": "node antigravity/install.mjs install --sidecar",
+    "install:all": "node antigravity/install.mjs install --all",
+    "uninstall:all": "node antigravity/install.mjs uninstall --all"
+  }
+}

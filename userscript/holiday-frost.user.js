@@ -1,0 +1,144 @@
+// ==UserScript==
+// @name         Antigravity Holiday Frost (Universal Web Composer)
+// @namespace    https://github.com/Superboy234/antigravity-holiday-frost
+// @version      1.0.0
+// @description  Bring clean-room seasonal frost crystals and interactive falling snow ridges to AI chat composers.
+// @author       Superboy234
+// @license      MIT
+// @match        https://chatgpt.com/*
+// @match        https://claude.ai/*
+// @match        https://gemini.google.com/*
+// @match        http://127.0.0.1:*/*
+// @match        http://localhost:*/*
+// @require      https://raw.githubusercontent.com/Superboy234/antigravity-holiday-frost/main/src/engine-core.js
+// @grant        none
+// ==/UserScript==
+
+(function initHolidayFrostUserscript() {
+  'use strict';
+
+  const CORE = window.__AG_HOLIDAY_FROST_CORE__;
+  if (!CORE) return;
+
+  const STORAGE_KEY = 'ag_holiday_frost_userscript_v1';
+  const THEMES = Object.keys(CORE.THEMES);
+
+  function loadConfig() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) return CORE.normalizeConfig(JSON.parse(raw));
+    } catch {}
+    return CORE.normalizeConfig(CORE.DEFAULT_CONFIG);
+  }
+
+  let cfg = loadConfig();
+  const attached = new Map();
+
+  function saveConfig(partial) {
+    cfg = CORE.normalizeConfig({ ...cfg, ...(partial || {}) });
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(cfg));
+    } catch {}
+    for (const ctrl of attached.values()) {
+      ctrl.updateConfig(cfg);
+    }
+  }
+
+  function findWebComposers() {
+    const candidates = [
+      // Antigravity Web / Electron
+      { card: '.surface-composer-card', outer: '.surface-composer', input: '[contenteditable="true"], textarea' },
+      // ChatGPT
+      { card: 'form [data-type="unified-composer"]', outer: 'form [data-type="unified-composer"]', input: '#prompt-textarea' },
+      // Claude
+      { card: 'fieldset [data-testid="chat-input-ssr"], fieldset', outer: 'fieldset', input: '.ProseMirror[contenteditable="true"]' },
+      // Gemini Web
+      { card: '.input-area-container', outer: '.input-area-container', input: 'rich-textarea [contenteditable="true"]' }
+    ];
+
+    const found = [];
+    for (const spec of candidates) {
+      const cards = document.querySelectorAll(spec.card);
+      for (const card of cards) {
+        const input = card.querySelector(spec.input) || document.querySelector(spec.input);
+        if (!input) continue;
+        const outer = card.closest(spec.outer) || card.parentElement || card;
+        if (!found.some((x) => x.card === card)) {
+          found.push({ outer, card, input });
+        }
+      }
+      if (found.length > 0) break;
+    }
+    return found;
+  }
+
+  function sync() {
+    const targets = findWebComposers();
+    const activeCards = new Set(targets.map((t) => t.card));
+
+    for (const [card, ctrl] of attached.entries()) {
+      if (!activeCards.has(card) || !card.isConnected) {
+        ctrl.destroy();
+        attached.delete(card);
+      }
+    }
+
+    for (const { outer, card, input } of targets) {
+      if (attached.has(card)) continue;
+      const ctrl = CORE.attachHolidayFrost({
+        outerEl: outer,
+        cardEl: card,
+        inputEl: input,
+        config: cfg,
+        onDismiss: () => saveConfig({ enabled: false }),
+        onOpenSettings: () => {
+          const nextIdx = (THEMES.indexOf(cfg.theme) + 1) % THEMES.length;
+          saveConfig({ theme: THEMES[nextIdx], enabled: true });
+        }
+      });
+      attached.set(card, ctrl);
+    }
+  }
+
+  // Minimal floating button to cycle seasonal themes / toggle on web pages
+  const fab = document.createElement('button');
+  fab.type = 'button';
+  fab.textContent = '❄';
+  fab.title = 'Holiday Frost: Click to cycle theme · Shift+Click to toggle';
+  fab.style.cssText = [
+    'position:fixed',
+    'right:14px',
+    'bottom:14px',
+    'z-index:2147483000',
+    'width:30px',
+    'height:30px',
+    'border-radius:999px',
+    'border:1px solid rgba(148,163,184,0.35)',
+    'background:rgba(15,23,42,0.75)',
+    'color:#e0f2fe',
+    'cursor:pointer',
+    'font-size:14px',
+    'backdrop-filter:blur(8px)',
+    'opacity:0.55',
+    'transition:opacity 150ms ease'
+  ].join(';');
+  fab.addEventListener('mouseenter', () => {
+    fab.style.opacity = '1';
+  });
+  fab.addEventListener('mouseleave', () => {
+    fab.style.opacity = '0.55';
+  });
+  fab.addEventListener('click', (evt) => {
+    if (evt.shiftKey) {
+      saveConfig({ enabled: !cfg.enabled });
+      return;
+    }
+    const nextIdx = (THEMES.indexOf(cfg.theme) + 1) % THEMES.length;
+    saveConfig({ theme: THEMES[nextIdx], enabled: true });
+  });
+  document.body.appendChild(fab);
+
+  sync();
+  const observer = new MutationObserver(() => sync());
+  observer.observe(document.body, { childList: true, subtree: true });
+})();

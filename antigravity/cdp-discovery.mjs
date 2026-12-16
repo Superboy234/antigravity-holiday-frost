@@ -1,0 +1,199 @@
+/**
+ * Cross-platform local CDP discovery for Antigravity App (antigravity/cdp-discovery.mjs).
+ * Read-only discovery: inspects DevToolsActivePort & argv.json without modifying any app files.
+ */
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+
+export const ALLOWED_TARGET_ORIGINS = Object.freeze([
+  'http://127.0.0.1',
+  'https://127.0.0.1',
+  'http://localhost',
+  'https://localhost',
+  'vscode-file://',
+  'file://'
+]);
+
+export function stripUtf8Bom(raw) {
+  if (typeof raw !== 'string') return '';
+  return raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
+}
+
+/**
+ * Extract a positive integer property from a JSONC file (supports // and /* comments).
+ */
+export function extractJsoncPort(raw, keyName = 'remote-debugging-port') {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  const text = stripUtf8Bom(raw);
+  // Strip block & line comments while preserving string literals
+  let stripped = '';
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    const next = i + 1 < text.length ? text[i + 1] : '';
+    if (ch === '"') {
+      stripped += ch;
+      i++;
+      while (i < text.length) {
+        if (text[i] === '\\' && i + 1 < text.length) {
+          stripped += text.slice(i, i + 2);
+          i += 2;
+        } else if (text[i] === '"') {
+          stripped += '"';
+          i++;
+          break;
+        } else {
+          stripped += text[i++];
+        }
+      }
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      i += 2;
+      while (i < text.length && text[i] !== '\n') i++;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i + 1 < text.length && !(text[i] === '*' && text[i + 1] === '/')) i++;
+      i += 2;
+      continue;
+    }
+    stripped += ch;
+    i++;
+  }
+
+  const escapedKey = keyName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`"${escapedKey}"\\s*:\\s*(\\d+)`);
+  const match = re.exec(stripped);
+  if (!match) return null;
+  const port = Number.parseInt(match[1], 10);
+  return Number.isFinite(port) && port > 0 && port <= 65535 ? port : null;
+}
+
+export function readPortFile(portFilePath) {
+  try {
+    if (!fs.existsSync(portFilePath)) return null;
+    const firstLine = stripUtf8Bom(fs.readFileSync(portFilePath, 'utf8'))
+      .trim()
+      .split(/\r?\n/)[0];
+    const port = Number.parseInt(firstLine, 10);
+    return Number.isFinite(port) && port > 0 && port <= 65535 ? port : null;
+  } catch {
+    return null;
+  }
+}
+
+export function getChannelCandidates(channel = 'auto', platform = process.platform, homeDir = os.homedir()) {
+  const channels = channel === 'stable' || channel === 'insiders' ? [channel] : ['stable', 'insiders'];
+  return channels.map((ch) => {
+    const isInsiders = ch === 'insiders';
+    const appDirName = isInsiders ? 'Antigravity - Insiders' : 'Antigravity';
+    let portFile;
+    if (platform === 'darwin') {
+      portFile = path.join(homeDir, 'Library', 'Application Support', appDirName, 'DevToolsActivePort');
+    } else if (platform === 'win32') {
+      const appData = process.env.APPDATA || path.join(homeDir, 'AppData', 'Roaming');
+      portFile = path.join(appData, appDirName, 'DevToolsActivePort');
+    } else {
+      const xdg = process.env.XDG_CONFIG_HOME || path.join(homeDir, '.config');
+      portFile = path.join(xdg, appDirName, 'DevToolsActivePort');
+    }
+    const argvFile = path.join(homeDir, isInsiders ? '.antigravity-insiders' : '.antigravity', 'argv.json');
+    return {
+      channel: ch,
+      portFile,
+      argvFile,
+      fallbackPort: isInsiders ? 9223 : 9222
+    };
+  });
+}
+
+export function discoverCandidatePorts({ channel = 'auto', explicitPort = null } = {}) {
+  const ports = [];
+  const addPort = (port, source) => {
+    const p = Number(port);
+    if (!Number.isFinite(p) || p <= 0 || p > 65535) return;
+    if (!ports.some((item) => item.port === p)) {
+      ports.push({ port: p, source });
+    }
+  };
+
+  if (explicitPort) addPort(explicitPort, 'cli');
+  const envPort = Number.parseInt(process.env.AG_HOLIDAY_FROST_CDP_PORT || '', 10);
+  if (Number.isFinite(envPort) && envPort > 0) addPort(envPort, 'env');
+
+  for (const cand of getChannelCandidates(channel)) {
+    const activePort = readPortFile(cand.portFile);
+    if (activePort) addPort(activePort, `DevToolsActivePort(${cand.channel})`);
+    if (fs.existsSync(cand.argvFile)) {
+      try {
+        const argvPort = extractJsoncPort(fs.readFileSync(cand.argvFile, 'utf8'));
+        if (argvPort) addPort(argvPort, `argv.json(${cand.channel})`);
+      } catch {}
+    }
+    addPort(cand.fallbackPort, `default(${cand.channel})`);
+  }
+  return ports;
+}
+
+export function fetchJsonTargets(port, timeoutMs = 600) {
+  return new Promise((resolve) => {
+    const req = http.get(
+      { host: '127.0.0.1', port, path: '/json/list', timeout: timeoutMs },
+      (res) => {
+        if (res.statusCode !== 200) {
+          res.resume();
+          resolve([]);
+          return;
+        }
+        let body = '';
+        res.on('data', (chunk) => {
+          body += chunk;
+        });
+        res.on('end', () => {
+          try {
+            const parsed = JSON.parse(body);
+            resolve(Array.isArray(parsed) ? parsed : []);
+          } catch {
+            resolve([]);
+          }
+        });
+      }
+    );
+    req.on('error', () => resolve([]));
+    req.on('timeout', () => {
+      req.destroy();
+      resolve([]);
+    });
+  });
+}
+
+export function isEligibleAntigravityTarget(target) {
+  if (!target || typeof target !== 'object') return false;
+  if (target.type !== 'page') return false;
+  if (!target.webSocketDebuggerUrl || typeof target.webSocketDebuggerUrl !== 'string') return false;
+  const url = String(target.url || '');
+  if (!url || url.startsWith('devtools://') || url.startsWith('chrome-extension://') || url === 'about:blank') {
+    return false;
+  }
+  return ALLOWED_TARGET_ORIGINS.some((prefix) => url.startsWith(prefix));
+}
+
+export async function probeActiveTargets(options = {}) {
+  const candidates = discoverCandidatePorts(options);
+  for (const cand of candidates) {
+    const list = await fetchJsonTargets(cand.port);
+    const eligible = list.filter(isEligibleAntigravityTarget);
+    if (eligible.length > 0) {
+      return {
+        port: cand.port,
+        source: cand.source,
+        targets: eligible
+      };
+    }
+  }
+  return { port: null, source: null, targets: [] };
+}

@@ -1,0 +1,129 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import '../src/engine-core.js';
+
+const CORE = globalThis.__AG_HOLIDAY_FROST_CORE__;
+
+function createMockCanvasContext() {
+  const counts = {
+    clearRect: 0,
+    fillRect: 0,
+    stroke: 0,
+    fill: 0,
+    arc: 0,
+    ellipse: 0,
+    radialGrad: 0,
+    linearGrad: 0
+  };
+  const gradStub = { addColorStop() {} };
+  return {
+    counts,
+    canvas: { width: 640, height: 140 },
+    globalAlpha: 1,
+    lineWidth: 1,
+    fillStyle: '',
+    strokeStyle: '',
+    save() {},
+    restore() {},
+    translate() {},
+    scale() {},
+    rotate() {},
+    setTransform() {},
+    beginPath() {},
+    closePath() {},
+    moveTo() {},
+    lineTo() {},
+    clearRect() { counts.clearRect++; },
+    fillRect() { counts.fillRect++; },
+    stroke() { counts.stroke++; },
+    fill() { counts.fill++; },
+    arc() { counts.arc++; },
+    ellipse() { counts.ellipse++; },
+    createRadialGradient() {
+      counts.radialGrad++;
+      return gradStub;
+    },
+    createLinearGradient() {
+      counts.linearGrad++;
+      return gradStub;
+    }
+  };
+}
+
+test('createRng produces deterministic numbers in [0, 1)', () => {
+  const r1 = CORE.createRng(12345);
+  const r2 = CORE.createRng(12345);
+  for (let i = 0; i < 50; i++) {
+    const a = r1();
+    const b = r2();
+    assert.equal(a, b);
+    assert.ok(a >= 0 && a < 1);
+  }
+});
+
+test('computeWarmthRetention smoothly melts frost as user types', () => {
+  assert.equal(CORE.computeWarmthRetention(0, 24, true), 1);
+  const mid = CORE.computeWarmthRetention(12, 24, true);
+  assert.ok(mid > 0.5 && mid < 0.6);
+  const full = CORE.computeWarmthRetention(40, 24, true);
+  assert.ok(Math.abs(full - 0.08) < 1e-6);
+  assert.equal(CORE.computeWarmthRetention(40, 24, false), 1);
+});
+
+test('FrostCrystalRenderer draws specks, ferns, haze, and rim for both corners', () => {
+  const renderer = new CORE.FrostCrystalRenderer();
+  const ctx = createMockCanvasContext();
+  const { palette } = CORE.resolveThemeBundle('winter-frost', 'dark');
+
+  renderer.render({
+    ctx,
+    width: 600,
+    height: 110,
+    growth: 1.0,
+    topRightRadius: 18,
+    bottomLeftRadius: 18,
+    palette,
+    intensity: 1.0
+  });
+
+  assert.equal(ctx.counts.clearRect, 1);
+  assert.ok(ctx.counts.radialGrad >= 4, 'Expected haze + rim gradients for both corners');
+  assert.ok(ctx.counts.fillRect > 500, 'Expected crystalline specks to be drawn');
+  assert.ok(ctx.counts.stroke > 20, 'Expected recursive frost ferns and corner rims');
+  assert.ok(ctx.counts.arc >= 2, 'Expected corner rim arcs');
+
+  const emptyCtx = createMockCanvasContext();
+  renderer.render({ ctx: emptyCtx, width: 600, height: 110, growth: 0, palette });
+  assert.equal(emptyCtx.counts.fillRect, 0);
+});
+
+test('SnowRidgeSimulation supports snowpack growth, puffs, avalanche, and all particle shapes', () => {
+  const sim = new CORE.SnowRidgeSimulation(77);
+  sim.resize(632, 124, { x: 16, y: 96, width: 600, cornerRadiusPx: 20 });
+
+  sim.setSnowpack(0.1, { snap: true });
+  const lowMid = sim.getRidgeSample()[300];
+  sim.setSnowpack(0.95, { snap: true });
+  const highMid = sim.getRidgeSample()[300];
+  assert.ok(highMid > lowMid * 2, `Expected deeper snowpack (${highMid}) > low snowpack (${lowMid})`);
+
+  // Steep drop triggers avalanche puffs automatically
+  sim.setSnowpack(0.15, { snap: false });
+  assert.equal(sim.hasActivePuffs(), true);
+
+  for (const themeId of Object.keys(CORE.THEMES)) {
+    const { theme, palette } = CORE.resolveThemeBundle(themeId, 'dark');
+    const ctx = createMockCanvasContext();
+    sim.triggerPuff(6, 0.8, false);
+    sim.stepAndDraw(ctx, 1.2, 0.032, palette, theme.particleShape);
+    assert.ok(ctx.counts.fill > 0, `Expected particles and ridge filled for ${themeId}`);
+  }
+
+  // Advance simulation until puffs expire
+  const { theme, palette } = CORE.resolveThemeBundle('winter-frost', 'light');
+  const ctx = createMockCanvasContext();
+  for (let step = 0; step < 60; step++) {
+    sim.stepAndDraw(ctx, step * 0.05, 0.05, palette, theme.particleShape);
+  }
+  assert.equal(sim.hasActivePuffs(), false);
+});

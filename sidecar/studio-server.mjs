@@ -1,0 +1,605 @@
+#!/usr/bin/env node
+/**
+ * Antigravity Holiday Frost — Official Sidecar Web-UI Server (sidecar/studio-server.mjs)
+ *
+ * Strictly adheres to the Antigravity managed Web-UI Sidecar contract:
+ *   - Binds strictly to 127.0.0.1:<ANTIGRAVITY_SIDECAR_WEB_PORT> (or --port / 8791 standalone)
+ *   - Protects mutating API endpoints using ANTIGRAVITY_SIDECAR_UI_TOKEN (constant-time compare)
+ *   - Minimal stdout logging to prevent task-log write amplification
+ */
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { DEFAULT_CONFIG, THEME_CATALOG } from '../src/config.mjs';
+import { readConfig, writeConfig, resolveConfigPath } from '../src/config-store.mjs';
+import { probeActiveTargets } from '../antigravity/cdp-discovery.mjs';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const ROOT_DIR = path.resolve(__dirname, '..');
+const ENGINE_CORE_PATH = path.join(ROOT_DIR, 'src', 'engine-core.js');
+const LOOPBACK_HOST = '127.0.0.1';
+const DEFAULT_STANDALONE_PORT = 8791;
+
+function safeTokenEqual(expected, provided) {
+  if (typeof expected !== 'string' || typeof provided !== 'string') return false;
+  if (!expected || expected.length !== provided.length) return false;
+  const a = Buffer.from(expected, 'utf8');
+  const b = Buffer.from(provided, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function readJsonBody(req, maxBytes = 65536) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > maxBytes) {
+        reject(new Error('Payload too large'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      try {
+        const text = Buffer.concat(chunks).toString('utf8').trim();
+        resolve(text ? JSON.parse(text) : {});
+      } catch {
+        reject(new Error('Invalid JSON'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function sendJson(res, statusCode, payload) {
+  const body = JSON.stringify(payload);
+  res.writeHead(statusCode, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'Content-Length': Buffer.byteLength(body)
+  });
+  res.end(body);
+}
+
+function renderStudioHtml({ csrfToken, isSidebar }) {
+  const safeToken = String(csrfToken).replace(/["'<>]/g, '');
+  const themesJson = JSON.stringify(Object.values(THEME_CATALOG));
+
+  return `<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="sidecar-token" content="${safeToken}" />
+  <title>Holiday Frost Studio</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0f131a;
+      --surface: #171d27;
+      --surface-2: #1e2634;
+      --border: rgba(148, 163, 184, 0.2);
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #60a5fa;
+    }
+    body.preview-light {
+      --preview-bg: #f1f5f9;
+      --preview-card: #ffffff;
+      --preview-border: rgba(100, 116, 139, 0.3);
+      --preview-text: #0f172a;
+    }
+    body:not(.preview-light) {
+      --preview-bg: #0b0f17;
+      --preview-card: #181f2c;
+      --preview-border: rgba(148, 163, 184, 0.25);
+      --preview-text: #f1f5f9;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: ${isSidebar ? '12px' : '20px 24px'};
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans TC", sans-serif;
+      font-size: 13px;
+      line-height: 1.45;
+    }
+    .wrap {
+      max-width: ${isSidebar ? '100%' : '820px'};
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .title {
+      font-size: ${isSidebar ? '15px' : '18px'};
+      font-weight: 650;
+      margin: 0;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .badge {
+      font-size: 11px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--muted);
+    }
+    .badge.ok {
+      border-color: rgba(52, 211, 153, 0.45);
+      color: #6ee7b7;
+    }
+    .stage {
+      background: var(--preview-bg);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 96px 18px 20px;
+      transition: background 180ms ease;
+    }
+    .demo-composer {
+      position: relative;
+      border-radius: 18px;
+      padding: 1px;
+      background: var(--preview-border);
+      max-width: 600px;
+      margin: 0 auto;
+    }
+    .demo-card {
+      position: relative;
+      z-index: 1;
+      border-radius: 17px;
+      background: var(--preview-card);
+      color: var(--preview-text);
+      padding: 12px 14px 10px;
+      transition: background 180ms ease, color 180ms ease;
+    }
+    .demo-input {
+      width: 100%;
+      min-height: 44px;
+      border: none;
+      outline: none;
+      resize: none;
+      background: transparent;
+      color: inherit;
+      font: inherit;
+      font-size: 13.5px;
+    }
+    .demo-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-top: 6px;
+      padding-top: 6px;
+      border-top: 1px solid var(--preview-border);
+      font-size: 11.5px;
+      opacity: 0.85;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 14px;
+    }
+    .section-title {
+      font-size: 12px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+      margin: 0 0 10px;
+    }
+    .themes {
+      display: grid;
+      grid-template-columns: repeat(${isSidebar ? 2 : 4}, minmax(0, 1fr));
+      gap: 8px;
+    }
+    .theme-btn {
+      padding: 8px 10px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      cursor: pointer;
+      text-align: left;
+      transition: border-color 140ms ease, background 140ms ease;
+    }
+    .theme-btn[data-active="true"] {
+      border-color: var(--accent);
+      background: rgba(96, 165, 250, 0.16);
+    }
+    .theme-btn strong { display: block; font-size: 12.5px; }
+    .theme-btn span { font-size: 11px; color: var(--muted); }
+    .row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 7px 0;
+    }
+    .row + .row { border-top: 1px solid rgba(148, 163, 184, 0.12); }
+    .row label { font-size: 12.5px; }
+    .row small { display: block; color: var(--muted); font-size: 11px; }
+    .btn {
+      padding: 6px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      cursor: pointer;
+      font-size: 12px;
+    }
+    .btn:hover { border-color: var(--accent); }
+    .btn-primary {
+      background: rgba(96, 165, 250, 0.2);
+      border-color: rgba(96, 165, 250, 0.55);
+    }
+    .btn-row { display: flex; gap: 8px; flex-wrap: wrap; }
+    input[type="range"] { width: ${isSidebar ? '105px' : '150px'}; accent-color: var(--accent); }
+    .status-line {
+      font-size: 11.5px;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="header">
+      <h1 class="title">❄ Holiday Frost Studio</h1>
+      <span id="cdpBadge" class="badge">Checking CDP…</span>
+    </div>
+
+    <div class="stage">
+      <div id="demoComposer" class="demo-composer">
+        <div id="demoCard" class="demo-card">
+          <textarea id="demoInput" class="demo-input" placeholder="在這裡打字測試「體溫融霜」與「打字揚雪」，按 Enter 體驗送出雪爆！"></textarea>
+          <div class="demo-footer">
+            <span id="charStat">0 chars · Frost 100%</span>
+            <div class="btn-row">
+              <button id="togglePreviewSurface" class="btn" type="button">切換預覽深/淺色</button>
+              <button id="sendBtn" class="btn btn-primary" type="button">送出 (雪爆)</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="section-title">季節主題 Themes</div>
+      <div id="themeGrid" class="themes"></div>
+    </div>
+
+    <div class="card">
+      <div class="section-title">主開關與視覺調整 Controls</div>
+      <div class="row">
+        <div><label for="optEnabled">啟用節日特效</label><small>儲存後即熱同步到主視窗</small></div>
+        <input id="optEnabled" type="checkbox" />
+      </div>
+      <div class="row">
+        <div><label for="optFrost">角落冰晶結霜 (Frost)</label><small>微粒晶體、霜蕨與圓角冰緣微光</small></div>
+        <input id="optFrost" type="checkbox" />
+      </div>
+      <div class="row">
+        <div><label for="optSnow">頂部飄雪與積雪脊 (Snow)</label><small>飄落粒子與自然堆積雪丘</small></div>
+        <input id="optSnow" type="checkbox" />
+      </div>
+      <div class="row">
+        <div><label for="optFrostIntensity">冰霜濃郁度 <span id="valFrostIntensity"></span></label></div>
+        <input id="optFrostIntensity" type="range" min="0.2" max="1.8" step="0.05" />
+      </div>
+      <div class="row">
+        <div><label for="optSnowDensity">飄雪密度 <span id="valSnowDensity"></span></label></div>
+        <input id="optSnowDensity" type="range" min="0.2" max="2.0" step="0.1" />
+      </div>
+      <div class="row">
+        <div><label for="optSnowpack">積雪厚度 <span id="valSnowpack"></span></label></div>
+        <input id="optSnowpack" type="range" min="0" max="1" step="0.05" />
+      </div>
+      <div class="row">
+        <div><label for="optFollowCtx">跟隨上下文濃度 (Ctx %)</label><small>依對話容量自動加深積雪與飄雪</small></div>
+        <input id="optFollowCtx" type="checkbox" />
+      </div>
+      <div class="row">
+        <div><label for="optTypingMelt">打字體溫融霜</label></div>
+        <input id="optTypingMelt" type="checkbox" />
+      </div>
+      <div class="row">
+        <div><label for="optTypingPuffs">打字揚雪與送出雪爆</label></div>
+        <input id="optTypingPuffs" type="checkbox" />
+      </div>
+    </div>
+
+    <div class="btn-row">
+      <button id="avalancheBtn" class="btn" type="button">測試雪崩動畫</button>
+      <button id="resetBtn" class="btn" type="button">還原預設設定</button>
+    </div>
+
+    <div class="status-line">
+      <span id="saveStatus">Ready</span>
+      <span id="cfgPathInfo"></span>
+    </div>
+  </div>
+
+  <script src="/engine-core.js"></script>
+  <script>
+    (function bootStudio() {
+      const CORE = window.__AG_HOLIDAY_FROST_CORE__;
+      const THEMES = ${themesJson};
+      const TOKEN = document.querySelector('meta[name="sidecar-token"]')?.content || '';
+
+      let cfg = CORE.normalizeConfig(CORE.DEFAULT_CONFIG);
+      let saveTimer = null;
+
+      const demoComposer = document.getElementById('demoComposer');
+      const demoCard = document.getElementById('demoCard');
+      const demoInput = document.getElementById('demoInput');
+      const charStat = document.getElementById('charStat');
+      const saveStatus = document.getElementById('saveStatus');
+      const cdpBadge = document.getElementById('cdpBadge');
+      const cfgPathInfo = document.getElementById('cfgPathInfo');
+
+      const controller = CORE.attachHolidayFrost({
+        outerEl: demoComposer,
+        cardEl: demoCard,
+        inputEl: demoInput,
+        config: cfg,
+        getSurfaceMode: () => (document.body.classList.contains('preview-light') ? 'light' : 'dark'),
+        onDismiss: () => updateField({ enabled: false })
+      });
+
+      function updateCharStat() {
+        const len = demoInput.value.trim().length;
+        const retention = CORE.computeWarmthRetention(len, cfg.meltCharCount, cfg.typingMelt);
+        charStat.textContent = len + ' chars · Frost ' + Math.round(retention * 100) + '%';
+      }
+
+      demoInput.addEventListener('input', updateCharStat);
+      demoInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.shiftKey) {
+          e.preventDefault();
+          demoInput.value = '';
+          controller.setTextLength(0);
+          updateCharStat();
+        }
+      });
+
+      document.getElementById('sendBtn').addEventListener('click', () => {
+        if (demoInput.value.trim().length < 2) {
+          controller.triggerBurst(22, false);
+        } else {
+          demoInput.value = '';
+          controller.setTextLength(0);
+          updateCharStat();
+        }
+      });
+
+      document.getElementById('togglePreviewSurface').addEventListener('click', () => {
+        document.body.classList.toggle('preview-light');
+        controller.refreshTheme();
+      });
+
+      document.getElementById('avalancheBtn').addEventListener('click', () => {
+        controller.triggerBurst(28, true);
+      });
+
+      document.getElementById('resetBtn').addEventListener('click', () => {
+        updateField({ ...CORE.DEFAULT_CONFIG });
+      });
+
+      function renderControls() {
+        const grid = document.getElementById('themeGrid');
+        grid.innerHTML = '';
+        THEMES.forEach((t) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'theme-btn';
+          btn.setAttribute('data-active', String(cfg.theme === t.id));
+          btn.innerHTML = '<strong>' + t.labelZh + '</strong><span>' + t.label + '</span>';
+          btn.addEventListener('click', () => updateField({ theme: t.id, enabled: true }));
+          grid.appendChild(btn);
+        });
+
+        document.getElementById('optEnabled').checked = cfg.enabled;
+        document.getElementById('optFrost').checked = cfg.frostEnabled;
+        document.getElementById('optSnow').checked = cfg.snowEnabled;
+        document.getElementById('optFrostIntensity').value = String(cfg.frostIntensity);
+        document.getElementById('valFrostIntensity').textContent = Math.round(cfg.frostIntensity * 100) + '%';
+        document.getElementById('optSnowDensity').value = String(cfg.snowDensity);
+        document.getElementById('valSnowDensity').textContent = Math.round(cfg.snowDensity * 100) + '%';
+        document.getElementById('optSnowpack').value = String(cfg.snowpackLevel);
+        document.getElementById('valSnowpack').textContent = Math.round(cfg.snowpackLevel * 100) + '%';
+        document.getElementById('optFollowCtx').checked = cfg.followContextUsage;
+        document.getElementById('optTypingMelt').checked = cfg.typingMelt;
+        document.getElementById('optTypingPuffs').checked = cfg.typingPuffs;
+        updateCharStat();
+      }
+
+      function schedulePersist() {
+        if (saveTimer) clearTimeout(saveTimer);
+        saveStatus.textContent = 'Saving…';
+        saveTimer = setTimeout(async () => {
+          try {
+            const res = await fetch('/api/config', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'X-Sidecar-Token': TOKEN
+              },
+              body: JSON.stringify(cfg)
+            });
+            if (!res.ok) throw new Error('HTTP ' + res.status);
+            saveStatus.textContent = 'Synced ✓';
+          } catch (err) {
+            saveStatus.textContent = 'Save failed: ' + err.message;
+          }
+        }, 120);
+      }
+
+      function updateField(partial) {
+        cfg = CORE.normalizeConfig({ ...cfg, ...partial });
+        controller.updateConfig(cfg);
+        controller.setSnowpack(cfg.snowpackLevel, { snap: false });
+        renderControls();
+        schedulePersist();
+      }
+
+      document.getElementById('optEnabled').addEventListener('change', (e) => updateField({ enabled: e.target.checked }));
+      document.getElementById('optFrost').addEventListener('change', (e) => updateField({ frostEnabled: e.target.checked }));
+      document.getElementById('optSnow').addEventListener('change', (e) => updateField({ snowEnabled: e.target.checked }));
+      document.getElementById('optFrostIntensity').addEventListener('input', (e) => updateField({ frostIntensity: Number(e.target.value) }));
+      document.getElementById('optSnowDensity').addEventListener('input', (e) => updateField({ snowDensity: Number(e.target.value) }));
+      document.getElementById('optSnowpack').addEventListener('input', (e) => updateField({ snowpackLevel: Number(e.target.value) }));
+      document.getElementById('optFollowCtx').addEventListener('change', (e) => updateField({ followContextUsage: e.target.checked }));
+      document.getElementById('optTypingMelt').addEventListener('change', (e) => updateField({ typingMelt: e.target.checked }));
+      document.getElementById('optTypingPuffs').addEventListener('change', (e) =>
+        updateField({ typingPuffs: e.target.checked, submitBurst: e.target.checked })
+      );
+
+      async function loadInitial() {
+        try {
+          const [cfgRes, statusRes] = await Promise.all([fetch('/api/config'), fetch('/api/status')]);
+          if (cfgRes.ok) {
+            const data = await cfgRes.json();
+            cfg = CORE.normalizeConfig(data.config || CORE.DEFAULT_CONFIG);
+            cfgPathInfo.textContent = data.configPath || '';
+            controller.updateConfig(cfg);
+            controller.setSnowpack(cfg.snowpackLevel, { snap: true });
+          }
+          if (statusRes.ok) {
+            const st = await statusRes.json();
+            if (st.cdpPort) {
+              cdpBadge.textContent = 'CDP Active :' + st.cdpPort;
+              cdpBadge.classList.add('ok');
+            } else {
+              cdpBadge.textContent = 'Preview Mode (No CDP)';
+            }
+          }
+        } catch {}
+        renderControls();
+      }
+
+      loadInitial();
+    })();
+  </script>
+</body>
+</html>`;
+}
+
+export function createStudioServer({ configPath = resolveConfigPath(), authToken = '' } = {}) {
+  const token = authToken || crypto.randomBytes(24).toString('hex');
+  const engineSrc = fs.readFileSync(ENGINE_CORE_PATH, 'utf8');
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url || '/', `http://${LOOPBACK_HOST}`);
+      const pathname = url.pathname;
+      const method = (req.method || 'GET').toUpperCase();
+
+      if (method === 'GET' && pathname === '/') {
+        const isSidebar = url.searchParams.get('view') === 'sidebar';
+        const html = renderStudioHtml({ csrfToken: token, isSidebar });
+        res.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'Content-Length': Buffer.byteLength(html)
+        });
+        res.end(html);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/engine-core.js') {
+        res.writeHead(200, {
+          'Content-Type': 'application/javascript; charset=utf-8',
+          'Cache-Control': 'no-cache',
+          'Content-Length': Buffer.byteLength(engineSrc)
+        });
+        res.end(engineSrc);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/config') {
+        sendJson(res, 200, {
+          config: readConfig(configPath),
+          configPath,
+          defaults: DEFAULT_CONFIG
+        });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/status') {
+        const probe = await probeActiveTargets();
+        sendJson(res, 200, {
+          cdpPort: probe.port,
+          cdpSource: probe.source,
+          targetCount: probe.targets.length
+        });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/config') {
+        const headerToken = String(req.headers['x-sidecar-token'] || '');
+        if (!safeTokenEqual(token, headerToken)) {
+          sendJson(res, 403, { error: 'Invalid or missing X-Sidecar-Token' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const saved = writeConfig(body, configPath);
+        sendJson(res, 200, { ok: true, config: saved });
+        return;
+      }
+
+      sendJson(res, 404, { error: 'Not found' });
+    } catch (err) {
+      sendJson(res, 400, { error: err.message || 'Bad request' });
+    }
+  });
+
+  return { server, token };
+}
+
+function resolvePortFromEnvOrArgs(argv = process.argv.slice(2)) {
+  const envPort = (process.env.ANTIGRAVITY_SIDECAR_WEB_PORT || '').trim();
+  if (envPort) {
+    const parsed = Number.parseInt(envPort, 10);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === '--port' && argv[i + 1]) {
+      const parsed = Number.parseInt(argv[i + 1], 10);
+      if (Number.isFinite(parsed) && parsed > 0) return parsed;
+    }
+  }
+  return DEFAULT_STANDALONE_PORT;
+}
+
+const isEntrypoint = process.argv[1] && path.resolve(process.argv[1]) === __filename;
+if (isEntrypoint) {
+  const port = resolvePortFromEnvOrArgs();
+  const envToken = (process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN || '').trim();
+  const { server } = createStudioServer({ authToken: envToken });
+  server.listen(port, LOOPBACK_HOST, () => {
+    const addr = server.address();
+    const boundPort = typeof addr === 'object' && addr ? addr.port : port;
+    console.log(`[sidecar] listening on ${LOOPBACK_HOST}:${boundPort}`);
+  });
+}
