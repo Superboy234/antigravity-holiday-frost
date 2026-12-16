@@ -12,6 +12,7 @@ function createMockCanvasContext() {
     fill: 0,
     arc: 0,
     ellipse: 0,
+    bezier: 0,
     radialGrad: 0,
     linearGrad: 0
   };
@@ -33,6 +34,7 @@ function createMockCanvasContext() {
     closePath() {},
     moveTo() {},
     lineTo() {},
+    bezierCurveTo() { counts.bezier++; },
     clearRect() { counts.clearRect++; },
     fillRect() { counts.fillRect++; },
     stroke() { counts.stroke++; },
@@ -126,4 +128,63 @@ test('SnowRidgeSimulation supports snowpack growth, puffs, avalanche, and all pa
     sim.stepAndDraw(ctx, step * 0.05, 0.05, palette, theme.particleShape);
   }
   assert.equal(sim.hasActivePuffs(), false);
+});
+
+test('custom RGB, animated rainbow gradient, all corner styles/layouts, and all 7 particle shapes render cleanly', () => {
+  const visSolid = CORE.resolveEffectiveVisuals(
+    { customColorEnabled: true, colorMode: 'solid', primaryColor: '#FF0088', secondaryColor: '#00FFAA', accentColor: '#FFEE00' },
+    'dark',
+    0
+  );
+  assert.equal(visSolid.gradient, null);
+  assert.equal(visSolid.palette.hazeRgb, '255,0,136');
+
+  const visRainbowA = CORE.resolveEffectiveVisuals(
+    { customColorEnabled: true, colorMode: 'gradient', gradientType: 'rainbow', gradientShiftSpeed: 1.0 },
+    'dark',
+    0
+  );
+  const visRainbowB = CORE.resolveEffectiveVisuals(
+    { customColorEnabled: true, colorMode: 'gradient', gradientType: 'rainbow', gradientShiftSpeed: 1.0 },
+    'dark',
+    2.5
+  );
+  assert.ok(visRainbowA.gradient && visRainbowA.gradient.stops.length === 3);
+  assert.notEqual(visRainbowA.gradient.stopCss[0], visRainbowB.gradient.stopCss[0]);
+
+  const renderer = new CORE.FrostCrystalRenderer();
+  for (const cornerStyle of ['frost-ferns', 'soft-glow', 'sparkle-burst', 'minimal-rim']) {
+    for (const cornerLayout of ['diagonal', 'top-corners', 'all-corners']) {
+      const ctx = createMockCanvasContext();
+      renderer.render({
+        ctx,
+        width: 600,
+        height: 110,
+        growth: 1,
+        palette: visRainbowA.palette,
+        cornerStyle,
+        cornerLayout,
+        gradient: visRainbowA.gradient
+      });
+      assert.ok(ctx.counts.radialGrad >= 4, `Expected gradients for ${cornerStyle}/${cornerLayout}`);
+    }
+  }
+
+  const sim = new CORE.SnowRidgeSimulation(99);
+  sim.resize(632, 124, { x: 16, y: 96, width: 600, cornerRadiusPx: 20 });
+  sim.setPhysics({ fallSpeed: 1.8, windSway: 1.5, particleScale: 1.3 });
+
+  for (const shape of ['flake', 'crystal', 'petal', 'sparkle', 'heart', 'confetti', 'ember']) {
+    for (const ridgeStyle of ['snow-ridge', 'soft-mist', 'none']) {
+      const ctx = createMockCanvasContext();
+      sim.triggerPuff(4, 0.8, false);
+      sim.stepAndDraw(ctx, 1.5, 0.032, visRainbowA.palette, shape, {
+        ridgeStyle,
+        gradient: visRainbowA.gradient
+      });
+      assert.equal(ctx.counts.clearRect, 1);
+      if (shape === 'heart') assert.ok(ctx.counts.bezier > 0, 'Expected heart bezier curves');
+      if (shape === 'crystal') assert.ok(ctx.counts.stroke > 0, 'Expected 6-point crystal strokes');
+    }
+  }
 });

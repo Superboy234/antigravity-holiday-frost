@@ -61,6 +61,42 @@ test('all seasonal themes define complete dark and light palettes', () => {
   }
 });
 
+test('normalizeConfig validates custom RGB, gradient, styles, and physics ranges', () => {
+  const cfg = normalizeConfig({
+    customColorEnabled: true,
+    colorMode: 'gradient',
+    primaryColor: '#abc',
+    secondaryColor: 'invalid-color',
+    accentColor: '#12ff34',
+    gradientType: 'rainbow',
+    gradientAngle: 720,
+    gradientShiftSpeed: 9,
+    cornerStyle: 'sparkle-burst',
+    cornerLayout: 'all-corners',
+    particleShape: 'heart',
+    ridgeStyle: 'soft-mist',
+    fallSpeed: 4.5,
+    windSway: -1,
+    particleScale: 0.1
+  });
+
+  assert.equal(cfg.customColorEnabled, true);
+  assert.equal(cfg.colorMode, 'gradient');
+  assert.equal(cfg.primaryColor, '#AABBCC');
+  assert.equal(cfg.secondaryColor, DEFAULT_CONFIG.secondaryColor);
+  assert.equal(cfg.accentColor, '#12FF34');
+  assert.equal(cfg.gradientType, 'rainbow');
+  assert.equal(cfg.gradientAngle, 360);
+  assert.equal(cfg.gradientShiftSpeed, 2);
+  assert.equal(cfg.cornerStyle, 'sparkle-burst');
+  assert.equal(cfg.cornerLayout, 'all-corners');
+  assert.equal(cfg.particleShape, 'heart');
+  assert.equal(cfg.ridgeStyle, 'soft-mist');
+  assert.equal(cfg.fallSpeed, 2.5);
+  assert.equal(cfg.windSway, 0);
+  assert.equal(cfg.particleScale, 0.5);
+});
+
 test('config-store persists and reloads normalized config atomically', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-hf-cfg-'));
   const cfgPath = path.join(tmpDir, 'holiday-frost.json');

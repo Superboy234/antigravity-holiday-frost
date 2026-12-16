@@ -1,23 +1,28 @@
 /**
- * Antigravity Holiday Frost — Clean-Room Dual-Layer Canvas Engine (src/engine-core.js)
- * Zero dependencies. Runs in any modern browser, Electron renderer, Sidecar Web-UI, or Userscript.
+ * Antigravity Holiday Frost — Clean-Room Multi-Festival Dual-Layer Canvas Engine (src/engine-core.js)
+ * Zero dependencies. Version 1.3.0.
  *
- * Layer 1 (Frost): Corner crystalline haze, bucketed ice specks, recursive branching frost ferns,
- *                  and rounded-corner rim glow with typing warmth-melt animation.
- * Layer 2 (Snow):  Drifting flakes/petals/sparkles, circular-corner-aligned snow ridge with
- *                  Gaussian landing mounds, typing snow puffs, submit snow bursts, and context avalanche.
+ * Layer 1 (Corners): 4 corner styles (frost-ferns, soft-glow, sparkle-burst, minimal-rim),
+ *                    3 layouts (diagonal, top-corners, all-corners), custom RGB & live Gradients,
+ *                    plus smooth typing warmth-melt animation.
+ * Layer 2 (Falling): 7 particle shapes (flake, crystal, petal, sparkle, heart, confetti, ember),
+ *                    3 ridge styles (snow-ridge, soft-mist, none), custom speed / wind / scale,
+ *                    Gaussian landing mounds, typing puffs, submit burst, and context avalanche.
  */
 (function initHolidayFrostCore(globalScope) {
   'use strict';
 
-  const CORE_VERSION = '1.2.0';
+  const CORE_VERSION = '1.3.0';
 
   const THEMES = Object.freeze({
     'winter-frost': {
       id: 'winter-frost',
       label: 'Original Frost (1:1)',
-      labelZh: '原版節慶結霜',
+      labelZh: '原版冬日結霜',
+      season: 'Winter · 1:1',
       particleShape: 'flake',
+      cornerStyle: 'frost-ferns',
+      previewColors: ['#C4E0FF', '#E6F2FF', '#FFFFFF'],
       dark: {
         hazeRgb: '196,224,255',
         hazeAlphaInner: 0.13,
@@ -55,53 +60,59 @@
         ridgeStrokeRgba: 'rgba(92, 152, 216, 0.38)'
       }
     },
-    'aurora-ice': {
-      id: 'aurora-ice',
-      label: 'Aurora Borealis',
-      labelZh: '極光霜雪',
-      particleShape: 'sparkle',
+    'lunar-new-year': {
+      id: 'lunar-new-year',
+      label: 'Lunar New Year',
+      labelZh: '春節紅金',
+      season: 'Festival',
+      particleShape: 'confetti',
+      cornerStyle: 'sparkle-burst',
+      previewColors: ['#F87171', '#FBBF24', '#FDE68A'],
       dark: {
-        hazeRgb: '98,236,204',
+        hazeRgb: '248,113,113',
         hazeAlphaInner: 0.16,
-        hazeAlphaMid: 0.065,
-        speckRgb: '186,255,240',
+        hazeAlphaMid: 0.06,
+        speckRgb: '253,224,132',
         speckAlphaScale: 1.0,
-        fernRgb: '132,226,255',
-        fernAlphaScale: 1.0,
-        rimRgb: '146,248,224',
-        rimAlpha: 0.5,
-        flakeRgb: '214,255,244',
-        flakeAlphaScale: 0.95,
-        puffRgb: '158,246,232',
+        fernRgb: '251,191,36',
+        fernAlphaScale: 0.96,
+        rimRgb: '252,165,165',
+        rimAlpha: 0.48,
+        flakeRgb: '253,224,132',
+        flakeAlphaScale: 0.96,
+        puffRgb: '248,113,113',
         puffAlphaScale: 0.88,
-        ridgeTopRgba: 'rgba(224, 255, 248, 0.96)',
-        ridgeBottomRgba: 'rgba(124, 204, 228, 0.92)',
-        ridgeStrokeRgba: 'rgba(130, 244, 218, 0.42)'
+        ridgeTopRgba: 'rgba(254, 240, 199, 0.96)',
+        ridgeBottomRgba: 'rgba(239, 98, 98, 0.92)',
+        ridgeStrokeRgba: 'rgba(251, 191, 36, 0.42)'
       },
       light: {
-        hazeRgb: '36,166,156',
+        hazeRgb: '220,38,38',
         hazeAlphaInner: 0.14,
         hazeAlphaMid: 0.055,
-        speckRgb: '28,136,144',
-        speckAlphaScale: 0.85,
-        fernRgb: '34,126,154',
-        fernAlphaScale: 1.0,
-        rimRgb: '40,164,158',
+        speckRgb: '217,119,6',
+        speckAlphaScale: 0.88,
+        fernRgb: '185,28,28',
+        fernAlphaScale: 0.95,
+        rimRgb: '220,38,38',
         rimAlpha: 0.42,
-        flakeRgb: '42,152,158',
-        flakeAlphaScale: 0.85,
-        puffRgb: '46,162,156',
-        puffAlphaScale: 0.8,
-        ridgeTopRgba: 'rgba(226, 250, 248, 0.98)',
-        ridgeBottomRgba: 'rgba(140, 208, 214, 0.90)',
-        ridgeStrokeRgba: 'rgba(42, 152, 158, 0.38)'
+        flakeRgb: '217,119,6',
+        flakeAlphaScale: 0.88,
+        puffRgb: '220,38,38',
+        puffAlphaScale: 0.82,
+        ridgeTopRgba: 'rgba(254, 242, 242, 0.98)',
+        ridgeBottomRgba: 'rgba(252, 165, 165, 0.90)',
+        ridgeStrokeRgba: 'rgba(220, 38, 38, 0.36)'
       }
     },
     'sakura-drift': {
       id: 'sakura-drift',
       label: 'Sakura Drift',
       labelZh: '春櫻落英',
+      season: 'Spring',
       particleShape: 'petal',
+      cornerStyle: 'frost-ferns',
+      previewColors: ['#F9A8D4', '#FBCFE8', '#FCE7F3'],
       dark: {
         hazeRgb: '255,178,208',
         hazeAlphaInner: 0.15,
@@ -139,11 +150,149 @@
         ridgeStrokeRgba: 'rgba(216, 102, 146, 0.40)'
       }
     },
+    'valentine-glow': {
+      id: 'valentine-glow',
+      label: 'Valentine Rose',
+      labelZh: '玫瑰星語',
+      season: 'Festival',
+      particleShape: 'heart',
+      cornerStyle: 'soft-glow',
+      previewColors: ['#FB7185', '#F472B6', '#FDA4AF'],
+      dark: {
+        hazeRgb: '251,113,133',
+        hazeAlphaInner: 0.16,
+        hazeAlphaMid: 0.06,
+        speckRgb: '255,205,218',
+        speckAlphaScale: 0.96,
+        fernRgb: '244,114,182',
+        fernAlphaScale: 0.95,
+        rimRgb: '253,164,175',
+        rimAlpha: 0.48,
+        flakeRgb: '253,164,175',
+        flakeAlphaScale: 0.95,
+        puffRgb: '251,113,133',
+        puffAlphaScale: 0.88,
+        ridgeTopRgba: 'rgba(255, 228, 236, 0.95)',
+        ridgeBottomRgba: 'rgba(244, 132, 166, 0.90)',
+        ridgeStrokeRgba: 'rgba(251, 113, 133, 0.40)'
+      },
+      light: {
+        hazeRgb: '225,29,72',
+        hazeAlphaInner: 0.13,
+        hazeAlphaMid: 0.05,
+        speckRgb: '219,39,119',
+        speckAlphaScale: 0.85,
+        fernRgb: '190,24,93',
+        fernAlphaScale: 0.92,
+        rimRgb: '225,29,72',
+        rimAlpha: 0.40,
+        flakeRgb: '225,65,112',
+        flakeAlphaScale: 0.86,
+        puffRgb: '219,39,119',
+        puffAlphaScale: 0.80,
+        ridgeTopRgba: 'rgba(255, 236, 242, 0.98)',
+        ridgeBottomRgba: 'rgba(249, 168, 212, 0.90)',
+        ridgeStrokeRgba: 'rgba(225, 29, 72, 0.35)'
+      }
+    },
+    'aurora-ice': {
+      id: 'aurora-ice',
+      label: 'Aurora Borealis',
+      labelZh: '極光霜雪',
+      season: 'Winter',
+      particleShape: 'sparkle',
+      cornerStyle: 'frost-ferns',
+      previewColors: ['#34D399', '#38BDF8', '#A78BFA'],
+      dark: {
+        hazeRgb: '98,236,204',
+        hazeAlphaInner: 0.16,
+        hazeAlphaMid: 0.065,
+        speckRgb: '186,255,240',
+        speckAlphaScale: 1.0,
+        fernRgb: '132,226,255',
+        fernAlphaScale: 1.0,
+        rimRgb: '146,248,224',
+        rimAlpha: 0.5,
+        flakeRgb: '214,255,244',
+        flakeAlphaScale: 0.95,
+        puffRgb: '158,246,232',
+        puffAlphaScale: 0.88,
+        ridgeTopRgba: 'rgba(224, 255, 248, 0.96)',
+        ridgeBottomRgba: 'rgba(124, 204, 228, 0.92)',
+        ridgeStrokeRgba: 'rgba(130, 244, 218, 0.42)'
+      },
+      light: {
+        hazeRgb: '36,166,156',
+        hazeAlphaInner: 0.14,
+        hazeAlphaMid: 0.055,
+        speckRgb: '28,136,144',
+        speckAlphaScale: 0.85,
+        fernRgb: '34,126,154',
+        fernAlphaScale: 1.0,
+        rimRgb: '40,164,158',
+        rimAlpha: 0.42,
+        flakeRgb: '42,152,158',
+        flakeAlphaScale: 0.85,
+        puffRgb: '46,162,156',
+        puffAlphaScale: 0.8,
+        ridgeTopRgba: 'rgba(226, 250, 248, 0.98)',
+        ridgeBottomRgba: 'rgba(140, 208, 214, 0.90)',
+        ridgeStrokeRgba: 'rgba(42, 152, 158, 0.38)'
+      }
+    },
+    'halloween-mist': {
+      id: 'halloween-mist',
+      label: 'Halloween Mist',
+      labelZh: '萬聖幽霧',
+      season: 'Autumn',
+      particleShape: 'ember',
+      cornerStyle: 'soft-glow',
+      previewColors: ['#A855F7', '#F97316', '#FDE047'],
+      dark: {
+        hazeRgb: '168,85,247',
+        hazeAlphaInner: 0.18,
+        hazeAlphaMid: 0.07,
+        speckRgb: '249,168,78',
+        speckAlphaScale: 0.96,
+        fernRgb: '192,132,252',
+        fernAlphaScale: 0.95,
+        rimRgb: '251,146,60',
+        rimAlpha: 0.48,
+        flakeRgb: '251,146,60',
+        flakeAlphaScale: 0.95,
+        puffRgb: '192,132,252',
+        puffAlphaScale: 0.88,
+        ridgeTopRgba: 'rgba(216, 180, 254, 0.92)',
+        ridgeBottomRgba: 'rgba(126, 34, 206, 0.88)',
+        ridgeStrokeRgba: 'rgba(251, 146, 60, 0.42)'
+      },
+      light: {
+        hazeRgb: '147,51,234',
+        hazeAlphaInner: 0.14,
+        hazeAlphaMid: 0.055,
+        speckRgb: '234,88,12',
+        speckAlphaScale: 0.86,
+        fernRgb: '126,34,206',
+        fernAlphaScale: 0.94,
+        rimRgb: '234,88,12',
+        rimAlpha: 0.42,
+        flakeRgb: '234,88,12',
+        flakeAlphaScale: 0.88,
+        puffRgb: '147,51,234',
+        puffAlphaScale: 0.82,
+        ridgeTopRgba: 'rgba(243, 232, 255, 0.96)',
+        ridgeBottomRgba: 'rgba(216, 180, 254, 0.90)',
+        ridgeStrokeRgba: 'rgba(147, 51, 234, 0.36)'
+      }
+    },
     'solstice-gold': {
       id: 'solstice-gold',
       label: 'Solstice Gold',
       labelZh: '暖冬星芒',
+      season: 'New Year',
       particleShape: 'sparkle',
+      cornerStyle: 'sparkle-burst',
+      previewColors: ['#FDE68A', '#FBBF24', '#FFFBEB'],
       dark: {
         hazeRgb: '255,214,142',
         hazeAlphaInner: 0.15,
@@ -184,7 +333,7 @@
   });
 
   const DEFAULT_CONFIG = Object.freeze({
-    version: 1,
+    version: 2,
     enabled: true,
     theme: 'winter-frost',
     surfaceMode: 'auto',
@@ -202,8 +351,31 @@
     respectReducedMotion: true,
     targetScope: 'all',
     nativeBehavior: 'yield',
-    injectSettingsPanel: true
+    injectSettingsPanel: true,
+    // Custom RGB & Gradient
+    customColorEnabled: false,
+    colorMode: 'solid',
+    primaryColor: '#7DD3FC',
+    secondaryColor: '#C084FC',
+    accentColor: '#FDE68A',
+    gradientType: 'linear',
+    gradientAngle: 135,
+    gradientShiftSpeed: 0.35,
+    // Style & Physics
+    cornerStyle: 'frost-ferns',
+    cornerLayout: 'diagonal',
+    particleShape: 'auto',
+    ridgeStyle: 'snow-ridge',
+    fallSpeed: 1.0,
+    windSway: 1.0,
+    particleScale: 1.0
   });
+
+  const VALID_CORNER_STYLES = ['frost-ferns', 'soft-glow', 'sparkle-burst', 'minimal-rim'];
+  const VALID_CORNER_LAYOUTS = ['diagonal', 'top-corners', 'all-corners'];
+  const VALID_PARTICLE_SHAPES = ['auto', 'flake', 'crystal', 'petal', 'sparkle', 'heart', 'confetti', 'ember'];
+  const VALID_RIDGE_STYLES = ['snow-ridge', 'soft-mist', 'none'];
+  const VALID_GRADIENT_TYPES = ['linear', 'radial', 'rainbow'];
 
   function clamp01(value) {
     return value < 0 ? 0 : value > 1 ? 1 : value;
@@ -215,11 +387,64 @@
     return num < min ? min : num > max ? max : num;
   }
 
+  function normalizeHexColor(val, fallback) {
+    if (typeof val !== 'string') return fallback;
+    const trimmed = val.trim();
+    const shortMatch = /^#([0-9a-f]{3})$/i.exec(trimmed);
+    if (shortMatch) {
+      const [r, g, b] = shortMatch[1].split('');
+      return `#${r}${r}${g}${g}${b}${b}`.toUpperCase();
+    }
+    const fullMatch = /^#([0-9a-f]{6})$/i.exec(trimmed);
+    if (fullMatch) return `#${fullMatch[1].toUpperCase()}`;
+    return fallback;
+  }
+
+  function hexToRgb(hex) {
+    const norm = normalizeHexColor(hex, '#7DD3FC');
+    return [
+      Number.parseInt(norm.slice(1, 3), 16),
+      Number.parseInt(norm.slice(3, 5), 16),
+      Number.parseInt(norm.slice(5, 7), 16)
+    ];
+  }
+
+  function rgbToStr(rgb) {
+    return `${Math.round(rgb[0])},${Math.round(rgb[1])},${Math.round(rgb[2])}`;
+  }
+
+  function mixRgb(a, b, t) {
+    const k = clamp01(t);
+    return [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k];
+  }
+
+  function hslToRgb(hDeg, s, l) {
+    const h = (((hDeg % 360) + 360) % 360) / 360;
+    if (s === 0) {
+      const v = Math.round(l * 255);
+      return [v, v, v];
+    }
+    const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+    const p = 2 * l - q;
+    const hue2rgb = (t) => {
+      let x = t;
+      if (x < 0) x += 1;
+      if (x > 1) x -= 1;
+      if (x < 1 / 6) return p + (q - p) * 6 * x;
+      if (x < 1 / 2) return q;
+      if (x < 2 / 3) return p + (q - p) * (2 / 3 - x) * 6;
+      return p;
+    };
+    return [
+      Math.round(hue2rgb(h + 1 / 3) * 255),
+      Math.round(hue2rgb(h) * 255),
+      Math.round(hue2rgb(h - 1 / 3) * 255)
+    ];
+  }
+
   function normalizeConfig(raw) {
     const src = raw && typeof raw === 'object' ? raw : {};
-    const theme = Object.prototype.hasOwnProperty.call(THEMES, src.theme)
-      ? src.theme
-      : DEFAULT_CONFIG.theme;
+    const theme = Object.prototype.hasOwnProperty.call(THEMES, src.theme) ? src.theme : DEFAULT_CONFIG.theme;
     const surfaceMode =
       src.surfaceMode === 'dark' || src.surfaceMode === 'light' || src.surfaceMode === 'auto'
         ? src.surfaceMode
@@ -230,7 +455,7 @@
         ? src.nativeBehavior
         : DEFAULT_CONFIG.nativeBehavior;
     return {
-      version: 1,
+      version: 2,
       enabled: typeof src.enabled === 'boolean' ? src.enabled : DEFAULT_CONFIG.enabled,
       theme,
       surfaceMode,
@@ -240,17 +465,13 @@
       snowDensity: clampRange(src.snowDensity, 0.2, 2.0, DEFAULT_CONFIG.snowDensity),
       snowpackLevel: clampRange(src.snowpackLevel, 0, 1, DEFAULT_CONFIG.snowpackLevel),
       followContextUsage:
-        typeof src.followContextUsage === 'boolean'
-          ? src.followContextUsage
-          : DEFAULT_CONFIG.followContextUsage,
+        typeof src.followContextUsage === 'boolean' ? src.followContextUsage : DEFAULT_CONFIG.followContextUsage,
       typingMelt: typeof src.typingMelt === 'boolean' ? src.typingMelt : DEFAULT_CONFIG.typingMelt,
       meltCharCount: Math.round(clampRange(src.meltCharCount, 6, 80, DEFAULT_CONFIG.meltCharCount)),
       typingPuffs: typeof src.typingPuffs === 'boolean' ? src.typingPuffs : DEFAULT_CONFIG.typingPuffs,
       submitBurst: typeof src.submitBurst === 'boolean' ? src.submitBurst : DEFAULT_CONFIG.submitBurst,
       showDismissButton:
-        typeof src.showDismissButton === 'boolean'
-          ? src.showDismissButton
-          : DEFAULT_CONFIG.showDismissButton,
+        typeof src.showDismissButton === 'boolean' ? src.showDismissButton : DEFAULT_CONFIG.showDismissButton,
       respectReducedMotion:
         typeof src.respectReducedMotion === 'boolean'
           ? src.respectReducedMotion
@@ -260,13 +481,34 @@
       injectSettingsPanel:
         typeof src.injectSettingsPanel === 'boolean'
           ? src.injectSettingsPanel
-          : DEFAULT_CONFIG.injectSettingsPanel
+          : DEFAULT_CONFIG.injectSettingsPanel,
+      // Custom RGB & Gradient
+      customColorEnabled:
+        typeof src.customColorEnabled === 'boolean' ? src.customColorEnabled : DEFAULT_CONFIG.customColorEnabled,
+      colorMode: src.colorMode === 'gradient' ? 'gradient' : 'solid',
+      primaryColor: normalizeHexColor(src.primaryColor, DEFAULT_CONFIG.primaryColor),
+      secondaryColor: normalizeHexColor(src.secondaryColor, DEFAULT_CONFIG.secondaryColor),
+      accentColor: normalizeHexColor(src.accentColor, DEFAULT_CONFIG.accentColor),
+      gradientType: VALID_GRADIENT_TYPES.includes(src.gradientType)
+        ? src.gradientType
+        : DEFAULT_CONFIG.gradientType,
+      gradientAngle: Math.round(clampRange(src.gradientAngle, 0, 360, DEFAULT_CONFIG.gradientAngle)),
+      gradientShiftSpeed: clampRange(src.gradientShiftSpeed, 0, 2.0, DEFAULT_CONFIG.gradientShiftSpeed),
+      // Style & Physics
+      cornerStyle: VALID_CORNER_STYLES.includes(src.cornerStyle) ? src.cornerStyle : DEFAULT_CONFIG.cornerStyle,
+      cornerLayout: VALID_CORNER_LAYOUTS.includes(src.cornerLayout)
+        ? src.cornerLayout
+        : DEFAULT_CONFIG.cornerLayout,
+      particleShape: VALID_PARTICLE_SHAPES.includes(src.particleShape)
+        ? src.particleShape
+        : DEFAULT_CONFIG.particleShape,
+      ridgeStyle: VALID_RIDGE_STYLES.includes(src.ridgeStyle) ? src.ridgeStyle : DEFAULT_CONFIG.ridgeStyle,
+      fallSpeed: clampRange(src.fallSpeed, 0.2, 2.5, DEFAULT_CONFIG.fallSpeed),
+      windSway: clampRange(src.windSway, 0, 2.5, DEFAULT_CONFIG.windSway),
+      particleScale: clampRange(src.particleScale, 0.5, 2.0, DEFAULT_CONFIG.particleScale)
     };
   }
 
-  /**
-   * SplitMix32 deterministic PRNG — independent clean-room implementation.
-   */
   function createRng(seed) {
     let state = (seed >>> 0) || 1;
     return function nextRandom() {
@@ -289,6 +531,121 @@
     const theme = THEMES[themeId] || THEMES['winter-frost'];
     const palette = surface === 'light' ? theme.light : theme.dark;
     return { theme, palette };
+  }
+
+  /**
+   * Resolves effective palette + gradient stops + active particle/corner styles for a given config & time.
+   */
+  function resolveEffectiveVisuals(config, surface, timeSec = 0) {
+    const cfg = normalizeConfig(config);
+    const { theme, palette: basePalette } = resolveThemeBundle(cfg.theme, surface);
+    const particleShape = cfg.particleShape === 'auto' ? theme.particleShape || 'flake' : cfg.particleShape;
+    const cornerStyle = cfg.cornerStyle || theme.cornerStyle || 'frost-ferns';
+
+    if (!cfg.customColorEnabled) {
+      return {
+        theme,
+        palette: basePalette,
+        particleShape,
+        cornerStyle,
+        cornerLayout: cfg.cornerLayout,
+        ridgeStyle: cfg.ridgeStyle,
+        gradient: null
+      };
+    }
+
+    const isLight = surface === 'light';
+    const whiteOrDark = isLight ? [255, 255, 255] : [245, 250, 255];
+
+    let stopA = hexToRgb(cfg.primaryColor);
+    let stopB = hexToRgb(cfg.secondaryColor);
+    let stopC = hexToRgb(cfg.accentColor);
+
+    if (cfg.colorMode === 'gradient' && cfg.gradientType === 'rainbow') {
+      const baseHue = ((timeSec * cfg.gradientShiftSpeed * 55) % 360 + 360) % 360;
+      const sat = isLight ? 0.72 : 0.86;
+      const lit = isLight ? 0.46 : 0.72;
+      stopA = hslToRgb(baseHue, sat, lit);
+      stopB = hslToRgb(baseHue + 80, sat, lit);
+      stopC = hslToRgb(baseHue + 165, sat, lit);
+    } else if (cfg.colorMode === 'gradient' && cfg.gradientShiftSpeed > 0) {
+      const wave = (Math.sin(timeSec * cfg.gradientShiftSpeed * 1.4) + 1) * 0.5;
+      const a0 = stopA;
+      const b0 = stopB;
+      const c0 = stopC;
+      stopA = mixRgb(a0, b0, wave * 0.45);
+      stopB = mixRgb(b0, c0, wave * 0.45);
+      stopC = mixRgb(c0, a0, wave * 0.45);
+    }
+
+    const solidOrPrimary = stopA;
+    const secondary = cfg.colorMode === 'gradient' ? stopB : stopB;
+    const accent = cfg.colorMode === 'gradient' ? stopC : stopC;
+    const ridgeTop = mixRgb(accent, whiteOrDark, isLight ? 0.55 : 0.45);
+    const ridgeBottom = mixRgb(solidOrPrimary, secondary, 0.45);
+
+    const palette = {
+      hazeRgb: rgbToStr(solidOrPrimary),
+      hazeAlphaInner: isLight ? 0.15 : 0.16,
+      hazeAlphaMid: isLight ? 0.06 : 0.065,
+      speckRgb: rgbToStr(mixRgb(secondary, whiteOrDark, isLight ? 0.1 : 0.28)),
+      speckAlphaScale: isLight ? 0.88 : 1.0,
+      fernRgb: rgbToStr(secondary),
+      fernAlphaScale: isLight ? 1.0 : 1.0,
+      rimRgb: rgbToStr(mixRgb(solidOrPrimary, accent, 0.35)),
+      rimAlpha: isLight ? 0.45 : 0.5,
+      flakeRgb: rgbToStr(accent),
+      flakeAlphaScale: isLight ? 0.88 : 0.96,
+      puffRgb: rgbToStr(mixRgb(solidOrPrimary, accent, 0.5)),
+      puffAlphaScale: isLight ? 0.82 : 0.88,
+      ridgeTopRgba: `rgba(${rgbToStr(ridgeTop)}, 0.96)`,
+      ridgeBottomRgba: `rgba(${rgbToStr(ridgeBottom)}, 0.90)`,
+      ridgeStrokeRgba: `rgba(${rgbToStr(solidOrPrimary)}, 0.42)`
+    };
+
+    const gradient =
+      cfg.colorMode === 'gradient'
+        ? {
+            type: cfg.gradientType,
+            angleDeg: cfg.gradientAngle,
+            shiftSpeed: cfg.gradientShiftSpeed,
+            stops: [stopA, stopB, stopC],
+            stopCss: [rgbToStr(stopA), rgbToStr(stopB), rgbToStr(stopC)]
+          }
+        : null;
+
+    return {
+      theme,
+      palette,
+      particleShape,
+      cornerStyle,
+      cornerLayout: cfg.cornerLayout,
+      ridgeStyle: cfg.ridgeStyle,
+      gradient
+    };
+  }
+
+  function sampleGradientRgb(gradient, t) {
+    if (!gradient || !gradient.stops || gradient.stops.length < 2) return null;
+    const u = clamp01(t);
+    const [a, b, c] = gradient.stops;
+    if (u <= 0.5) return mixRgb(a, b, u * 2);
+    return mixRgb(b, c || b, (u - 0.5) * 2);
+  }
+
+  function makeAngledLinearGradient(ctx, x0, y0, width, height, angleDeg, stopsRgba) {
+    const rad = ((angleDeg - 90) * Math.PI) / 180;
+    const cx = x0 + width * 0.5;
+    const cy = y0 + height * 0.5;
+    const halfLen = Math.hypot(width, height) * 0.5;
+    const dx = Math.cos(rad) * halfLen;
+    const dy = Math.sin(rad) * halfLen;
+    const grad = ctx.createLinearGradient(cx - dx, cy - dy, cx + dx, cy + dy);
+    const n = stopsRgba.length;
+    for (let i = 0; i < n; i++) {
+      grad.addColorStop(n > 1 ? i / (n - 1) : 0, stopsRgba[i]);
+    }
+    return grad;
   }
 
   function getDevicePixelRatio() {
@@ -363,7 +720,6 @@
     const docEl = document.documentElement;
     const body = document.body;
 
-    // Try real computed background luminance first (works reliably alongside custom theme plugins).
     let node = el;
     for (let depth = 0; depth < 6 && node; depth++) {
       try {
@@ -385,10 +741,7 @@
       node = node.parentElement;
     }
 
-    const themeAttr =
-      (body && body.getAttribute('data-theme')) ||
-      (docEl && docEl.getAttribute('data-theme')) ||
-      '';
+    const themeAttr = (body && body.getAttribute('data-theme')) || (docEl && docEl.getAttribute('data-theme')) || '';
     if (/light/i.test(themeAttr)) return 'light';
     if (/dark/i.test(themeAttr)) return 'dark';
     if (docEl && docEl.classList.contains('light') && !docEl.classList.contains('dark')) {
@@ -397,7 +750,7 @@
     return 'dark';
   }
 
-  function createLruCache(limit = 16) {
+  function createLruCache(limit = 24) {
     const map = new Map();
     return {
       get(key) {
@@ -420,15 +773,16 @@
   }
 
   // ============================================================================
-  // Layer 1: Corner Ice-Crystal Frost Renderer
+  // Layer 1: Multi-Style Corner Effects Renderer (Frost / Glow / Sparkle / Rim)
   // ============================================================================
   const FROST_BASE_RADIUS = 175;
   const FROST_COMBINED_SPAN = FROST_BASE_RADIUS * 1.36;
 
   class FrostCrystalRenderer {
     constructor() {
-      this._speckCache = createLruCache(16);
-      this._fernCache = createLruCache(16);
+      this._speckCache = createLruCache(24);
+      this._fernCache = createLruCache(24);
+      this._starCache = createLruCache(24);
     }
 
     _getCornerGeometry(seed, scale, cornerRadius) {
@@ -464,20 +818,10 @@
         const verticalReach = 86 * scale + 12;
 
         for (let x = Math.max(0, cornerRadius - 2); x < horizontalReach; x += 9 + rng() * 7) {
-          anchors.push({
-            x,
-            y: 0,
-            angle: Math.PI * 0.5 + (rng() - 0.5) * 0.86,
-            dist: x
-          });
+          anchors.push({ x, y: 0, angle: Math.PI * 0.5 + (rng() - 0.5) * 0.86, dist: x });
         }
         for (let y = Math.max(0, cornerRadius - 2); y < verticalReach; y += 9 + rng() * 7) {
-          anchors.push({
-            x: 0,
-            y,
-            angle: (rng() - 0.5) * 0.86,
-            dist: y * 1.65
-          });
+          anchors.push({ x: 0, y, angle: (rng() - 0.5) * 0.86, dist: y * 1.65 });
         }
         for (let k = 0; k < 2; k++) {
           const arcAngle = Math.PI + ((k + 0.5) / 2) * (Math.PI * 0.5);
@@ -506,7 +850,28 @@
         this._fernCache.set(fernKey, ferns);
       }
 
-      return { specks, ferns };
+      let stars = this._starCache.get(speckKey);
+      if (!stars) {
+        const radius = FROST_BASE_RADIUS * scale;
+        const rng = createRng(seed + 503);
+        const starCount = Math.max(10, Math.round(42 * scale));
+        stars = new Array(starCount);
+        for (let i = 0; i < starCount; i++) {
+          const dist = Math.pow(rng(), 1.35) * radius * 0.88;
+          const angle = rng() * (Math.PI * 0.5);
+          stars[i] = {
+            x: Math.cos(angle) * dist,
+            y: Math.sin(angle) * dist,
+            dist,
+            r: 1.8 + rng() * 3.8,
+            rot: rng() * Math.PI,
+            alpha: 0.25 + rng() * 0.55
+          };
+        }
+        this._starCache.set(speckKey, stars);
+      }
+
+      return { specks, ferns, stars };
     }
 
     _drawFernBranch(ctx, seed, startX, startY, angle, length, depth, alpha, progress) {
@@ -559,74 +924,158 @@
       }
     }
 
-    _drawCorner(ctx, originX, originY, flipX, flipY, scale, seed, growth, cornerRadius, palette, intensity) {
+    _drawCornerStar(ctx, x, y, r, rot) {
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(rot);
+      const inner = r * 0.26;
+      ctx.beginPath();
+      ctx.moveTo(0, -r);
+      ctx.lineTo(inner, -inner);
+      ctx.lineTo(r, 0);
+      ctx.lineTo(inner, inner);
+      ctx.lineTo(0, r);
+      ctx.lineTo(-inner, inner);
+      ctx.lineTo(-r, 0);
+      ctx.lineTo(-inner, -inner);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    _drawCorner(
+      ctx,
+      originX,
+      originY,
+      flipX,
+      flipY,
+      scale,
+      seed,
+      growth,
+      cornerRadius,
+      palette,
+      intensity,
+      cornerStyle,
+      gradient
+    ) {
       const reach = FROST_BASE_RADIUS * scale * (0.25 + 0.75 * growth);
       if (reach <= 1) return;
 
       const clampedRadius = Math.max(1, Math.min(cornerRadius, reach));
-      const { specks, ferns } = this._getCornerGeometry(seed, scale, clampedRadius);
+      const { specks, ferns, stars } = this._getCornerGeometry(seed, scale, clampedRadius);
 
       ctx.save();
       ctx.translate(originX, originY);
       ctx.scale(flipX, flipY);
 
-      // 1. Soft radial frost haze
+      // 1. Corner haze / radial glow
+      const glowMul = cornerStyle === 'soft-glow' ? 1.45 : cornerStyle === 'minimal-rim' ? 0.55 : 1.0;
       const hazeGrad = ctx.createRadialGradient(0, 0, 0, 0, 0, reach);
-      hazeGrad.addColorStop(0, `rgba(${palette.hazeRgb}, ${clamp01(palette.hazeAlphaInner * growth * intensity)})`);
-      hazeGrad.addColorStop(0.45, `rgba(${palette.hazeRgb}, ${clamp01(palette.hazeAlphaMid * growth * intensity)})`);
-      hazeGrad.addColorStop(1, `rgba(${palette.hazeRgb}, 0)`);
+      if (gradient) {
+        hazeGrad.addColorStop(0, `rgba(${gradient.stopCss[0]}, ${clamp01(palette.hazeAlphaInner * growth * intensity * glowMul)})`);
+        hazeGrad.addColorStop(0.45, `rgba(${gradient.stopCss[1]}, ${clamp01(palette.hazeAlphaMid * growth * intensity * glowMul)})`);
+        hazeGrad.addColorStop(1, `rgba(${gradient.stopCss[2]}, 0)`);
+      } else {
+        hazeGrad.addColorStop(0, `rgba(${palette.hazeRgb}, ${clamp01(palette.hazeAlphaInner * growth * intensity * glowMul)})`);
+        hazeGrad.addColorStop(0.45, `rgba(${palette.hazeRgb}, ${clamp01(palette.hazeAlphaMid * growth * intensity * glowMul)})`);
+        hazeGrad.addColorStop(1, `rgba(${palette.hazeRgb}, 0)`);
+      }
       ctx.fillStyle = hazeGrad;
       ctx.fillRect(0, 0, reach, reach);
 
-      // 2. Bucketed crystalline ice specks
-      const maxSpeckAlpha = 0.36 * palette.speckAlphaScale * growth * intensity;
-      if (maxSpeckAlpha > 0.002) {
-        const buckets = Array.from({ length: 8 }, () => []);
-        for (let i = 0; i < specks.length; i++) {
-          const sp = specks[i];
-          if (sp.dist > reach) continue;
-          const alpha = (1 - sp.dist / reach) * sp.baseAlpha * palette.speckAlphaScale * growth * intensity;
-          const idx = Math.min(7, Math.max(0, Math.floor((alpha / maxSpeckAlpha) * 8)));
-          buckets[idx].push(sp);
-        }
-        ctx.fillStyle = `rgb(${palette.speckRgb})`;
-        for (let b = 0; b < 8; b++) {
-          const list = buckets[b];
-          if (list.length === 0) continue;
-          ctx.globalAlpha = clamp01(((b + 0.5) / 8) * maxSpeckAlpha);
-          for (let j = 0; j < list.length; j++) {
-            const sp = list[j];
-            ctx.fillRect(sp.x, sp.y, sp.size, sp.size);
+      const accentFill = gradient
+        ? makeAngledLinearGradient(
+            ctx,
+            0,
+            0,
+            reach,
+            reach,
+            gradient.angleDeg,
+            gradient.stopCss.map((c) => `rgb(${c})`)
+          )
+        : `rgb(${palette.speckRgb})`;
+
+      const fernStroke = gradient
+        ? makeAngledLinearGradient(
+            ctx,
+            0,
+            0,
+            reach,
+            reach,
+            gradient.angleDeg,
+            gradient.stopCss.map((c) => `rgb(${c})`)
+          )
+        : `rgb(${palette.fernRgb})`;
+
+      // 2. Style-specific inner detail
+      if (cornerStyle === 'frost-ferns') {
+        const maxSpeckAlpha = 0.36 * palette.speckAlphaScale * growth * intensity;
+        if (maxSpeckAlpha > 0.002) {
+          const buckets = Array.from({ length: 8 }, () => []);
+          for (let i = 0; i < specks.length; i++) {
+            const sp = specks[i];
+            if (sp.dist > reach) continue;
+            const alpha = (1 - sp.dist / reach) * sp.baseAlpha * palette.speckAlphaScale * growth * intensity;
+            const idx = Math.min(7, Math.max(0, Math.floor((alpha / maxSpeckAlpha) * 8)));
+            buckets[idx].push(sp);
+          }
+          ctx.fillStyle = accentFill;
+          for (let b = 0; b < 8; b++) {
+            const list = buckets[b];
+            if (list.length === 0) continue;
+            ctx.globalAlpha = clamp01(((b + 0.5) / 8) * maxSpeckAlpha);
+            for (let j = 0; j < list.length; j++) {
+              const sp = list[j];
+              ctx.fillRect(sp.x, sp.y, sp.size, sp.size);
+            }
           }
         }
+
+        ctx.strokeStyle = fernStroke;
+        const fernAlphaMul = palette.fernAlphaScale * Math.min(1.4, intensity);
+        for (let i = 0; i < ferns.length; i++) {
+          const f = ferns[i];
+          const fernProgress = clamp01(growth * 1.72 - (1 - f.nearness) * 0.72);
+          this._drawFernBranch(ctx, f.seed, f.x, f.y, f.angle, f.length, 0, f.baseAlpha * fernAlphaMul, fernProgress);
+        }
+      } else if (cornerStyle === 'soft-glow') {
+        ctx.fillStyle = accentFill;
+        for (let i = 0; i < stars.length; i++) {
+          const st = stars[i];
+          if (st.dist > reach * 0.9) continue;
+          const fade = (1 - st.dist / reach) * st.alpha * growth * intensity * 0.75;
+          if (fade < 0.02) continue;
+          ctx.globalAlpha = clamp01(fade);
+          ctx.beginPath();
+          ctx.arc(st.x, st.y, st.r * 0.65, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else if (cornerStyle === 'sparkle-burst') {
+        ctx.fillStyle = accentFill;
+        for (let i = 0; i < stars.length; i++) {
+          const st = stars[i];
+          if (st.dist > reach * 0.92) continue;
+          const fade = (1 - st.dist / reach) * st.alpha * growth * intensity;
+          if (fade < 0.02) continue;
+          ctx.globalAlpha = clamp01(fade);
+          this._drawCornerStar(ctx, st.x, st.y, st.r * 1.15, st.rot);
+        }
       }
 
-      // 3. Recursive branching frost ferns
-      ctx.strokeStyle = `rgb(${palette.fernRgb})`;
-      const fernAlphaMul = palette.fernAlphaScale * Math.min(1.4, intensity);
-      for (let i = 0; i < ferns.length; i++) {
-        const f = ferns[i];
-        const fernProgress = clamp01(growth * 1.72 - (1 - f.nearness) * 0.72);
-        this._drawFernBranch(
-          ctx,
-          f.seed,
-          f.x,
-          f.y,
-          f.angle,
-          f.length,
-          0,
-          f.baseAlpha * fernAlphaMul,
-          fernProgress
-        );
-      }
-
-      // 4. Crisp glowing ice rim following card corner radius
+      // 3. Glowing rounded corner rim
       ctx.globalAlpha = 1;
-      const rimGrad = ctx.createRadialGradient(0, 0, 0, 0, 0, reach * 0.9);
-      rimGrad.addColorStop(0, `rgba(${palette.rimRgb}, ${clamp01(palette.rimAlpha * growth * intensity)})`);
-      rimGrad.addColorStop(1, `rgba(${palette.rimRgb}, 0)`);
+      const rimGrad = ctx.createRadialGradient(0, 0, 0, 0, 0, reach * 0.92);
+      const rimStrength = cornerStyle === 'minimal-rim' ? 1.35 : 1.0;
+      if (gradient) {
+        rimGrad.addColorStop(0, `rgba(${gradient.stopCss[0]}, ${clamp01(palette.rimAlpha * growth * intensity * rimStrength)})`);
+        rimGrad.addColorStop(0.5, `rgba(${gradient.stopCss[1]}, ${clamp01(palette.rimAlpha * 0.55 * growth * intensity * rimStrength)})`);
+        rimGrad.addColorStop(1, `rgba(${gradient.stopCss[2]}, 0)`);
+      } else {
+        rimGrad.addColorStop(0, `rgba(${palette.rimRgb}, ${clamp01(palette.rimAlpha * growth * intensity * rimStrength)})`);
+        rimGrad.addColorStop(1, `rgba(${palette.rimRgb}, 0)`);
+      }
       ctx.strokeStyle = rimGrad;
-      ctx.lineWidth = 1;
+      ctx.lineWidth = cornerStyle === 'minimal-rim' ? 1.5 : 1;
       ctx.beginPath();
       ctx.moveTo(reach, 0.5);
       ctx.lineTo(clampedRadius, 0.5);
@@ -637,23 +1086,58 @@
       ctx.restore();
     }
 
-    render({ ctx, width, height, growth, topRightRadius = 18, bottomLeftRadius = 18, palette, intensity = 1.0 }) {
+    render({
+      ctx,
+      width,
+      height,
+      growth,
+      topLeftRadius = 18,
+      topRightRadius = 18,
+      bottomLeftRadius = 18,
+      bottomRightRadius = 18,
+      palette,
+      intensity = 1.0,
+      cornerStyle = 'frost-ferns',
+      cornerLayout = 'diagonal',
+      gradient = null
+    }) {
       ctx.clearRect(0, 0, width, height);
       if (growth < 0.01 || width <= 0 || height <= 0 || intensity <= 0.01) return;
       const baseScale = Math.min(1, (width * 0.92) / FROST_COMBINED_SPAN);
       if (baseScale <= 0) return;
 
-      // Primary frost bloom at top-right corner
-      this._drawCorner(ctx, width, 0, -1, 1, baseScale, 101, growth, topRightRadius, palette, intensity);
-      // Secondary subtle frost bloom at bottom-left corner (36% scale matching original balance)
-      this._drawCorner(ctx, 0, height, 1, -1, baseScale * 0.36, 307, growth, bottomLeftRadius, palette, intensity);
+      // Primary top-right corner always rendered
+      this._drawCorner(
+        ctx, width, 0, -1, 1, baseScale, 101, growth, topRightRadius, palette, intensity, cornerStyle, gradient
+      );
+
+      if (cornerLayout === 'top-corners') {
+        this._drawCorner(
+          ctx, 0, 0, 1, 1, baseScale * 0.72, 211, growth, topLeftRadius, palette, intensity, cornerStyle, gradient
+        );
+      } else if (cornerLayout === 'all-corners') {
+        this._drawCorner(
+          ctx, 0, 0, 1, 1, baseScale * 0.68, 211, growth, topLeftRadius, palette, intensity, cornerStyle, gradient
+        );
+        this._drawCorner(
+          ctx, 0, height, 1, -1, baseScale * 0.42, 307, growth, bottomLeftRadius, palette, intensity, cornerStyle, gradient
+        );
+        this._drawCorner(
+          ctx, width, height, -1, -1, baseScale * 0.42, 409, growth, bottomRightRadius, palette, intensity, cornerStyle, gradient
+        );
+      } else {
+        // Default original diagonal layout: top-right 100% + bottom-left 36%
+        this._drawCorner(
+          ctx, 0, height, 1, -1, baseScale * 0.36, 307, growth, bottomLeftRadius, palette, intensity, cornerStyle, gradient
+        );
+      }
     }
   }
 
   // ============================================================================
-  // Layer 2: Falling Snow & Interactive Snow Ridge Simulation
+  // Layer 2: Multi-Shape Falling Particle & Snow Ridge Simulation
   // ============================================================================
-  const MAX_FLAKE_POOL = 88;
+  const MAX_FLAKE_POOL = 96;
   const RIDGE_MOUND_EXTRA_PX = 2.4;
 
   class SnowRidgeSimulation {
@@ -666,6 +1150,9 @@
       this._deck = { x: 0, y: 0, width: 0, cornerRadiusPx: 20 };
       this._snowpack = 0.35;
       this._density = 1.0;
+      this._fallSpeed = 1.0;
+      this._windSway = 1.0;
+      this._particleScale = 1.0;
       this._cornerRadius = 20;
       this._edgeInset = 12;
       this._currentRidge = new Float32Array(0);
@@ -674,9 +1161,7 @@
       this._ridgeDirty = true;
       this._cachedPath = null;
       this._cachedGrad = null;
-      this._cachedGradCtx = null;
-      this._cachedGradPalette = null;
-      this._cachedGradY = -1;
+      this._cachedGradKey = '';
     }
 
     _spawnFlake(flake, fromTop) {
@@ -688,8 +1173,9 @@
       flake.alpha = 0.36 + rng() * 0.5;
       flake.swayFreq = 0.6 + rng() * 1.25;
       flake.phase = rng() * Math.PI * 2;
-      flake.spin = (rng() - 0.5) * 2.4;
+      flake.spin = (rng() - 0.5) * 2.6;
       flake.rot = rng() * Math.PI * 2;
+      flake.tintT = rng();
       return flake;
     }
 
@@ -754,6 +1240,12 @@
       this._density = clampRange(density, 0.2, 2.0, 1.0);
     }
 
+    setPhysics({ fallSpeed, windSway, particleScale } = {}) {
+      if (fallSpeed !== undefined) this._fallSpeed = clampRange(fallSpeed, 0.2, 2.5, 1.0);
+      if (windSway !== undefined) this._windSway = clampRange(windSway, 0, 2.5, 1.0);
+      if (particleScale !== undefined) this._particleScale = clampRange(particleScale, 0.5, 2.0, 1.0);
+    }
+
     setSnowpack(fraction, options = {}) {
       const next = clamp01(fraction);
       const prev = this._snowpack;
@@ -800,7 +1292,8 @@
           maxLife: 0.68 + rng() * 0.62,
           radius: 0.7 + rng() * 0.95,
           rot: rng() * Math.PI * 2,
-          spin: (rng() - 0.5) * 4
+          spin: (rng() - 0.5) * 4,
+          tintT: rng()
         });
       }
     }
@@ -817,23 +1310,67 @@
       return this._currentRidge;
     }
 
-    _drawParticle(ctx, shape, x, y, radius, rot) {
+    _drawParticle(ctx, shape, x, y, rawRadius, rot) {
+      const r = rawRadius * this._particleScale;
       if (shape === 'petal') {
         ctx.save();
         ctx.translate(x, y);
         ctx.rotate(rot);
         ctx.beginPath();
-        ctx.ellipse(0, 0, radius * 1.9, radius * 1.05, 0, 0, Math.PI * 2);
+        ctx.ellipse(0, 0, r * 1.9, r * 1.05, 0, 0, Math.PI * 2);
         ctx.fill();
         ctx.restore();
         return;
       }
-      if (shape === 'sparkle' && radius >= 1.05) {
+      if (shape === 'confetti') {
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.rotate(rot);
+        const w = r * 2.4;
+        const h = Math.max(0.7, r * 1.25 * Math.abs(Math.cos(rot * 1.3)));
+        ctx.fillRect(-w * 0.5, -h * 0.5, w, h);
+        ctx.restore();
+        return;
+      }
+      if (shape === 'heart') {
+        const s = r * 1.35;
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.rotate(Math.sin(rot) * 0.3);
+        ctx.beginPath();
+        ctx.moveTo(0, s * 0.85);
+        ctx.bezierCurveTo(-s * 1.5, -s * 0.1, -s * 0.9, -s * 1.45, 0, -s * 0.4);
+        ctx.bezierCurveTo(s * 0.9, -s * 1.45, s * 1.5, -s * 0.1, 0, s * 0.85);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+        return;
+      }
+      if (shape === 'crystal') {
+        const arm = r * 2.1;
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.rotate(rot * 0.45);
+        ctx.strokeStyle = ctx.fillStyle;
+        ctx.lineWidth = Math.max(0.55, r * 0.42);
+        ctx.beginPath();
+        for (let k = 0; k < 3; k++) {
+          const a = (k * Math.PI) / 3;
+          const dx = Math.cos(a) * arm;
+          const dy = Math.sin(a) * arm;
+          ctx.moveTo(-dx, -dy);
+          ctx.lineTo(dx, dy);
+        }
+        ctx.stroke();
+        ctx.restore();
+        return;
+      }
+      if (shape === 'sparkle' && r >= 1.0) {
         ctx.save();
         ctx.translate(x, y);
         ctx.rotate(rot * 0.5);
-        const arm = radius * 1.85;
-        const inner = radius * 0.42;
+        const arm = r * 1.85;
+        const inner = r * 0.4;
         ctx.beginPath();
         ctx.moveTo(0, -arm);
         ctx.lineTo(inner, -inner);
@@ -848,8 +1385,15 @@
         ctx.restore();
         return;
       }
+      if (shape === 'ember') {
+        ctx.beginPath();
+        ctx.arc(x, y, r * 1.35, 0, Math.PI * 2);
+        ctx.fill();
+        return;
+      }
+      // Classic flake circle
       ctx.beginPath();
-      ctx.arc(x, y, radius, 0, Math.PI * 2);
+      ctx.arc(x, y, r, 0, Math.PI * 2);
       ctx.fill();
     }
 
@@ -871,7 +1415,6 @@
         return path;
       }
 
-      // Fallback for headless/mock 2D contexts without global Path2D
       ctx.beginPath();
       ctx.moveTo(deckX + inset, deckY + this._cornerCurve[inset] + 0.6);
       for (let i = inset; i < len - inset; i++) {
@@ -884,7 +1427,9 @@
       return null;
     }
 
-    stepAndDraw(ctx, timeSec, dtSec, palette, particleShape = 'flake') {
+    stepAndDraw(ctx, timeSec, dtSec, palette, particleShape = 'flake', options = {}) {
+      const ridgeStyle = options.ridgeStyle || 'snow-ridge';
+      const gradient = options.gradient || null;
       const len = this._currentRidge.length;
       ctx.clearRect(0, 0, this._canvasW, this._canvasH);
       if (this._canvasW <= 0 || this._canvasH <= 0 || len <= this._edgeInset * 2) return;
@@ -892,58 +1437,64 @@
       const inset = this._edgeInset;
       const deckX = this._deck.x;
       const deckY = this._deck.y;
+      const speedMul = this._fallSpeed;
+      const swayMul = this._windSway;
 
       if (dtSec > 0) {
-        // 1. Gently relax ridge back toward target bounds
-        const settleRate = Math.min(1, dtSec * 4.0);
-        let modified = false;
-        for (let i = inset; i < len - inset; i++) {
-          const base = this._targetRidge[i];
-          const taper = clamp01((Math.min(i, len - 1 - i) - inset) / 22);
-          const cap = base + RIDGE_MOUND_EXTRA_PX * taper;
-          if (this._currentRidge[i] < base - 0.02) {
-            this._currentRidge[i] += (base - this._currentRidge[i]) * settleRate;
-            modified = true;
-          } else if (this._currentRidge[i] > cap + 0.02) {
-            this._currentRidge[i] += (cap - this._currentRidge[i]) * settleRate;
-            modified = true;
+        if (ridgeStyle !== 'none') {
+          const settleRate = Math.min(1, dtSec * 4.0);
+          let modified = false;
+          for (let i = inset; i < len - inset; i++) {
+            const base = this._targetRidge[i];
+            const taper = clamp01((Math.min(i, len - 1 - i) - inset) / 22);
+            const cap = base + RIDGE_MOUND_EXTRA_PX * taper;
+            if (this._currentRidge[i] < base - 0.02) {
+              this._currentRidge[i] += (base - this._currentRidge[i]) * settleRate;
+              modified = true;
+            } else if (this._currentRidge[i] > cap + 0.02) {
+              this._currentRidge[i] += (cap - this._currentRidge[i]) * settleRate;
+              modified = true;
+            }
           }
+          if (modified) this._ridgeDirty = true;
         }
-        if (modified) this._ridgeDirty = true;
 
-        // 2. Step and draw active falling particles
         const baseCount = 20 + 24 * Math.pow(clamp01(this._snowpack), 1.5);
         const activeCount = Math.min(this._flakes.length, Math.max(4, Math.round(baseCount * this._density)));
-        ctx.fillStyle = `rgb(${palette.flakeRgb})`;
+        if (!gradient) {
+          ctx.fillStyle = `rgb(${palette.flakeRgb})`;
+        }
 
         for (let i = 0; i < activeCount; i++) {
           const fl = this._flakes[i];
           const prevY = fl.y;
-          fl.y += fl.vy * dtSec;
-          fl.x += Math.sin(timeSec * fl.swayFreq + fl.phase) * 7.5 * dtSec;
+          fl.y += fl.vy * speedMul * dtSec;
+          fl.x += Math.sin(timeSec * fl.swayFreq + fl.phase) * 7.5 * swayMul * dtSec;
           fl.rot += fl.spin * dtSec;
 
-          const col = Math.round(fl.x - deckX);
-          if (col > 8 && col < len - 8) {
-            const surfaceY = deckY + this._cornerCurve[col] - this._currentRidge[col];
-            if (prevY < surfaceY && fl.y >= surfaceY) {
-              let moundGrew = false;
-              for (let dx = -5; dx <= 5; dx++) {
-                const idx = col + dx;
-                if (idx >= 0 && idx < len) {
-                  const taper = clamp01((Math.min(idx, len - 1 - idx) - inset) / 22);
-                  const maxH = this._targetRidge[idx] + RIDGE_MOUND_EXTRA_PX * taper;
-                  const deposit = 0.3 * fl.radius * Math.exp(-(dx * dx) / 8);
-                  const nextH = Math.min(maxH, this._currentRidge[idx] + deposit);
-                  if (nextH > this._currentRidge[idx]) {
-                    this._currentRidge[idx] = nextH;
-                    moundGrew = true;
+          if (ridgeStyle !== 'none') {
+            const col = Math.round(fl.x - deckX);
+            if (col > 8 && col < len - 8) {
+              const surfaceY = deckY + this._cornerCurve[col] - this._currentRidge[col];
+              if (prevY < surfaceY && fl.y >= surfaceY) {
+                let moundGrew = false;
+                for (let dx = -5; dx <= 5; dx++) {
+                  const idx = col + dx;
+                  if (idx >= 0 && idx < len) {
+                    const taper = clamp01((Math.min(idx, len - 1 - idx) - inset) / 22);
+                    const maxH = this._targetRidge[idx] + RIDGE_MOUND_EXTRA_PX * taper;
+                    const deposit = 0.3 * fl.radius * Math.exp(-(dx * dx) / 8);
+                    const nextH = Math.min(maxH, this._currentRidge[idx] + deposit);
+                    if (nextH > this._currentRidge[idx]) {
+                      this._currentRidge[idx] = nextH;
+                      moundGrew = true;
+                    }
                   }
                 }
+                if (moundGrew) this._ridgeDirty = true;
+                this._spawnFlake(fl, true);
+                continue;
               }
-              if (moundGrew) this._ridgeDirty = true;
-              this._spawnFlake(fl, true);
-              continue;
             }
           }
 
@@ -955,15 +1506,21 @@
           const fadeBottom = fl.y > deckY + 4 ? clamp01(1 - (fl.y - (deckY + 4)) / 18) : 1;
           const alpha = fl.alpha * palette.flakeAlphaScale * fadeTop * fadeBottom;
           if (alpha > 0.01) {
+            if (gradient) {
+              const gradT = clamp01(fl.x / Math.max(1, this._canvasW) * 0.7 + fl.tintT * 0.3);
+              const rgb = sampleGradientRgb(gradient, gradT);
+              if (rgb) ctx.fillStyle = `rgb(${rgbToStr(rgb)})`;
+            }
             ctx.globalAlpha = clamp01(alpha);
             this._drawParticle(ctx, particleShape, fl.x, fl.y, fl.radius, fl.rot);
           }
         }
       }
 
-      // 3. Step and draw typing / burst puff particles
       if (dtSec > 0 && this._puffs.length > 0) {
-        ctx.fillStyle = `rgb(${palette.puffRgb})`;
+        if (!gradient) {
+          ctx.fillStyle = `rgb(${palette.puffRgb})`;
+        }
         for (let i = this._puffs.length - 1; i >= 0; i--) {
           const pf = this._puffs[i];
           pf.life += dtSec;
@@ -971,30 +1528,54 @@
             this._puffs.splice(i, 1);
             continue;
           }
-          pf.vy += 72 * dtSec;
+          pf.vy += 72 * Math.max(0.5, speedMul) * dtSec;
           pf.x += pf.vx * dtSec;
           pf.y += pf.vy * dtSec;
           pf.rot += pf.spin * dtSec;
+          if (gradient) {
+            const rgb = sampleGradientRgb(gradient, pf.tintT);
+            if (rgb) ctx.fillStyle = `rgb(${rgbToStr(rgb)})`;
+          }
           ctx.globalAlpha = clamp01(palette.puffAlphaScale * (1 - pf.life / pf.maxLife));
           this._drawParticle(ctx, particleShape, pf.x, pf.y, pf.radius, pf.rot);
         }
       }
 
-      // 4. Render snow ridge silhouette
-      ctx.globalAlpha = 1;
-      if (
-        !this._cachedGrad ||
-        this._cachedGradCtx !== ctx ||
-        this._cachedGradPalette !== palette ||
-        this._cachedGradY !== deckY
-      ) {
-        const grad = ctx.createLinearGradient(0, deckY - 14.5, 0, deckY + 3);
-        grad.addColorStop(0, palette.ridgeTopRgba);
-        grad.addColorStop(1, palette.ridgeBottomRgba);
-        this._cachedGrad = grad;
-        this._cachedGradCtx = ctx;
-        this._cachedGradPalette = palette;
-        this._cachedGradY = deckY;
+      if (ridgeStyle === 'none') {
+        ctx.globalAlpha = 1;
+        return;
+      }
+
+      // Render ridge / mist band
+      ctx.globalAlpha = ridgeStyle === 'soft-mist' ? 0.45 : 1;
+      const gradKey = gradient
+        ? `g:${deckY}:${gradient.angleDeg}:${gradient.stopCss.join('|')}:${ridgeStyle}`
+        : `p:${deckY}:${palette.ridgeTopRgba}:${palette.ridgeBottomRgba}:${ridgeStyle}`;
+
+      if (this._cachedGradKey !== gradKey || !this._cachedGrad) {
+        if (gradient) {
+          const alphaTop = ridgeStyle === 'soft-mist' ? 0.62 : 0.94;
+          const alphaBot = ridgeStyle === 'soft-mist' ? 0.12 : 0.88;
+          this._cachedGrad = makeAngledLinearGradient(
+            ctx,
+            deckX,
+            deckY - 14.5,
+            this._deck.width,
+            18,
+            gradient.angleDeg,
+            [
+              `rgba(${gradient.stopCss[0]}, ${alphaTop})`,
+              `rgba(${gradient.stopCss[1]}, ${alphaTop})`,
+              `rgba(${gradient.stopCss[2]}, ${alphaBot})`
+            ]
+          );
+        } else {
+          const grad = ctx.createLinearGradient(0, deckY - 14.5, 0, deckY + 3);
+          grad.addColorStop(0, palette.ridgeTopRgba);
+          grad.addColorStop(1, palette.ridgeBottomRgba);
+          this._cachedGrad = grad;
+        }
+        this._cachedGradKey = gradKey;
       }
 
       ctx.fillStyle = this._cachedGrad;
@@ -1004,7 +1585,7 @@
           this._ridgeDirty = false;
         }
         ctx.fill(this._cachedPath);
-        if (palette.ridgeStrokeRgba) {
+        if (palette.ridgeStrokeRgba && ridgeStyle !== 'soft-mist') {
           ctx.strokeStyle = palette.ridgeStrokeRgba;
           ctx.lineWidth = 0.75;
           ctx.stroke(this._cachedPath);
@@ -1012,13 +1593,14 @@
       } else {
         this._buildRidgePath(ctx, len);
         ctx.fill();
-        if (palette.ridgeStrokeRgba) {
+        if (palette.ridgeStrokeRgba && ridgeStyle !== 'soft-mist') {
           ctx.strokeStyle = palette.ridgeStrokeRgba;
           ctx.lineWidth = 0.75;
           ctx.stroke();
         }
         this._ridgeDirty = false;
       }
+      ctx.globalAlpha = 1;
     }
   }
 
@@ -1063,7 +1645,6 @@
     let currentSurface = 'dark';
     let reducedMotion = config.respectReducedMotion && prefersReducedMotionNow();
 
-    // Ensure proper positioning context without clobbering existing inline styles
     const outerStyle = window.getComputedStyle(outerEl);
     const prevOuterPos = outerEl.style.position;
     let forcedOuterPos = false;
@@ -1082,7 +1663,6 @@
       forcedCardStacking = true;
     }
 
-    // --- Layer 1 DOM: Frost inside card stacking context (z-index: -1 sits above card bg, below content) ---
     const frostWrap = document.createElement('div');
     frostWrap.setAttribute('aria-hidden', 'true');
     frostWrap.setAttribute('data-ag-hf-role', 'frost');
@@ -1093,7 +1673,6 @@
     frostWrap.appendChild(frostCanvas);
     cardEl.insertBefore(frostWrap, cardEl.firstChild);
 
-    // --- Layer 2 DOM: Snow above composer ---
     const snowWrap = document.createElement('div');
     snowWrap.setAttribute('data-ag-hf-role', 'snow');
     snowWrap.style.cssText =
@@ -1103,12 +1682,11 @@
     snowCanvas.style.cssText = 'position:absolute;display:block;pointer-events:none;';
     snowWrap.appendChild(snowCanvas);
 
-    // Hover dismiss / quick-toggle pill
     const dismissBtn = document.createElement('button');
     dismissBtn.type = 'button';
     dismissBtn.setAttribute('data-ag-hf-role', 'dismiss');
-    dismissBtn.setAttribute('aria-label', 'Hide Seasonal Frost');
-    dismissBtn.title = 'Hide Seasonal Frost (Right-click snow ridge for settings)';
+    dismissBtn.setAttribute('aria-label', 'Hide Seasonal Touches');
+    dismissBtn.title = '隱藏節慶點綴（右鍵點擊雪脊開啟選單）';
     dismissBtn.textContent = '×';
     dismissBtn.style.cssText = [
       'position:absolute',
@@ -1134,17 +1712,15 @@
     ].join(';');
     snowWrap.appendChild(dismissBtn);
 
-    // Right-click snow ridge hitbox (optional quick settings / hide)
     const ridgeHit = document.createElement('div');
     ridgeHit.setAttribute('data-ag-hf-role', 'ridge-hit');
-    ridgeHit.title = 'Seasonal Frost — Right-click to configure or hide';
+    ridgeHit.title = '節慶點綴 — 右鍵開啟快捷選單';
     ridgeHit.style.cssText =
-      'position:absolute;left:16px;right:16px;height:10px;top:-8px;pointer-events:auto;background:transparent;';
+      'position:absolute;left:16px;right:16px;height:10px;top:-4px;pointer-events:auto;background:transparent;';
     snowWrap.appendChild(ridgeHit);
 
     outerEl.insertBefore(snowWrap, outerEl.firstChild);
 
-    // State
     const frostRenderer = new FrostCrystalRenderer();
     const snowSim = new SnowRidgeSimulation(42);
 
@@ -1152,12 +1728,15 @@
     let frostW = 0;
     let frostH = 0;
     let frostDpr = getDevicePixelRatio();
+    let tlRadius = 18;
     let trRadius = 18;
     let blRadius = 18;
+    let brRadius = 18;
     let textLen = readInputLength(inputEl);
     let targetGrowth = computeWarmthRetention(textLen, config.meltCharCount, config.typingMelt);
     let currentGrowth = reducedMotion ? 1 : 0;
     let frostRaf = 0;
+    let frostTimer = null;
     let frostLastTs = 0;
 
     let snowCtx = null;
@@ -1183,8 +1762,13 @@
       return detectSurfaceFromElement(cardEl);
     }
 
-    function getActiveBundle() {
-      return resolveThemeBundle(config.theme, currentSurface);
+    function isLiveGradientActive() {
+      return (
+        !reducedMotion &&
+        config.customColorEnabled &&
+        config.colorMode === 'gradient' &&
+        config.gradientShiftSpeed > 0
+      );
     }
 
     function applyVisibility() {
@@ -1194,7 +1778,7 @@
       dismissBtn.style.display = showAll && config.showDismissButton ? 'flex' : 'none';
     }
 
-    function drawFrostFrame() {
+    function drawFrostFrame(timeSec = performance.now() / 1000) {
       if (disposed || !config.enabled || !config.frostEnabled || frostW <= 0 || frostH <= 0) return;
       const nextDpr = getDevicePixelRatio();
       if (nextDpr !== frostDpr) {
@@ -1203,16 +1787,21 @@
       }
       if (!frostCtx) return;
       clearCanvas(frostCtx, frostDpr);
-      const { palette } = getActiveBundle();
+      const vis = resolveEffectiveVisuals(config, currentSurface, timeSec);
       frostRenderer.render({
         ctx: frostCtx,
         width: frostW,
         height: frostH,
         growth: reducedMotion ? 1 : currentGrowth,
+        topLeftRadius: tlRadius,
         topRightRadius: trRadius,
         bottomLeftRadius: blRadius,
-        palette,
-        intensity: config.frostIntensity
+        bottomRightRadius: brRadius,
+        palette: vis.palette,
+        intensity: config.frostIntensity,
+        cornerStyle: vis.cornerStyle,
+        cornerLayout: vis.cornerLayout,
+        gradient: vis.gradient
       });
     }
 
@@ -1221,35 +1810,54 @@
         window.cancelAnimationFrame(frostRaf);
         frostRaf = 0;
       }
+      if (frostTimer !== null) {
+        window.clearTimeout(frostTimer);
+        frostTimer = null;
+      }
       frostLastTs = 0;
     }
 
     function stepFrost(ts) {
       frostRaf = 0;
-      if (disposed || document.hidden || !config.enabled || !config.frostEnabled) {
+      if (disposed || document.hidden || !isIntersecting || !config.enabled || !config.frostEnabled) {
         frostLastTs = 0;
         return;
       }
       const dt = frostLastTs > 0 ? Math.min(0.05, (ts - frostLastTs) / 1000) : 0.016;
       frostLastTs = ts;
       const diff = targetGrowth - currentGrowth;
-      if (Math.abs(diff) > 0.003) {
+      const melting = Math.abs(diff) > 0.003;
+      if (melting) {
         const rate = diff > 0 ? 1.1 : 3.4;
         currentGrowth += diff * Math.min(1, dt * rate);
-        drawFrostFrame();
+      } else if (currentGrowth !== targetGrowth) {
+        currentGrowth = targetGrowth;
+      }
+      drawFrostFrame(ts / 1000);
+
+      if (melting) {
         frostRaf = window.requestAnimationFrame(stepFrost);
-      } else {
-        if (currentGrowth !== targetGrowth) {
-          currentGrowth = targetGrowth;
-          drawFrostFrame();
+      } else if (isLiveGradientActive()) {
+        frostLastTs = 0;
+        if (frostTimer === null) {
+          frostTimer = window.setTimeout(() => {
+            frostTimer = null;
+            if (!disposed && !document.hidden && isIntersecting && config.enabled && config.frostEnabled && !frostRaf) {
+              frostRaf = window.requestAnimationFrame(stepFrost);
+            }
+          }, 70);
         }
+      } else {
         frostLastTs = 0;
       }
     }
 
     function scheduleFrostAnim() {
-      if (disposed || reducedMotion || document.hidden || !config.enabled || !config.frostEnabled) return;
-      if (!frostRaf && Math.abs(targetGrowth - currentGrowth) > 0.003) {
+      if (disposed || reducedMotion || document.hidden || !isIntersecting || !config.enabled || !config.frostEnabled) {
+        return;
+      }
+      const needsLoop = Math.abs(targetGrowth - currentGrowth) > 0.003 || isLiveGradientActive();
+      if (needsLoop && !frostRaf && frostTimer === null) {
         frostLastTs = 0;
         frostRaf = window.requestAnimationFrame(stepFrost);
       }
@@ -1260,8 +1868,10 @@
       const h = frostWrap.clientHeight || cardEl.clientHeight;
       if (w <= 0 || h <= 0) return;
       const cs = window.getComputedStyle(cardEl);
+      tlRadius = parseRadiusPx(cs, 'borderTopLeftRadius', 18);
       trRadius = parseRadiusPx(cs, 'borderTopRightRadius', 18);
       blRadius = parseRadiusPx(cs, 'borderBottomLeftRadius', 18);
+      brRadius = parseRadiusPx(cs, 'borderBottomRightRadius', 18);
       frostW = w;
       frostH = h;
       frostDpr = getDevicePixelRatio();
@@ -1295,8 +1905,11 @@
       if (nextDpr !== snowDpr) syncSnowLayout(true);
       if (!snowCtx) return;
       clearCanvas(snowCtx, snowDpr);
-      const { theme, palette } = getActiveBundle();
-      snowSim.stepAndDraw(snowCtx, 0, 0, palette, theme.particleShape);
+      const vis = resolveEffectiveVisuals(config, currentSurface, performance.now() / 1000);
+      snowSim.stepAndDraw(snowCtx, 0, 0, vis.palette, vis.particleShape, {
+        ridgeStyle: vis.ridgeStyle,
+        gradient: vis.gradient
+      });
     }
 
     function scheduleSnowNext() {
@@ -1308,11 +1921,8 @@
           window.clearTimeout(snowTimer);
           snowTimer = null;
         }
-        if (!snowRaf) {
-          snowRaf = window.requestAnimationFrame(stepSnow);
-        }
+        if (!snowRaf) snowRaf = window.requestAnimationFrame(stepSnow);
       } else if (!snowRaf && snowTimer === null) {
-        // Gentle ~15fps cadence during quiet falling snow, ramps to 60fps during interactive puffs!
         snowTimer = window.setTimeout(() => {
           snowTimer = null;
           if (!disposed && !reducedMotion && isIntersecting && !document.hidden && config.enabled && config.snowEnabled) {
@@ -1320,7 +1930,7 @@
           } else {
             snowLastTs = 0;
           }
-        }, 55);
+        }, 50);
       }
     }
 
@@ -1332,13 +1942,14 @@
       }
       const dt = snowLastTs > 0 ? Math.min(0.1, (ts - snowLastTs) / 1000) : 0.016;
       snowLastTs = ts;
-      if (getDevicePixelRatio() !== snowDpr) {
-        syncSnowLayout(true);
-      }
+      if (getDevicePixelRatio() !== snowDpr) syncSnowLayout(true);
       if (snowCtx) {
         clearCanvas(snowCtx, snowDpr);
-        const { theme, palette } = getActiveBundle();
-        snowSim.stepAndDraw(snowCtx, ts / 1000, dt, palette, theme.particleShape);
+        const vis = resolveEffectiveVisuals(config, currentSurface, ts / 1000);
+        snowSim.stepAndDraw(snowCtx, ts / 1000, dt, vis.palette, vis.particleShape, {
+          ridgeStyle: vis.ridgeStyle,
+          gradient: vis.gradient
+        });
       }
       scheduleSnowNext();
     }
@@ -1418,7 +2029,6 @@
       textLen = normalized;
       setDismissVisible(false);
 
-      // Update frost warmth melt
       const nextTarget = computeWarmthRetention(textLen, config.meltCharCount, config.typingMelt);
       if (nextTarget !== targetGrowth) {
         targetGrowth = nextTarget;
@@ -1429,7 +2039,6 @@
         }
       }
 
-      // Trigger interactive snow puffs / submit burst
       if (!reducedMotion && !document.hidden && isIntersecting && config.enabled && config.snowEnabled) {
         const now = performance.now();
         if (textLen === 0 && prevLen >= 2 && config.submitBurst) {
@@ -1448,9 +2057,13 @@
       currentSurface = resolveSurface();
       reducedMotion = config.respectReducedMotion && prefersReducedMotionNow();
       snowSim.setDensity(config.snowDensity);
+      snowSim.setPhysics({
+        fallSpeed: config.fallSpeed,
+        windSway: config.windSway,
+        particleScale: config.particleScale
+      });
       applyVisibility();
 
-      // Adapt dismiss button tone to light/dark surface
       if (currentSurface === 'light') {
         dismissBtn.style.background = 'rgba(255,255,255,0.92)';
         dismissBtn.style.color = 'rgba(51,65,85,0.9)';
@@ -1487,7 +2100,6 @@
       }
     }
 
-    // --- Event Listeners & Observers ---
     const onInputEvent = () => {
       if (!inputEl) return;
       handleTextLengthChange(readInputLength(inputEl));
@@ -1499,11 +2111,7 @@
       inputEl.addEventListener('keyup', onInputEvent, { passive: true });
       if (typeof MutationObserver === 'function') {
         inputMutationObserver = new MutationObserver(onInputEvent);
-        inputMutationObserver.observe(inputEl, {
-          characterData: true,
-          childList: true,
-          subtree: true
-        });
+        inputMutationObserver.observe(inputEl, { characterData: true, childList: true, subtree: true });
       }
     }
 
@@ -1530,8 +2138,10 @@
               const latest = entries[entries.length - 1];
               isIntersecting = latest ? latest.isIntersecting : true;
               if (isIntersecting) {
+                scheduleFrostAnim();
                 startSnowLoop();
               } else {
+                stopFrostLoop();
                 stopSnowLoop();
                 setDismissVisible(false);
               }
@@ -1621,8 +2231,12 @@
     };
     ridgeHit.addEventListener('contextmenu', onRidgeContextMenu);
 
-    // Initial render
     snowSim.setDensity(config.snowDensity);
+    snowSim.setPhysics({
+      fallSpeed: config.fallSpeed,
+      windSway: config.windSway,
+      particleScale: config.particleScale
+    });
     snowSim.setSnowpack(config.snowpackLevel, { snap: true });
     refreshAll(true);
 
@@ -1639,9 +2253,9 @@
         if (!opts.snap) scheduleSnowNext();
         else drawStaticSnow();
       },
-      triggerBurst(count = 24, collapseBase = false) {
+      triggerBurst(count = 22, collapseBase = false) {
         if (!config.enabled || !config.snowEnabled) return;
-        snowSim.triggerPuff(count, collapseBase ? 0.14 : 0.08, collapseBase);
+        snowSim.triggerPuff(count, collapseBase ? 0.14 : 0.04, collapseBase);
         scheduleSnowNext();
       },
       refreshTheme() {
@@ -1693,9 +2307,13 @@
     THEMES,
     DEFAULT_CONFIG,
     normalizeConfig,
+    normalizeHexColor,
+    hexToRgb,
+    hslToRgb,
     createRng,
     computeWarmthRetention,
     resolveThemeBundle,
+    resolveEffectiveVisuals,
     FrostCrystalRenderer,
     SnowRidgeSimulation,
     attachHolidayFrost
