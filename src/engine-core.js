@@ -10,7 +10,7 @@
 (function initHolidayFrostCore(globalScope) {
   'use strict';
 
-  const CORE_VERSION = '1.1.0';
+  const CORE_VERSION = '1.2.0';
 
   const THEMES = Object.freeze({
     'winter-frost': {
@@ -1354,7 +1354,7 @@
     }
 
     function computeGap() {
-      if (typeof ridgeTopGap === 'function') return Number(ridgeTopGap()) || 0;
+      if (typeof ridgeTopGap === 'function') return Number(ridgeTopGap(outerEl, cardEl)) || 0;
       return Number(ridgeTopGap) || 0;
     }
 
@@ -1367,8 +1367,11 @@
 
       snowLastWidth = width;
       snowDpr = dpr;
-      const cs = window.getComputedStyle(outerEl);
-      const topLeftRadius = parseRadiusPx(cs, 'borderTopLeftRadius', 18) + gap;
+      const csOuter = window.getComputedStyle(outerEl);
+      const csCard = window.getComputedStyle(cardEl);
+      const outerRadius = parseRadiusPx(csOuter, 'borderTopLeftRadius', 0);
+      const cardRadius = parseRadiusPx(csCard, 'borderTopLeftRadius', 18);
+      const topLeftRadius = (outerRadius > 0 ? outerRadius : cardRadius) + gap;
       const canvasW = width + 32;
       const canvasH = 124;
 

@@ -3,7 +3,7 @@
 永久保留 Antigravity 原版 **「節慶點綴（Seasonal Touches）」** 結霜與頂部飄雪特效——突破 1 月 1 日到期鎖定，即使未來更新被官方從 App 移除也能無縫接手。
 
 > **與 `antigravity-codex-theme` 同款零側欄干擾架構 · 零二進位修改 · 零外部 npm 依賴（Node.js ≥ 22）**
-> 預設**不佔用左側對話列表**，只以靜默背景常駐守護程式（Windows `HKCU\...\Run` + 靜默 `.vbs` / macOS LaunchAgent / Linux systemd user）共用本地 CDP 端口，並在 Antigravity **系統設定側邊欄** 整合原生風格的 **`節慶點綴 v1.1`** 控制分頁。
+> 預設**不佔用左側對話列表**，只以靜默背景常駐守護程式（Windows `HKCU\...\Run` + 靜默 `.vbs` / macOS LaunchAgent / Linux systemd user）共用本地 CDP 端口，並在 Antigravity **系統設定側邊欄** 整合與 `Codex 主题` 像素對齊的 **`節慶點綴 v1.2.0`** 控制分頁，支援原始碼變更自動熱重載與設定頁內一鍵檢查／拉取 GitHub 更新。
 
 ---
 
@@ -13,9 +13,12 @@
   - **角落冰晶結霜（Frost Layer）**：右上角（100% 規模 `175px`）與左下角（36% 規模）貼合卡片圓角的寒霜徑向霧氣、分桶批次微粒冰晶、深度 2 遞迴分枝霜蕨、1px 圓角冰緣光暈，以及「打字體溫融霜」（0 → 24 字平滑融化至 6%，清空後緩慢結霜回歸）。
   - **頂部飄雪與積雪脊（Snow Layer）**：隨對話上下文 `Ctx %` 動態調整 20–44 顆飄擺雪花與積雪厚度，貼合卡片上圓角弧度的三頻積雪脊、雪花落地高斯微丘堆疊、打字節流揚雪（5 顆）、送出/清空雪爆（22 顆）與上下文壓縮雪崩（28 顆）。
   - **預設共存策略 `yield`**：若官方於節慶期間開啟原版特效則自動退讓不重疊；1 月 1 日過期或未來新版移除時立即無縫接手永久保留。
-- **與 `antigravity-codex-theme` 並存的原生系統設定分頁**
-  - 直接掛載在 Antigravity 系統設定側邊欄（與 `Codex 主题`、`用量与分析` 並列），繼承原生／Codex 雙主題 CSS 變數與圓角 Toggle Switch，雙向切換零衝突。
-  - 在輸入框頂部積雪脊上按右鍵可開啟原版同款「隱藏節慶點綴」與快捷切換選單；滑鼠移到雪脊上方時浮現右上角迷你 `×` 關閉鈕。
+- **與 `antigravity-codex-theme` 像素級對齊與共存**
+  - 設定側邊欄項目與 `Codex 主题`、`用量与分析` 採相同外距（`margin: 0 8px`）、內距（`padding: 4px 8px`）、字級（`14px / 20px`）與等寬版本角標，切換零衝突。
+  - 自動偵測 `Codex 主题` 覆寫 `.surface-composer` 為 `padding: 1px` 的情況，消除原生 `data-agy-theme` 的 5px 懸空偏移，讓無論是原版還是插件接管的積雪脊都能 `0px` 貼合輸入框頂部邊緣。
+- **熱重載與一鍵線上更新（`antigravity/updater.mjs`）**
+  - 背景守護程式自動監聽 `src/engine-core.js`、`antigravity/runtime-bootstrap.js` 與 `holiday-frost.json`，檔案異動時 1 秒內自動無感熱重載（不關閉目前開啟的設定分頁，無需重啟 Antigravity）。
+  - 設定分頁內建 **「立即熱重載」**、**「檢查更新」** 與 **「更新並熱重載」**（透過 `git pull --ff-only origin main` 安全拉取更新並自動熱重載／必要時自重啟守護程式）。
 - **可選進階風格（預設即原版 1:1）**
   - 內建 `winter-frost`（**原版節慶結霜 1:1 預設**），另提供可選 `aurora-ice`（極光霜雪）、`sakura-drift`（春櫻落英）、`solstice-gold`（暖冬星芒）以及冰霜濃郁度／飄雪密度／積雪厚度滑桿。
 

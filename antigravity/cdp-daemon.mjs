@@ -2,18 +2,22 @@
 /**
  * Antigravity Holiday Frost — Standalone CLI CDP Injector Daemon (antigravity/cdp-daemon.mjs)
  *
+ * Supports automatic source-file hot reload, config hot sync, and self-restart after GitHub updates.
+ *
  * Usage:
  *   node antigravity/cdp-daemon.mjs [--once] [--uninstall-live] [--port 9222] [--channel auto] [--quiet]
  */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { resolveConfigPath } from '../src/config-store.mjs';
 import { createCdpBridge, removeLiveOverlay } from './cdp-bridge.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 export const PID_FILE_PATH = path.join(os.homedir(), '.gemini', 'antigravity', 'holiday-frost-daemon.pid');
+const WIN_VBS_PATH = path.join(os.homedir(), '.gemini', 'antigravity', 'holiday-frost-daemon.vbs');
 
 function parseCliArgs(argv = process.argv.slice(2)) {
   const has = (flag) => argv.includes(flag);
@@ -35,6 +39,25 @@ function parseCliArgs(argv = process.argv.slice(2)) {
   };
 }
 
+function respawnDaemonSelf() {
+  if (process.platform === 'win32' && fs.existsSync(WIN_VBS_PATH)) {
+    const escaped = WIN_VBS_PATH.replace(/'/g, "''");
+    const psCmd = `Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = 'wscript.exe //B //NoLogo "${escaped}"' } | Out-Null`;
+    const res = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psCmd], {
+      stdio: 'ignore',
+      windowsHide: true,
+      timeout: 5000
+    });
+    if (res.status === 0) return;
+  }
+  const child = spawn(process.execPath, [__filename, '--quiet'], {
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: true
+  });
+  child.unref();
+}
+
 async function main() {
   const opts = parseCliArgs();
   const configPath = resolveConfigPath(opts.configPath);
@@ -52,10 +75,25 @@ async function main() {
     return;
   }
 
-  const bridge = createCdpBridge({
+  let bridge;
+  const cleanupAndExit = (respawn = false) => {
+    bridge?.stop();
+    try {
+      if (fs.existsSync(PID_FILE_PATH) && fs.readFileSync(PID_FILE_PATH, 'utf8').trim() === String(process.pid)) {
+        fs.unlinkSync(PID_FILE_PATH);
+      }
+    } catch {}
+    if (respawn) {
+      respawnDaemonSelf();
+    }
+    process.exit(0);
+  };
+
+  bridge = createCdpBridge({
     configPath,
     channel: opts.channel,
     explicitPort: opts.port,
+    onRestartRequested: () => cleanupAndExit(true),
     logger: log
   });
 
@@ -71,22 +109,11 @@ async function main() {
     fs.writeFileSync(PID_FILE_PATH, String(process.pid), 'utf8');
   } catch {}
 
-  const cleanupAndExit = () => {
-    bridge.stop();
-    try {
-      if (fs.existsSync(PID_FILE_PATH) && fs.readFileSync(PID_FILE_PATH, 'utf8').trim() === String(process.pid)) {
-        fs.unlinkSync(PID_FILE_PATH);
-      }
-    } catch {}
-    process.exit(0);
-  };
-
-  process.on('SIGINT', cleanupAndExit);
-  process.on('SIGTERM', cleanupAndExit);
+  process.on('SIGINT', () => cleanupAndExit(false));
+  process.on('SIGTERM', () => cleanupAndExit(false));
   process.on('unhandledRejection', () => {});
 
   bridge.start();
-  // Keep standalone daemon event loop alive while bridge timers are unref'd
   setInterval(() => {}, 60000);
 }
 

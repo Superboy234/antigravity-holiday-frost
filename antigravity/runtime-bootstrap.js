@@ -1,9 +1,9 @@
 /**
  * Antigravity Holiday Frost — Native-Style Renderer Runtime (antigravity/runtime-bootstrap.js)
  *
- * Preserves Antigravity's original "Seasonal Touches" frost & falling-snow effects permanently
- * past the Jan 1 cutoff (and future removals), while integrating cleanly into Antigravity's
- * Settings sidebar right alongside third-party plugins like Codex Theme — zero left-sidebar clutter.
+ * - 1:1 preserves Antigravity's original "Seasonal Touches" past Jan 1 and future removals
+ * - Pixel-aligned with both native Antigravity Settings sidebar and Codex Theme (zero sidebar drift & zero snow ridge gap)
+ * - Live hot-reload & GitHub update controls inside the Settings tab via CDP bindings
  */
 (function initHolidayFrostRuntime(globalScope) {
   'use strict';
@@ -21,10 +21,16 @@
   const POPOVER_ID = 'ag-hf-quick-menu';
 
   const INITIAL_BOOT_CONFIG = globalScope.__AG_HOLIDAY_FROST_BOOT_CONFIG__ || null;
+  const INITIAL_META =
+    globalScope.__AG_HOLIDAY_FROST_META__ && typeof globalScope.__AG_HOLIDAY_FROST_META__ === 'object'
+      ? { ...globalScope.__AG_HOLIDAY_FROST_META__ }
+      : { version: CORE.version, commit: null, hotReloadCount: 0 };
 
-  // Cleanly dispose any previous instance on hot reload
+  // Preserve open Settings tab across hot-reloads so clicking "Hot Reload" stays seamlessly in place
+  let restoreSettingsTabAfterReload = false;
   if (globalScope[RUNTIME_KEY] && typeof globalScope[RUNTIME_KEY].destroy === 'function') {
     try {
+      restoreSettingsTabAfterReload = Boolean(globalScope[RUNTIME_KEY].isSettingsTabOpen?.());
       globalScope[RUNTIME_KEY].destroy();
     } catch {}
   }
@@ -41,15 +47,35 @@
   }
 
   let config = loadStoredConfig();
+  let buildMeta = { ...INITIAL_META };
+  const initialReloadMsg =
+    buildMeta.lastReloadReason === 'git-update'
+      ? `已更新至 v${buildMeta.version || CORE.version} (${buildMeta.commit || ''}) 並完成熱重載 ✓`
+      : buildMeta.lastReloadReason === 'manual'
+        ? `已完成熱重載 (#${buildMeta.hotReloadCount || 1}) ✓`
+        : '';
+  let updateState = {
+    checking: false,
+    applying: false,
+    reloading: false,
+    status: buildMeta.lastReloadReason === 'git-update' ? 'updated' : 'idle',
+    message: initialReloadMsg,
+    canAutoUpdate: false,
+    remoteCommit: null,
+    remoteSubject: '',
+    behindCount: 0
+  };
+
   let disposed = false;
   const attachedMap = new Map(); // outerEl -> { controller, cardEl, inputEl }
+  const pendingActions = new Map(); // reqId -> { resolve, timer }
+  let actionSeq = 0;
   let scanTimer = null;
   let contextTimer = null;
   let domObserver = null;
   let lastDetectedCtxPct = null;
 
-  // Settings modal integration state (coexists cleanly with Codex Theme & Usage Analytics tabs)
-  let settingsTabOpen = false;
+  let settingsTabOpen = restoreSettingsTabAfterReload;
   let activeDlg = null;
   let activeSidebar = null;
   let boundSidebarClick = null;
@@ -59,6 +85,28 @@
     if (lang.startsWith('zh')) return true;
     const sidebarText = document.querySelector('[data-testid="settings-sidebar"]')?.textContent || '';
     return /[\u4e00-\u9fff]/.test(sidebarText);
+  }
+
+  function invokeHostAction(action, extra = {}, timeoutMs = 20000) {
+    return new Promise((resolve) => {
+      if (typeof globalScope.__agHolidayFrostAction !== 'function') {
+        resolve({ ok: false, message: '未偵測到背景守護程式連線（目前為離線單次模式）' });
+        return;
+      }
+      const reqId = `hf-${Date.now()}-${++actionSeq}`;
+      const timer = window.setTimeout(() => {
+        pendingActions.delete(reqId);
+        resolve({ ok: false, message: '操作逾時，請確認背景守護程式正在執行' });
+      }, timeoutMs);
+      pendingActions.set(reqId, { resolve, timer });
+      try {
+        globalScope.__agHolidayFrostAction(JSON.stringify({ reqId, action, ...extra }));
+      } catch (err) {
+        window.clearTimeout(timer);
+        pendingActions.delete(reqId);
+        resolve({ ok: false, message: err?.message || '呼叫失敗' });
+      }
+    });
   }
 
   function ensureStyleTag() {
@@ -74,13 +122,20 @@
         ? '[data-testid="holiday-frost-overlay"],[data-testid="holiday-snow-overlay"]{display:none !important;}'
         : '';
 
+    // Align native snow ridge flush onto composer top when Codex Theme overrides .surface-composer padding to 1px
+    const alignNativeSnowOnCodex =
+      'html[data-ag-preset] body[data-agy-theme] [data-testid="holiday-snow-overlay"] > canvas,' +
+      'html[data-ag-preset] body[data-agy-theme] [data-testid="holiday-snow-ridge-hit"]' +
+      '{transform:translateY(5px);}';
+
     style.textContent = `
 ${hideNative}
+${alignNativeSnowOnCodex}
 
-/* Settings sidebar entry — matches native Antigravity & Codex Theme styling */
+/* Settings sidebar entry — pixel-aligned with native items & Codex Theme (#ag-settings-nav-wrap / #ag-settings-nav-btn) */
 #${SETTINGS_NAV_WRAP_ID} {
   position: relative;
-  width: 100%;
+  margin: 0 8px;
 }
 #${SETTINGS_NAV_BTN_ID} {
   display: flex;
@@ -88,32 +143,42 @@ ${hideNative}
   justify-content: space-between;
   gap: 8px;
   width: 100%;
-  height: 32px;
-  padding: 0 10px;
+  padding: 4px 8px;
   border: none;
   border-radius: 8px;
   background: transparent;
-  color: var(--muted-foreground, rgba(161, 161, 170, 0.92));
-  font-family: inherit;
-  font-size: 13px;
-  font-weight: 500;
+  color: var(--foreground, inherit);
+  font-family: var(--font-sans, inherit);
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 400;
   cursor: pointer;
   text-align: left;
+  outline: none;
+  user-select: none;
   transition: background-color 120ms ease, color 120ms ease;
 }
 #${SETTINGS_NAV_BTN_ID}:hover {
-  background: var(--muted, rgba(128, 128, 128, 0.1));
+  background-color: var(--muted, rgba(128, 128, 128, 0.08));
   color: var(--foreground, inherit);
 }
+#${SETTINGS_NAV_BTN_ID}:focus-visible {
+  outline: 2px solid var(--primary, #60a5fa);
+  outline-offset: -2px;
+}
 [data-ag-hf-settings-open="1"] #${SETTINGS_NAV_BTN_ID} {
-  background: var(--sidebar-secondary, var(--secondary, rgba(128, 128, 128, 0.16)));
-  color: var(--foreground, inherit);
-  font-weight: 600;
+  background-color: var(--sidebar-secondary, var(--secondary, rgba(128, 128, 128, 0.16))) !important;
+  color: var(--foreground, inherit) !important;
+  font-weight: 500 !important;
+}
+[data-ag-hf-settings-open="1"] [data-testid="settings-sidebar"] button:not(#${SETTINGS_NAV_BTN_ID}):not(:hover) {
+  background-color: transparent !important;
+  font-weight: 400 !important;
 }
 #${SETTINGS_NAV_BTN_ID} .ag-hf-nav-left {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   min-width: 0;
 }
 #${SETTINGS_NAV_BTN_ID} .ag-hf-nav-label {
@@ -122,8 +187,10 @@ ${hideNative}
   white-space: nowrap;
 }
 #${SETTINGS_NAV_BTN_ID} .ag-hf-nav-ver {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-variant-numeric: tabular-nums;
   font-size: 11px;
-  opacity: 0.58;
+  color: var(--muted-foreground, rgba(142, 142, 142, 0.9));
   flex-shrink: 0;
 }
 
@@ -200,6 +267,7 @@ ${hideNative}
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 10px;
 }
 #${SETTINGS_PANE_ID} .ag-hf-row {
   display: flex;
@@ -220,6 +288,10 @@ ${hideNative}
   font-size: 12px;
   color: var(--muted-foreground, rgba(161, 161, 170, 0.82));
   margin-top: 2px;
+}
+#${SETTINGS_PANE_ID} .ag-hf-mono {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-size: 11.5px;
 }
 
 /* Native-style toggle switch */
@@ -311,11 +383,19 @@ ${hideNative}
   cursor: pointer;
   font-size: 12px;
   font-weight: 500;
-  transition: background-color 120ms ease, border-color 120ms ease;
+  transition: background-color 120ms ease, border-color 120ms ease, opacity 120ms ease;
 }
-#${SETTINGS_PANE_ID} .ag-hf-btn:hover {
+#${SETTINGS_PANE_ID} .ag-hf-btn:hover:not(:disabled) {
   border-color: var(--primary, #60a5fa);
   background: rgba(96, 165, 250, 0.14);
+}
+#${SETTINGS_PANE_ID} .ag-hf-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+#${SETTINGS_PANE_ID} .ag-hf-btn-primary {
+  border-color: var(--primary, #60a5fa);
+  background: rgba(96, 165, 250, 0.2);
 }
 #${SETTINGS_PANE_ID} input[type="range"] {
   width: 150px;
@@ -400,7 +480,6 @@ ${hideNative}
   }
 
   function detectComposerContextFraction(outerEl) {
-    // 1. Check Codex Theme / live telemetry pill (e.g., "Ctx 85%")
     const pills = document.querySelectorAll('#ag-live-metrics-pill, .ag-live-metrics-pill');
     for (const pill of pills) {
       const m = (pill.textContent || '').match(/\bCtx\s*[:·]?\s*(\d{1,3})\s*%/i);
@@ -413,7 +492,6 @@ ${hideNative}
       }
     }
 
-    // 2. Check native Antigravity context indicator aria/testid near composer
     const scopes = [outerEl, outerEl?.parentElement, outerEl?.parentElement?.parentElement].filter(Boolean);
     for (const scope of scopes) {
       const ctxEl = scope.querySelector('[aria-label*="context" i], [data-testid*="context" i]');
@@ -441,8 +519,24 @@ ${hideNative}
     return null;
   }
 
-  function getRidgeTopGap() {
-    return document.body && document.body.hasAttribute('data-agy-theme') ? 5 : 0;
+  /**
+   * Measure real outer composer frame gap so snow sits flush (0px gap) under Codex Theme
+   * while still honoring native Antigravity 5px halo frame when Codex Theme is absent.
+   */
+  function getRidgeTopGap(outerEl) {
+    if (!document.body || !document.body.hasAttribute('data-agy-theme')) return 0;
+    if (document.documentElement?.hasAttribute('data-ag-preset')) return 0;
+    if (outerEl) {
+      try {
+        const cs = window.getComputedStyle(outerEl);
+        const padTop = Number.parseFloat(cs.paddingTop) || 0;
+        const beforeContent = window.getComputedStyle(outerEl, '::before')?.content;
+        if (padTop <= 2 && (!beforeContent || beforeContent === 'none')) {
+          return 0;
+        }
+      } catch {}
+    }
+    return 5;
   }
 
   function closeQuickMenu() {
@@ -455,7 +549,7 @@ ${hideNative}
     const menu = document.createElement('div');
     menu.id = POPOVER_ID;
     const x = Math.min(window.innerWidth - 220, Math.max(8, evt.clientX));
-    const y = Math.min(window.innerHeight - 240, Math.max(8, evt.clientY - 12));
+    const y = Math.min(window.innerHeight - 260, Math.max(8, evt.clientY - 12));
     menu.style.left = `${x}px`;
     menu.style.top = `${y}px`;
 
@@ -479,7 +573,6 @@ ${hideNative}
       menu.appendChild(btn);
     };
 
-    // Original native context menu action first
     addItem(config.enabled ? '隱藏節慶點綴' : '開啟節慶點綴', '', () => {
       persistConfig({ enabled: !config.enabled });
     });
@@ -490,7 +583,9 @@ ${hideNative}
 
     Object.values(CORE.THEMES).forEach((t) => {
       addItem(t.labelZh, config.theme === t.id ? '✓' : '', () => {
-        persistConfig({ theme: t.id, enabled: true });
+        const nextNative =
+          t.id !== 'winter-frost' && config.nativeBehavior === 'yield' ? 'replace' : config.nativeBehavior;
+        persistConfig({ theme: t.id, enabled: true, nativeBehavior: nextNative });
       });
     });
 
@@ -502,6 +597,10 @@ ${hideNative}
       for (const entry of attachedMap.values()) {
         entry.controller.triggerBurst(22, false);
       }
+    });
+
+    addItem('立即熱重載', '↻', () => {
+      void invokeHostAction('hotReload');
     });
 
     document.body.appendChild(menu);
@@ -585,7 +684,7 @@ ${hideNative}
         cardEl: card,
         inputEl: input,
         config: effectiveConfigForOuter(outer),
-        ridgeTopGap: getRidgeTopGap,
+        ridgeTopGap: (oEl) => getRidgeTopGap(oEl),
         getContextFraction: () => detectComposerContextFraction(outer),
         onDismiss: () => persistConfig({ enabled: false }),
         onOpenSettings: (evt) => openQuickMenu(evt)
@@ -595,14 +694,13 @@ ${hideNative}
   }
 
   // ============================================================================
-  // Native Settings Sidebar Tab (same pattern & clean coexistence as Codex Theme)
+  // Native Settings Sidebar Tab (pixel-aligned with Codex Theme & Usage Analytics)
   // ============================================================================
   function setSettingsTabOpen(open) {
     settingsTabOpen = Boolean(open);
     if (activeDlg && activeDlg.isConnected) {
       if (settingsTabOpen) {
         activeDlg.setAttribute('data-ag-hf-settings-open', '1');
-        // Gently clear Codex Theme / Analytics open flags if active so panes never overlap
         activeDlg.removeAttribute('data-ag-codex-settings-open');
         activeDlg.removeAttribute('data-ag-usage-analytics-open');
       } else {
@@ -647,6 +745,54 @@ ${hideNative}
     return label;
   }
 
+  async function runCheckUpdate() {
+    updateState = { ...updateState, checking: true, message: '正在連線 GitHub 檢查更新…' };
+    renderSettingsPane();
+    const res = await invokeHostAction('checkUpdate');
+    updateState = {
+      ...updateState,
+      checking: false,
+      status: res.status || (res.ok ? 'up_to_date' : 'error'),
+      message: res.message || '',
+      canAutoUpdate: Boolean(res.canAutoUpdate),
+      remoteCommit: res.remoteCommit || null,
+      remoteSubject: res.remoteSubject || '',
+      behindCount: Number(res.behindCount || 0)
+    };
+    if (res.localVersion) buildMeta.version = res.localVersion;
+    if (res.localCommit) buildMeta.commit = res.localCommit;
+    if (settingsTabOpen) renderSettingsPane();
+  }
+
+  async function runApplyUpdate() {
+    updateState = { ...updateState, applying: true, message: '正在從 GitHub 拉取更新並熱重載…' };
+    renderSettingsPane();
+    const res = await invokeHostAction('applyUpdate', {}, 30000);
+    updateState = {
+      ...updateState,
+      applying: false,
+      status: res.status || (res.ok ? 'updated' : 'error'),
+      message: res.message || '',
+      canAutoUpdate: false
+    };
+    if (res.localVersion) buildMeta.version = res.localVersion;
+    if (res.localCommit) buildMeta.commit = res.localCommit;
+    if (settingsTabOpen) renderSettingsPane();
+  }
+
+  async function runHotReload() {
+    updateState = { ...updateState, reloading: true, message: '正在熱重載程式碼與畫布…' };
+    renderSettingsPane();
+    const res = await invokeHostAction('hotReload');
+    updateState = {
+      ...updateState,
+      reloading: false,
+      message: res.message || '熱重載完成'
+    };
+    if (res.meta) buildMeta = { ...buildMeta, ...res.meta };
+    if (settingsTabOpen) renderSettingsPane();
+  }
+
   function renderSettingsPane() {
     const pane = document.getElementById(SETTINGS_PANE_ID);
     if (!pane) return;
@@ -669,7 +815,7 @@ ${hideNative}
     const sub = document.createElement('p');
     sub.className = 'ag-hf-sub';
     sub.textContent =
-      '1:1 保留 Antigravity 原版節日結霜與頂部飄雪特效，不受 1 月 1 日到期與未來版本移除影響。';
+      '1:1 保留 Antigravity 原版節日結霜與頂部飄雪特效，不受 1 月 1 日到期與未來版本移除影響，支援背景熱重載與一鍵更新。';
     headLeft.append(h2, sub);
 
     const actions = document.createElement('div');
@@ -715,6 +861,7 @@ ${hideNative}
         hdr.appendChild(left);
         if (rightBadge) {
           const right = document.createElement('span');
+          right.className = 'ag-hf-mono';
           right.textContent = rightBadge;
           hdr.appendChild(right);
         }
@@ -767,14 +914,13 @@ ${hideNative}
     };
 
     // Card 1: Core Original Seasonal Touches Switches
-    const ctxText = lastDetectedCtxPct !== null ? `目前上下文 Ctx ${lastDetectedCtxPct}%` : '未偵測到 Ctx %（使用基準值）';
+    const ctxText = lastDetectedCtxPct !== null ? `Ctx ${lastDetectedCtxPct}%` : '基準積雪模式';
     const coreCard = makeCard('原版節慶點綴', ctxText);
     addSwitchRow(coreCard, '啟用節慶點綴', '在輸入框顯示冰晶結霜與頂部飄雪，1 月 1 日後持續保留。', 'enabled');
     addSwitchRow(coreCard, '角落冰晶結霜 (Frost)', '輸入框右上角與左下角的寒霜微粒、霜蕨與圓角冰緣光暈。', 'frostEnabled');
     addSwitchRow(coreCard, '頂部飄雪與積雪脊 (Snow)', '飄落雪花於輸入框頂部沿圓角弧度堆積，落地形成微雪丘。', 'snowEnabled');
     addSwitchRow(coreCard, '跟隨對話上下文調整積雪', '隨 Ctx % 自動增加積雪與雪花量，壓縮時觸發雪崩。', 'followContextUsage');
 
-    // Native coexistence selector
     const nativeRow = document.createElement('div');
     nativeRow.className = 'ag-hf-row';
     const nativeLeft = document.createElement('div');
@@ -783,7 +929,7 @@ ${hideNative}
     nl.textContent = '原生節日特效共存策略';
     const nd = document.createElement('div');
     nd.className = 'ag-hf-desc';
-    nd.textContent = '預設「自動退讓」：官方開啟時優先用原生，1/1 停用或新版移除時無縫接手。';
+    nd.textContent = '預設「自動退讓」：官方開啟時優先用原生（並自動校正 Codex 主題 5px 貼合），1/1 後無縫接手。';
     nativeLeft.append(nl, nd);
 
     const nativeSel = document.createElement('select');
@@ -819,7 +965,8 @@ ${hideNative}
       btn.setAttribute('data-active', String(config.theme === t.id));
       btn.innerHTML = `${t.labelZh}<small>${t.label}</small>`;
       btn.addEventListener('click', () => {
-        const nextNative = t.id !== 'winter-frost' && config.nativeBehavior === 'yield' ? 'replace' : config.nativeBehavior;
+        const nextNative =
+          t.id !== 'winter-frost' && config.nativeBehavior === 'yield' ? 'replace' : config.nativeBehavior;
         persistConfig({ theme: t.id, enabled: true, nativeBehavior: nextNative });
       });
       themeGrid.appendChild(btn);
@@ -829,6 +976,55 @@ ${hideNative}
     addRangeRow(customCard, '冰霜濃郁度', '原版預設為 100%。', 'frostIntensity', 0.2, 1.8, 0.05, (v) => `${Math.round(v * 100)}%`);
     addRangeRow(customCard, '飄雪密度', '原版預設為 100%（20–44 顆動態雪花）。', 'snowDensity', 0.2, 2.0, 0.1, (v) => `${Math.round(v * 100)}%`);
     addRangeRow(customCard, '基準積雪厚度', '未偵測到上下文百分比或關閉跟隨時的積雪高度。', 'snowpackLevel', 0, 1, 0.05, (v) => `${Math.round(v * 100)}%`);
+
+    // Card 4: Hot Reload & GitHub Live Updates
+    const verBadge = `v${buildMeta.version || CORE.version}${buildMeta.commit ? ` · ${buildMeta.commit}` : ''}`;
+    const updateCard = makeCard('熱重載與線上更新', verBadge);
+    const updRow = document.createElement('div');
+    updRow.className = 'ag-hf-row';
+    const updLeft = document.createElement('div');
+    const ul = document.createElement('div');
+    ul.className = 'ag-hf-label';
+    ul.textContent = '檔案熱重載與 GitHub 更新';
+    const ud = document.createElement('div');
+    ud.className = 'ag-hf-desc';
+    const reloadTag = buildMeta.hotReloadCount > 0 ? `已熱重載 ${buildMeta.hotReloadCount} 次 · ` : '';
+    ud.textContent =
+      updateState.message ||
+      `${reloadTag}背景守護程式會自動監聽程式碼變更並於 1 秒內無感熱重載，免重啟 Antigravity。`;
+    updLeft.append(ul, ud);
+
+    const updActions = document.createElement('div');
+    updActions.className = 'ag-hf-actions';
+
+    const hotBtn = document.createElement('button');
+    hotBtn.type = 'button';
+    hotBtn.className = 'ag-hf-btn';
+    hotBtn.disabled = updateState.reloading || updateState.applying;
+    hotBtn.textContent = updateState.reloading ? '熱重載中…' : '立即熱重載';
+    hotBtn.addEventListener('click', () => void runHotReload());
+
+    const chkBtn = document.createElement('button');
+    chkBtn.type = 'button';
+    chkBtn.className = 'ag-hf-btn';
+    chkBtn.disabled = updateState.checking || updateState.applying;
+    chkBtn.textContent = updateState.checking ? '檢查中…' : '檢查更新';
+    chkBtn.addEventListener('click', () => void runCheckUpdate());
+
+    const applyBtn = document.createElement('button');
+    applyBtn.type = 'button';
+    applyBtn.className = `ag-hf-btn${updateState.canAutoUpdate ? ' ag-hf-btn-primary' : ''}`;
+    applyBtn.disabled = !updateState.canAutoUpdate || updateState.applying || updateState.checking;
+    applyBtn.textContent = updateState.applying
+      ? '更新中…'
+      : updateState.behindCount > 0
+        ? `更新並熱重載 (+${updateState.behindCount})`
+        : '更新並熱重載';
+    applyBtn.addEventListener('click', () => void runApplyUpdate());
+
+    updActions.append(hotBtn, chkBtn, applyBtn);
+    updRow.append(updLeft, updActions);
+    updateCard.appendChild(updRow);
   }
 
   function syncSettingsNavItem() {
@@ -850,7 +1046,10 @@ ${hideNative}
         (Array.from(listRoot.children).find((el) => el.querySelector?.('[data-testid^="settings-nav-item-"]')) ||
           listRoot.children[1])) ||
       sidebar;
-    const splitRow = sidebar.closest('.relative.flex.w-full.h-full') || dlg?.querySelector?.('.relative.flex.w-full.h-full') || sidebar.parentElement;
+    const splitRow =
+      sidebar.closest('.relative.flex.w-full.h-full') ||
+      dlg?.querySelector?.('.relative.flex.w-full.h-full') ||
+      sidebar.parentElement;
     const rightPane = splitRow && splitRow.children && splitRow.children[1];
     if (!dlg || !firstNavGroup || !rightPane) return;
 
@@ -877,6 +1076,7 @@ ${hideNative}
     if (!navWrap) {
       navWrap = document.createElement('div');
       navWrap.id = SETTINGS_NAV_WRAP_ID;
+      navWrap.className = 'relative group/nav-item';
       const btn = document.createElement('button');
       btn.id = SETTINGS_NAV_BTN_ID;
       btn.type = 'button';
@@ -884,20 +1084,21 @@ ${hideNative}
       const label = isChineseUi() ? '節慶點綴' : 'Seasonal Touches';
       btn.innerHTML =
         '<span class="ag-hf-nav-left">' +
-        '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" style="opacity:0.86;flex-shrink:0" aria-hidden="true">' +
+        '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="opacity:0.85;flex-shrink:0" aria-hidden="true">' +
         '<path d="M8 1.5v13M2.4 4.75l11.2 6.5M13.6 4.75l-11.2 6.5M6.3 2.8L8 4.4l1.7-1.6M6.3 13.2L8 11.6l1.7 1.6"/>' +
         '</svg>' +
         `<span class="ag-hf-nav-label">${label}</span>` +
         '</span>' +
-        `<span class="ag-hf-nav-ver">v${CORE.version.split('.').slice(0, 2).join('.')}</span>`;
+        `<span class="ag-hf-nav-ver">v${CORE.version}</span>`;
 
-      // Do NOT stopPropagation so sibling plugins (e.g. Codex Theme) receive the sidebar click and close cleanly
       btn.addEventListener('click', (ev) => {
         ev.preventDefault();
         setSettingsTabOpen(true);
       });
       navWrap.appendChild(btn);
     }
+
+    // Keep navWrap right after Codex Theme / Usage Analytics inside firstNavGroup
     if (navWrap.parentElement !== firstNavGroup) {
       firstNavGroup.appendChild(navWrap);
     }
@@ -961,6 +1162,17 @@ ${hideNative}
     getConfig() {
       return { ...config };
     },
+    isSettingsTabOpen() {
+      return settingsTabOpen;
+    },
+    onHostActionResult(payload) {
+      const reqId = payload?.reqId;
+      if (!reqId || !pendingActions.has(reqId)) return;
+      const entry = pendingActions.get(reqId);
+      pendingActions.delete(reqId);
+      window.clearTimeout(entry.timer);
+      entry.resolve(payload.result || { ok: false });
+    },
     triggerBurst(count = 22) {
       for (const entry of attachedMap.values()) {
         entry.controller.triggerBurst(count, false);
@@ -973,12 +1185,19 @@ ${hideNative}
         enabled: config.enabled,
         nativeBehavior: config.nativeBehavior,
         detectedCtxPct: lastDetectedCtxPct,
+        hotReloadCount: buildMeta.hotReloadCount || 0,
+        commit: buildMeta.commit || null,
         settingsMounted: Boolean(document.getElementById(SETTINGS_NAV_BTN_ID))
       };
     },
     destroy() {
       if (disposed) return;
       disposed = true;
+      for (const [, entry] of pendingActions.entries()) {
+        window.clearTimeout(entry.timer);
+        entry.resolve({ ok: false, message: 'Runtime reloaded' });
+      }
+      pendingActions.clear();
       if (scanTimer !== null) {
         window.clearTimeout(scanTimer);
         scanTimer = null;

@@ -1,26 +1,44 @@
 /**
  * Antigravity Holiday Frost — Reusable Zero-Dependency CDP Bridge (antigravity/cdp-bridge.mjs)
  *
- * Shared by both the standalone CLI daemon (cdp-daemon.mjs) and the managed
- * official Sidecar Studio server (studio-server.mjs --with-cdp).
+ * Features:
+ *   - Built-in Node >= 22 WebSocket CDP client (zero external npm packages)
+ *   - Automatic hot-reload when src/engine-core.js, runtime-bootstrap.js, or holiday-frost.json change
+ *   - Bidirectional RPC binding (__agHolidayFrostAction) for in-UI hot reload & GitHub updates
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readConfig, writeConfig, resolveConfigPath, getConfigMtimeSignature } from '../src/config-store.mjs';
 import { probeActiveTargets } from './cdp-discovery.mjs';
+import { getLocalBuildInfo, checkForUpdates, applyUpdate } from './updater.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '..');
 const ENGINE_PATH = path.join(ROOT_DIR, 'src', 'engine-core.js');
 const BOOTSTRAP_PATH = path.join(__dirname, 'runtime-bootstrap.js');
+const PKG_PATH = path.join(ROOT_DIR, 'package.json');
 
-export function buildInjectedBundle(configObj) {
+export function getSourceBundleSignature() {
+  const parts = [];
+  for (const p of [ENGINE_PATH, BOOTSTRAP_PATH, PKG_PATH]) {
+    try {
+      const st = fs.statSync(p, { throwIfNoEntry: false });
+      parts.push(st ? `${st.mtimeMs}:${st.size}` : '0:0');
+    } catch {
+      parts.push('0:0');
+    }
+  }
+  return parts.join('|');
+}
+
+export function buildInjectedBundle(configObj, meta = {}) {
   const engineSrc = fs.readFileSync(ENGINE_PATH, 'utf8');
   const bootstrapSrc = fs.readFileSync(BOOTSTRAP_PATH, 'utf8');
   const bootJson = JSON.stringify(configObj);
-  return `globalThis.__AG_HOLIDAY_FROST_BOOT_CONFIG__ = ${bootJson};\n${engineSrc}\n${bootstrapSrc}\n`;
+  const metaJson = JSON.stringify(meta);
+  return `globalThis.__AG_HOLIDAY_FROST_BOOT_CONFIG__ = ${bootJson};\nglobalThis.__AG_HOLIDAY_FROST_META__ = ${metaJson};\n${engineSrc}\n${bootstrapSrc}\n`;
 }
 
 export function buildConfigSyncSnippet(configObj) {
@@ -28,24 +46,28 @@ export function buildConfigSyncSnippet(configObj) {
   return `if (globalThis.__AG_HOLIDAY_FROST_RUNTIME__) { globalThis.__AG_HOLIDAY_FROST_RUNTIME__.updateConfig(${payload}); }`;
 }
 
+export function buildActionResultSnippet(reqId, resultObj) {
+  const payload = JSON.stringify({ reqId, result: resultObj });
+  return `if (globalThis.__AG_HOLIDAY_FROST_RUNTIME__ && typeof globalThis.__AG_HOLIDAY_FROST_RUNTIME__.onHostActionResult === 'function') { globalThis.__AG_HOLIDAY_FROST_RUNTIME__.onHostActionResult(${payload}); }`;
+}
+
 export function buildDestroySnippet() {
   return `if (globalThis.__AG_HOLIDAY_FROST_RUNTIME__) { globalThis.__AG_HOLIDAY_FROST_RUNTIME__.destroy(); }`;
 }
 
-/**
- * Lightweight native-WebSocket CDP session for a single Electron/Chromium page target.
- */
 export class CdpTargetSession {
-  constructor(target, { onSaveConfig, onClosed } = {}) {
+  constructor(target, { onSaveConfig, onAction, onClosed } = {}) {
     this.targetId = target.id;
     this.wsUrl = target.webSocketDebuggerUrl;
     this.url = target.url;
     this._onSaveConfig = onSaveConfig;
+    this._onAction = onAction;
     this._onClosed = onClosed;
     this._ws = null;
     this._nextId = 1;
     this._pending = new Map();
     this._closed = false;
+    this._newDocScriptId = null;
   }
 
   connect(timeoutMs = 3500) {
@@ -127,11 +149,19 @@ export class CdpTargetSession {
       return;
     }
 
-    if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agHolidayFrostSaveConfig') {
-      try {
-        const parsed = JSON.parse(String(msg.params.payload || '{}'));
-        this._onSaveConfig?.(parsed, this.targetId);
-      } catch {}
+    if (msg.method === 'Runtime.bindingCalled') {
+      const name = msg.params?.name;
+      if (name === '__agHolidayFrostSaveConfig') {
+        try {
+          const parsed = JSON.parse(String(msg.params.payload || '{}'));
+          this._onSaveConfig?.(parsed, this.targetId);
+        } catch {}
+      } else if (name === '__agHolidayFrostAction') {
+        try {
+          const parsed = JSON.parse(String(msg.params.payload || '{}'));
+          this._onAction?.(parsed, this.targetId);
+        } catch {}
+      }
     }
   }
 
@@ -157,11 +187,23 @@ export class CdpTargetSession {
     });
   }
 
-  async inject(bundleSource) {
-    await this.send('Runtime.enable');
-    await this.send('Page.enable');
-    await this.send('Runtime.addBinding', { name: '__agHolidayFrostSaveConfig' });
-    await this.send('Page.addScriptToEvaluateOnNewDocument', { source: bundleSource });
+  async inject(bundleSource, isHotReload = false) {
+    if (!isHotReload) {
+      await this.send('Runtime.enable');
+      await this.send('Page.enable');
+      await this.send('Runtime.addBinding', { name: '__agHolidayFrostSaveConfig' });
+      await this.send('Runtime.addBinding', { name: '__agHolidayFrostAction' });
+    }
+    if (this._newDocScriptId) {
+      try {
+        await this.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: this._newDocScriptId });
+      } catch {}
+      this._newDocScriptId = null;
+    }
+    const added = await this.send('Page.addScriptToEvaluateOnNewDocument', { source: bundleSource });
+    if (added && typeof added.identifier === 'string') {
+      this._newDocScriptId = added.identifier;
+    }
     await this.send('Runtime.evaluate', {
       expression: bundleSource,
       awaitPromise: false,
@@ -200,7 +242,7 @@ export async function removeLiveOverlay({ channel = 'auto', explicitPort = null 
       await session.evaluate(buildDestroySnippet());
       cleaned++;
     } catch {
-      // Ignore single unreachable target
+      // Ignore unreachable target
     } finally {
       session.close();
     }
@@ -214,17 +256,32 @@ export function createCdpBridge({
   explicitPort = null,
   pollTargetMs = 4000,
   pollConfigMs = 1000,
+  onRestartRequested = null,
   logger = null
 } = {}) {
   let currentConfig = readConfig(configPath);
   let lastConfigSig = getConfigMtimeSignature(configPath);
+  let lastSourceSig = getSourceBundleSignature();
   let activePort = null;
   let activeSource = null;
   let targetTimer = null;
   let configTimer = null;
   let syncing = false;
+  let reloading = false;
   let stopped = false;
+  let hotReloadCount = 0;
+  let cachedBuildMeta = null;
   const sessions = new Map();
+
+  async function refreshBuildMeta() {
+    const info = await getLocalBuildInfo();
+    cachedBuildMeta = {
+      ...info,
+      hotReloadCount,
+      hotReloadedAt: new Date().toISOString()
+    };
+    return cachedBuildMeta;
+  }
 
   async function broadcastConfig(cfg, skipTargetId = null) {
     currentConfig = cfg;
@@ -238,9 +295,83 @@ export function createCdpBridge({
     }
   }
 
+  async function hotReloadAll(reason = 'file-change') {
+    if (stopped || reloading) return 0;
+    reloading = true;
+    try {
+      currentConfig = readConfig(configPath);
+      lastConfigSig = getConfigMtimeSignature(configPath);
+      lastSourceSig = getSourceBundleSignature();
+      hotReloadCount += 1;
+      const meta = await refreshBuildMeta();
+      meta.lastReloadReason = reason;
+      const bundle = buildInjectedBundle(currentConfig, meta);
+      let updated = 0;
+      for (const [, sess] of sessions.entries()) {
+        try {
+          await sess.inject(bundle, true);
+          updated++;
+        } catch {}
+      }
+      if (updated > 0) {
+        logger?.(`[holiday-frost] Hot-reloaded ${updated} target(s) (${reason}, #${hotReloadCount}).`);
+      }
+      return updated;
+    } finally {
+      reloading = false;
+    }
+  }
+
   function handleSaveFromRenderer(partialCfg, sourceTargetId) {
     const saved = writeConfig(partialCfg, configPath);
     void broadcastConfig(saved, sourceTargetId);
+  }
+
+  async function handleActionFromRenderer(payload, sourceTargetId) {
+    const reqId = payload?.reqId || '';
+    const action = String(payload?.action || '');
+    const reply = async (result) => {
+      const sess = sessions.get(sourceTargetId);
+      if (!sess || !reqId) return;
+      try {
+        await sess.evaluate(buildActionResultSnippet(reqId, result));
+      } catch {}
+    };
+
+    try {
+      if (action === 'getMeta') {
+        const meta = await refreshBuildMeta();
+        await reply({ ok: true, meta });
+        return;
+      }
+      if (action === 'hotReload') {
+        const count = await hotReloadAll('manual');
+        const meta = cachedBuildMeta || (await refreshBuildMeta());
+        await reply({ ok: true, count, meta, message: `已完成熱重載 (#${meta.hotReloadCount})` });
+        return;
+      }
+      if (action === 'checkUpdate') {
+        const res = await checkForUpdates();
+        await reply(res);
+        return;
+      }
+      if (action === 'applyUpdate') {
+        const res = await applyUpdate();
+        if (res.ok && res.applied) {
+          await hotReloadAll('git-update');
+          await reply(res);
+          if (res.needsDaemonRestart && typeof onRestartRequested === 'function') {
+            setTimeout(() => onRestartRequested(), 600);
+          }
+        } else {
+          await reply(res);
+        }
+        return;
+      }
+      await reply({ ok: false, message: `Unknown action: ${action}` });
+    } catch (err) {
+      await reply({ ok: false, message: err?.message || 'Action failed' });
+    }
   }
 
   async function syncTargets() {
@@ -256,19 +387,23 @@ export function createCdpBridge({
         logger?.(`[holiday-frost] Connected to Antigravity CDP on 127.0.0.1:${probe.port} (${probe.source})`);
       }
 
-      const bundle = buildInjectedBundle(currentConfig);
+      const meta = cachedBuildMeta || (await refreshBuildMeta());
+      const bundle = buildInjectedBundle(currentConfig, meta);
       let injectedNow = 0;
       for (const target of probe.targets) {
         if (sessions.has(target.id)) continue;
         const session = new CdpTargetSession(target, {
           onSaveConfig: handleSaveFromRenderer,
+          onAction: (payload, tid) => {
+            void handleActionFromRenderer(payload, tid);
+          },
           onClosed: (tid) => {
             sessions.delete(tid);
           }
         });
         try {
           await session.connect();
-          await session.inject(bundle);
+          await session.inject(bundle, false);
           sessions.set(target.id, session);
           injectedNow++;
         } catch {
@@ -294,6 +429,12 @@ export function createCdpBridge({
     }
     if (!configTimer) {
       configTimer = setInterval(() => {
+        const nextSourceSig = getSourceBundleSignature();
+        if (nextSourceSig !== lastSourceSig) {
+          lastSourceSig = nextSourceSig;
+          void hotReloadAll('source-change');
+          return;
+        }
         const nextSig = getConfigMtimeSignature(configPath);
         if (nextSig !== lastConfigSig) {
           lastConfigSig = nextSig;
@@ -323,7 +464,8 @@ export function createCdpBridge({
     return {
       port: activePort,
       source: activeSource,
-      connectedTargets: sessions.size
+      connectedTargets: sessions.size,
+      hotReloadCount
     };
   }
 
@@ -331,6 +473,7 @@ export function createCdpBridge({
     start,
     stop,
     syncTargets,
+    hotReloadAll,
     broadcastConfig,
     getStatus
   };

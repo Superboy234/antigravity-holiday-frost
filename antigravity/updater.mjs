@@ -1,0 +1,217 @@
+/**
+ * Antigravity Holiday Frost — Git/GitHub Update Checker & Fast-Forward Updater (antigravity/updater.mjs)
+ * Zero external dependencies. Safe read-only check + fast-forward pull with dirty-tree protection.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+export const REPO_ROOT = path.resolve(__dirname, '..');
+const GITHUB_REPO = 'Superboy234/antigravity-holiday-frost';
+
+function runGit(args, { cwd = REPO_ROOT, timeoutMs = 12000 } = {}) {
+  return new Promise((resolve) => {
+    execFile(
+      'git',
+      args,
+      { cwd, timeout: timeoutMs, windowsHide: true, maxBuffer: 256 * 1024 },
+      (err, stdout, stderr) => {
+        resolve({
+          ok: !err,
+          code: err ? err.code ?? 1 : 0,
+          stdout: String(stdout || '').trim(),
+          stderr: String(stderr || '').trim()
+        });
+      }
+    );
+  });
+}
+
+export function readLocalPackageVersion(repoRoot = REPO_ROOT) {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
+    return String(pkg.version || '0.0.0');
+  } catch {
+    return '0.0.0';
+  }
+}
+
+export async function getLocalBuildInfo(repoRoot = REPO_ROOT) {
+  const version = readLocalPackageVersion(repoRoot);
+  const isGitRepo = fs.existsSync(path.join(repoRoot, '.git'));
+  if (!isGitRepo) {
+    return {
+      version,
+      isGitRepo: false,
+      branch: null,
+      commit: null,
+      dirty: false
+    };
+  }
+  const [headRes, branchRes, statusRes] = await Promise.all([
+    runGit(['rev-parse', '--short', 'HEAD'], { cwd: repoRoot }),
+    runGit(['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: repoRoot }),
+    runGit(['status', '--porcelain'], { cwd: repoRoot })
+  ]);
+  return {
+    version,
+    isGitRepo: true,
+    branch: branchRes.ok ? branchRes.stdout : null,
+    commit: headRes.ok ? headRes.stdout : null,
+    dirty: statusRes.ok ? statusRes.stdout.length > 0 : false
+  };
+}
+
+async function fetchLatestRemoteCommitViaApi() {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    const res = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/commits/main`, {
+      headers: {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': 'antigravity-holiday-frost-updater'
+      },
+      signal: controller.signal
+    });
+    clearTimeout(timer);
+    if (!res.ok) return null;
+    const data = await res.json();
+    const sha = typeof data?.sha === 'string' ? data.sha.slice(0, 7) : null;
+    const subject = typeof data?.commit?.message === 'string' ? data.commit.message.split('\n')[0] : '';
+    return sha ? { sha, subject } : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function checkForUpdates(repoRoot = REPO_ROOT) {
+  const local = await getLocalBuildInfo(repoRoot);
+  const checkedAt = new Date().toISOString();
+
+  if (!local.isGitRepo) {
+    const remote = await fetchLatestRemoteCommitViaApi();
+    return {
+      ok: Boolean(remote),
+      status: remote ? 'non_git_install' : 'error',
+      checkedAt,
+      localVersion: local.version,
+      localCommit: null,
+      remoteCommit: remote?.sha || null,
+      remoteSubject: remote?.subject || '',
+      behindCount: 0,
+      dirty: false,
+      canAutoUpdate: false,
+      message: remote
+        ? `遠端最新提交 ${remote.sha}（本機非 git 目錄，請重新下載或 clone 更新）`
+        : '無法連線至 GitHub 檢查更新'
+    };
+  }
+
+  const fetchRes = await runGit(['fetch', 'origin', 'main', '--quiet'], { cwd: repoRoot, timeoutMs: 15000 });
+  if (!fetchRes.ok) {
+    return {
+      ok: false,
+      status: 'error',
+      checkedAt,
+      localVersion: local.version,
+      localCommit: local.commit,
+      remoteCommit: null,
+      remoteSubject: '',
+      behindCount: 0,
+      dirty: local.dirty,
+      canAutoUpdate: false,
+      message: fetchRes.stderr || 'git fetch 失敗（請檢查網路連線）'
+    };
+  }
+
+  const [remoteHead, behindRes, aheadRes, subjRes] = await Promise.all([
+    runGit(['rev-parse', '--short', 'origin/main'], { cwd: repoRoot }),
+    runGit(['rev-list', '--count', 'HEAD..origin/main'], { cwd: repoRoot }),
+    runGit(['rev-list', '--count', 'origin/main..HEAD'], { cwd: repoRoot }),
+    runGit(['log', '-1', '--pretty=%s', 'origin/main'], { cwd: repoRoot })
+  ]);
+
+  const behindCount = behindRes.ok ? Number.parseInt(behindRes.stdout, 10) || 0 : 0;
+  const aheadCount = aheadRes.ok ? Number.parseInt(aheadRes.stdout, 10) || 0 : 0;
+  const remoteCommit = remoteHead.ok ? remoteHead.stdout : null;
+  const remoteSubject = subjRes.ok ? subjRes.stdout : '';
+
+  let status = 'up_to_date';
+  let message = `已是最新版本 (${local.commit || local.version})`;
+  if (behindCount > 0) {
+    status = 'update_available';
+    message = `發現新版本：落後 ${behindCount} 個提交 (${remoteCommit})`;
+  } else if (aheadCount > 0) {
+    status = 'ahead';
+    message = `本機領先遠端 ${aheadCount} 個提交 (${local.commit})`;
+  }
+
+  return {
+    ok: true,
+    status,
+    checkedAt,
+    localVersion: local.version,
+    localCommit: local.commit,
+    remoteCommit,
+    remoteSubject,
+    behindCount,
+    aheadCount,
+    dirty: local.dirty,
+    canAutoUpdate: behindCount > 0 && !local.dirty,
+    message
+  };
+}
+
+export async function applyUpdate(repoRoot = REPO_ROOT) {
+  const pre = await checkForUpdates(repoRoot);
+  if (!pre.ok) {
+    return { ...pre, applied: false, needsDaemonRestart: false };
+  }
+  if (!pre.canAutoUpdate) {
+    return {
+      ...pre,
+      applied: false,
+      needsDaemonRestart: false,
+      message: pre.dirty
+        ? '本機工作區有未提交變更，已取消自動拉取以保護您的修改'
+        : pre.message
+    };
+  }
+
+  const prevHead = pre.localCommit;
+  const diffRes = await runGit(['diff', '--name-only', 'HEAD..origin/main'], { cwd: repoRoot });
+  const changedFiles = diffRes.ok ? diffRes.stdout.split(/\r?\n/).filter(Boolean) : [];
+
+  const pullRes = await runGit(['pull', '--ff-only', 'origin', 'main'], { cwd: repoRoot, timeoutMs: 20000 });
+  if (!pullRes.ok) {
+    return {
+      ...pre,
+      ok: false,
+      applied: false,
+      needsDaemonRestart: false,
+      message: pullRes.stderr || 'git pull --ff-only 失敗'
+    };
+  }
+
+  const after = await getLocalBuildInfo(repoRoot);
+  const needsDaemonRestart = changedFiles.some((f) =>
+    /^antigravity\/(?:cdp-daemon|cdp-bridge|cdp-discovery|updater)\.mjs$|^src\/config(?:-store)?\.mjs$/.test(f)
+  );
+
+  return {
+    ok: true,
+    status: 'updated',
+    applied: true,
+    prevCommit: prevHead,
+    localVersion: after.version,
+    localCommit: after.commit,
+    remoteCommit: after.commit,
+    changedFiles,
+    needsDaemonRestart,
+    checkedAt: new Date().toISOString(),
+    message: `已更新至 v${after.version} (${after.commit}) 並完成熱重載`
+  };
+}
