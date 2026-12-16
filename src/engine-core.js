@@ -10,49 +10,49 @@
 (function initHolidayFrostCore(globalScope) {
   'use strict';
 
-  const CORE_VERSION = '1.0.0';
+  const CORE_VERSION = '1.1.0';
 
   const THEMES = Object.freeze({
     'winter-frost': {
       id: 'winter-frost',
-      label: 'Winter Frost',
-      labelZh: '冬日冰霜',
+      label: 'Original Frost (1:1)',
+      labelZh: '原版節慶結霜',
       particleShape: 'flake',
       dark: {
-        hazeRgb: '192,224,255',
-        hazeAlphaInner: 0.14,
-        hazeAlphaMid: 0.055,
-        speckRgb: '232,244,255',
+        hazeRgb: '196,224,255',
+        hazeAlphaInner: 0.13,
+        hazeAlphaMid: 0.05,
+        speckRgb: '230,242,255',
         speckAlphaScale: 1.0,
-        fernRgb: '222,238,255',
+        fernRgb: '226,240,255',
         fernAlphaScale: 1.0,
-        rimRgb: '236,247,255',
-        rimAlpha: 0.44,
+        rimRgb: '235,246,255',
+        rimAlpha: 0.42,
         flakeRgb: '255,255,255',
-        flakeAlphaScale: 0.96,
-        puffRgb: '245,250,255',
-        puffAlphaScale: 0.86,
-        ridgeTopRgba: 'rgba(255, 255, 255, 0.97)',
-        ridgeBottomRgba: 'rgba(202, 224, 248, 0.94)',
-        ridgeStrokeRgba: 'rgba(220, 238, 255, 0.32)'
+        flakeAlphaScale: 1.0,
+        puffRgb: '255,255,255',
+        puffAlphaScale: 0.85,
+        ridgeTopRgba: 'rgba(255, 255, 255, 0.98)',
+        ridgeBottomRgba: 'rgba(206, 224, 246, 0.95)',
+        ridgeStrokeRgba: ''
       },
       light: {
-        hazeRgb: '104,158,216',
-        hazeAlphaInner: 0.15,
-        hazeAlphaMid: 0.06,
-        speckRgb: '72,126,188',
-        speckAlphaScale: 0.88,
-        fernRgb: '58,116,182',
+        hazeRgb: '110,162,218',
+        hazeAlphaInner: 0.14,
+        hazeAlphaMid: 0.055,
+        speckRgb: '74,128,188',
+        speckAlphaScale: 0.85,
+        fernRgb: '62,118,182',
         fernAlphaScale: 1.05,
-        rimRgb: '88,148,214',
-        rimAlpha: 0.44,
-        flakeRgb: '106,158,216',
-        flakeAlphaScale: 0.86,
-        puffRgb: '88,148,214',
-        puffAlphaScale: 0.8,
-        ridgeTopRgba: 'rgba(236, 246, 255, 0.98)',
-        ridgeBottomRgba: 'rgba(166, 202, 240, 0.92)',
-        ridgeStrokeRgba: 'rgba(88, 148, 214, 0.40)'
+        rimRgb: '92,152,216',
+        rimAlpha: 0.42,
+        flakeRgb: '110,162,218',
+        flakeAlphaScale: 0.85,
+        puffRgb: '92,152,216',
+        puffAlphaScale: 0.78,
+        ridgeTopRgba: 'rgba(235, 245, 255, 0.98)',
+        ridgeBottomRgba: 'rgba(168, 204, 240, 0.92)',
+        ridgeStrokeRgba: 'rgba(92, 152, 216, 0.38)'
       }
     },
     'aurora-ice': {
@@ -201,7 +201,7 @@
     showDismissButton: true,
     respectReducedMotion: true,
     targetScope: 'all',
-    nativeBehavior: 'replace',
+    nativeBehavior: 'yield',
     injectSettingsPanel: true
   });
 
@@ -226,9 +226,9 @@
         : DEFAULT_CONFIG.surfaceMode;
     const targetScope = src.targetScope === 'primary' ? 'primary' : 'all';
     const nativeBehavior =
-      src.nativeBehavior === 'yield' || src.nativeBehavior === 'coexist'
+      src.nativeBehavior === 'replace' || src.nativeBehavior === 'coexist' || src.nativeBehavior === 'yield'
         ? src.nativeBehavior
-        : 'replace';
+        : DEFAULT_CONFIG.nativeBehavior;
     return {
       version: 1,
       enabled: typeof src.enabled === 'boolean' ? src.enabled : DEFAULT_CONFIG.enabled,
@@ -282,7 +282,7 @@
     if (!typingMelt) return 1;
     const denom = Math.max(1, Number(meltCharCount) || 24);
     const len = Math.max(0, Number(textLength) || 0);
-    return 1 - Math.min(1, len / denom) * 0.92;
+    return 1 - Math.min(1, len / denom) * 0.94;
   }
 
   function resolveThemeBundle(themeId, surface) {
@@ -422,8 +422,8 @@
   // ============================================================================
   // Layer 1: Corner Ice-Crystal Frost Renderer
   // ============================================================================
-  const FROST_BASE_RADIUS = 176;
-  const FROST_COMBINED_SPAN = FROST_BASE_RADIUS * 1.38;
+  const FROST_BASE_RADIUS = 175;
+  const FROST_COMBINED_SPAN = FROST_BASE_RADIUS * 1.36;
 
   class FrostCrystalRenderer {
     constructor() {
@@ -437,19 +437,19 @@
       if (!specks) {
         const radius = FROST_BASE_RADIUS * scale;
         const rng = createRng(seed);
-        const count = Math.max(40, Math.round(1250 * scale));
+        const count = Math.max(40, Math.round(1300 * scale));
         specks = new Array(count);
         for (let i = 0; i < count; i++) {
-          const dist = Math.pow(rng(), 1.72) * radius;
+          const dist = Math.pow(rng(), 1.7) * radius;
           const angle = rng() * (Math.PI * 0.5);
           const tone = rng();
-          const large = rng() < 0.085;
+          const large = rng() < 0.08;
           specks[i] = {
             x: Math.cos(angle) * dist,
             y: Math.sin(angle) * dist,
             dist,
             baseAlpha: 0.05 + tone * 0.3,
-            size: large ? 1.45 : 0.85
+            size: large ? 1.4 : 0.8
           };
         }
         this._speckCache.set(speckKey, specks);
@@ -645,8 +645,8 @@
 
       // Primary frost bloom at top-right corner
       this._drawCorner(ctx, width, 0, -1, 1, baseScale, 101, growth, topRightRadius, palette, intensity);
-      // Secondary subtle frost bloom at bottom-left corner
-      this._drawCorner(ctx, 0, height, 1, -1, baseScale * 0.38, 307, growth, bottomLeftRadius, palette, intensity);
+      // Secondary subtle frost bloom at bottom-left corner (36% scale matching original balance)
+      this._drawCorner(ctx, 0, height, 1, -1, baseScale * 0.36, 307, growth, bottomLeftRadius, palette, intensity);
     }
   }
 
@@ -654,7 +654,7 @@
   // Layer 2: Falling Snow & Interactive Snow Ridge Simulation
   // ============================================================================
   const MAX_FLAKE_POOL = 88;
-  const RIDGE_MOUND_EXTRA_PX = 2.6;
+  const RIDGE_MOUND_EXTRA_PX = 2.4;
 
   class SnowRidgeSimulation {
     constructor(seed = 42) {
@@ -694,7 +694,7 @@
     }
 
     _recomputeBaseRidge(length) {
-      const baseHeight = 3.0 + 8.8 * Math.pow(clamp01(this._snowpack), 1.75);
+      const baseHeight = 3.2 + 8.8 * Math.pow(clamp01(this._snowpack), 1.8);
       const inset = this._edgeInset;
       for (let i = 0; i < length; i++) {
         const edgeDist = Math.min(i, length - 1 - i);
@@ -1234,7 +1234,7 @@
       frostLastTs = ts;
       const diff = targetGrowth - currentGrowth;
       if (Math.abs(diff) > 0.003) {
-        const rate = diff > 0 ? 1.15 : 3.5;
+        const rate = diff > 0 ? 1.1 : 3.4;
         currentGrowth += diff * Math.min(1, dt * rate);
         drawFrostFrame();
         frostRaf = window.requestAnimationFrame(stepFrost);
@@ -1430,7 +1430,7 @@
       if (!reducedMotion && !document.hidden && isIntersecting && config.enabled && config.snowEnabled) {
         const now = performance.now();
         if (textLen === 0 && prevLen >= 2 && config.submitBurst) {
-          snowSim.triggerPuff(22, 0.06, false);
+          snowSim.triggerPuff(22, 0.04, false);
           scheduleSnowNext();
         } else if (textLen > 0 && config.typingPuffs && now - lastPuffAt > 90) {
           lastPuffAt = now;

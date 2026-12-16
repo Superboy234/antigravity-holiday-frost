@@ -1,27 +1,23 @@
 # Antigravity Holiday Frost
 
-將節慶結霜與互動飄雪特效抽離成獨立、零依賴、全年可用的插件系統，提供 **Antigravity 主視窗即時注入（CDP Daemon）**、**Antigravity 官方 Sidecar 控制工作台（Holiday Frost Studio）**，以及 **瀏覽器互動 Demo / 通用油猴腳本**。
+永久保留 Antigravity 原版 **「節慶點綴（Seasonal Touches）」** 結霜與頂部飄雪特效——突破 1 月 1 日到期鎖定，即使未來更新被官方從 App 移除也能無縫接手。
 
-> **100% Clean-Room 原創實作 · 零二進位修改 · 零外部 npm 依賴（Node.js ≥ 22）**
-> 本專案完全以獨立編寫的雙層 Canvas 渲染與物理引擎實作，不修改任何 Antigravity 執行檔或 `app.asar`，並針對與其他插件（例如 `antigravity-codex-theme` 與 `cli-conversation-sync`）和平共存進行設計。
+> **與 `antigravity-codex-theme` 同款零側欄干擾架構 · 零二進位修改 · 零外部 npm 依賴（Node.js ≥ 22）**
+> 預設**不佔用左側對話列表**，只以靜默背景常駐守護程式（Windows `HKCU\...\Run` + 靜默 `.vbs` / macOS LaunchAgent / Linux systemd user）共用本地 CDP 端口，並在 Antigravity **系統設定側邊欄** 整合原生風格的 **`節慶點綴 v1.1`** 控制分頁。
 
 ---
 
-## 功能亮點
+## 核心特性
 
-- **雙層獨立 Canvas 引擎（`src/engine-core.js`）**
-  - **Layer 1 · 角落冰晶結霜（Frost Layer）**：貼合輸入框圓角的寒霜徑向霧氣、分桶批次渲染微粒冰晶、遞迴分枝霜蕨（Ice Ferns）與 1px 冰緣微光；支援「打字體溫融霜」（輸入 0 → 24 字平滑融化，清空後慢慢凝結）。
-  - **Layer 2 · 頂部飄雪與積雪脊（Snow Layer）**：隨風搖擺的飄落粒子、貼合卡片上圓角弧度的三頻平滑積雪脊、粒子落地高斯微丘堆疊、打字輕盈揚雪、送出訊息雪爆震落、以及上下文濃度連動（自動偵測 `Ctx %` 或手動滑桿調整）。
-- **四套季節主題（深 / 淺色自動適配）**
-  - `winter-frost` **冬日冰霜**（經典圓晶雪花 + 冰藍霜蕨）
-  - `aurora-ice` **極光霜雪**（翡翠極光霧氣 + 四芒星晶）
-  - `sakura-drift` **春櫻落英**（櫻粉光暈 + 旋轉飄落花瓣）
-  - `solstice-gold` **暖冬星芒**（香檳暖金微霜 + 星芒粒子）
-- **效能與無障礙防護**
-  - 內建 `IntersectionObserver` 離屏自動休眠、`visibilitychange` 頁面隱藏暫停、DPR 變化重繪、與 `prefers-reduced-motion` 靜態降級模式。
-- **與既有插件零衝突共存**
-  - 獨立 DOM 命名空間（`data-ag-hf-*` / `ag-hf-*`）與獨立 CDP WebSocket session，直接共用既有 `DevToolsActivePort`，不干擾 `antigravity-codex-theme` 或官方 Sidecar 插件。
-  - 內建設定頁整合：在 Antigravity 系統設定側邊欄新增 **Seasonal Frost** 原生風格控制分頁，並可透過右鍵點擊積雪脊開啟快捷切換選單。
+- **1:1 忠實保留原版「節慶點綴」雙層特效（`src/engine-core.js`）**
+  - **角落冰晶結霜（Frost Layer）**：右上角（100% 規模 `175px`）與左下角（36% 規模）貼合卡片圓角的寒霜徑向霧氣、分桶批次微粒冰晶、深度 2 遞迴分枝霜蕨、1px 圓角冰緣光暈，以及「打字體溫融霜」（0 → 24 字平滑融化至 6%，清空後緩慢結霜回歸）。
+  - **頂部飄雪與積雪脊（Snow Layer）**：隨對話上下文 `Ctx %` 動態調整 20–44 顆飄擺雪花與積雪厚度，貼合卡片上圓角弧度的三頻積雪脊、雪花落地高斯微丘堆疊、打字節流揚雪（5 顆）、送出/清空雪爆（22 顆）與上下文壓縮雪崩（28 顆）。
+  - **預設共存策略 `yield`**：若官方於節慶期間開啟原版特效則自動退讓不重疊；1 月 1 日過期或未來新版移除時立即無縫接手永久保留。
+- **與 `antigravity-codex-theme` 並存的原生系統設定分頁**
+  - 直接掛載在 Antigravity 系統設定側邊欄（與 `Codex 主题`、`用量与分析` 並列），繼承原生／Codex 雙主題 CSS 變數與圓角 Toggle Switch，雙向切換零衝突。
+  - 在輸入框頂部積雪脊上按右鍵可開啟原版同款「隱藏節慶點綴」與快捷切換選單；滑鼠移到雪脊上方時浮現右上角迷你 `×` 關閉鈕。
+- **可選進階風格（預設即原版 1:1）**
+  - 內建 `winter-frost`（**原版節慶結霜 1:1 預設**），另提供可選 `aurora-ice`（極光霜雪）、`sakura-drift`（春櫻落英）、`solstice-gold`（暖冬星芒）以及冰霜濃郁度／飄雪密度／積雪厚度滑桿。
 
 ---
 
@@ -30,12 +26,12 @@
 ```mermaid
 flowchart LR
   Config["~/.gemini/antigravity/holiday-frost.json"]
-  Studio["Managed Official Sidecar<br/>(Holiday Frost Studio + Built-in CDP Bridge)"]
-  Renderer["Antigravity Renderer<br/>(runtime-bootstrap.js + engine-core.js)"]
+  Service["Silent OS Background Service<br/>(HKCU Run / LaunchAgent / systemd)"]
+  Renderer["Antigravity Renderer<br/>(Composer Frost + Snow + Settings Tab)"]
   Demo["Standalone Demo / Userscript<br/>(demo/index.html)"]
 
-  Studio <-->|"CSRF 保護設定 API + 0ms 熱同步"| Config
-  Studio <-->|"本地 CDP WebSocket (無檔案修補 / 隨 App 同起同關)"| Renderer
+  Service <-->|"熱監聽 + Runtime.addBinding 雙向回寫"| Config
+  Service -->|"共用本地 CDP 端口 (零二進位修改 / 不佔左側欄)"| Renderer
   Demo -.->|"共用同一核心引擎"| Renderer
 ```
 
@@ -43,85 +39,69 @@ flowchart LR
 
 ## 快速開始
 
-### 方式一：直接試玩（不需安裝）
+### 1. 一鍵安裝至 Antigravity（推薦 · 與 Codex 主題同款無側欄模式）
 
-用任意瀏覽器直接開啟 [`demo/index.html`](./demo/index.html)，即可即時體驗冰霜結霧、打字融霜、飄雪堆積、送出雪爆與四套季節主題。
-
-### 方式二：安裝至 Antigravity App（推薦）
-
-系統需求：**Node.js ≥ 22.13.0**（使用內建 `WebSocket`，無須執行 `npm install`）。
+系統需求：**Node.js ≥ 22.13.0**（使用內建 `WebSocket`，無須 `npm install`）。
 
 ```bash
 git clone https://github.com/Superboy234/antigravity-holiday-frost.git
 cd antigravity-holiday-frost
 
-# 檢查本機 Antigravity CDP 端點與狀態
-npm run status
+# 註冊並立即啟動靜默背景服務（Windows HKCU Run / macOS LaunchAgent / Linux systemd）
+npm run install:plugin
 
-# 一鍵安裝一體化官方 Sidecar 插件（內建左側欄 Studio 面板 + 託管 CDP 即時注入，免額外背景常駐程序）
-npm run install:all
+# 檢查執行狀態、CDP 端點與自啟動註冊
+npm run status
 ```
 
-也可以單獨使用獨立 CLI 模式（不安裝 Sidecar）：
+安裝完成後，打開 Antigravity **系統設定** 即可在左側選單底部看見 **`節慶點綴 v1.1`** 分頁；完全不會在主介面左側對話欄新增多餘按鈕。
+
+> **共用 CDP 端口說明**：若您已安裝 `antigravity-codex-theme` 或已在 `~/.antigravity/argv.json` 啟用 `"remote-debugging-port"`，本插件會自動讀取 `DevToolsActivePort` 並共用同一個本地 CDP 端口，無需重新啟動 Antigravity。
+
+#### 其他模式
 
 ```bash
-# 單次注入測試（不常駐）
+# 單次注入試玩（不註冊常駐，重開即恢復）
 npm run once
 
-# 啟動獨立背景 CDP 守護程式（可加 --autostart 註冊開機自動啟動）
-npm run install:cdp
+# （可選）若另外希望在左側欄額外顯示獨立預覽工作台
+npm run install:with-sidecar
+
+# 完整解除安裝（停止並移除系統服務、即時清除畫面特效與設定分頁）
+npm run uninstall:plugin
 ```
 
-> **提示**：主視窗即時注入需要 Antigravity 開啟本地 CDP 端口（若您已安裝 `antigravity-codex-theme` 或已在 `~/.antigravity/argv.json` 設定 `"remote-debugging-port": 9222`，本工具會自動偵測並直接共用同一個端口，無需重新啟動 App）。
+### 2. 瀏覽器獨立試玩 / 油猴腳本
 
-#### 完整卸載
-
-```bash
-npm run uninstall:all
-```
-
-卸載會停止本插件的 CDP 守護程式、即時清除主視窗內注入的 DOM 節點、移除自動啟動項目，並刪除 Sidecar 插件目錄，不影響 Antigravity 原生檔案與其他插件。
-
-### 方式三：瀏覽器油猴腳本（Userscript）
-
-在 Tampermonkey / Violentmonkey 安裝 [`userscript/holiday-frost.user.js`](./userscript/holiday-frost.user.js)，即可在 ChatGPT、Claude、Gemini Web 與本地 Web 對話框上使用相同特效（點擊右下角 `❄` 切換主題，`Shift + 點擊` 開關特效）。
+- 雙擊開啟 [`demo/index.html`](./demo/index.html) 即可在任意瀏覽器體驗完整物理互動。
+- 在 Tampermonkey / Violentmonkey 安裝 [`userscript/holiday-frost.user.js`](./userscript/holiday-frost.user.js) 可用於 ChatGPT、Claude、Gemini Web。
 
 ---
 
-## 設定檔與熱同步
-
-所有設定預設儲存於 `~/.gemini/antigravity/holiday-frost.json`（可透過環境變數 `AG_HOLIDAY_FROST_CONFIG` 覆寫）。
-無論在 **Antigravity 系統設定 → Seasonal Frost** 或 **左側欄 Holiday Frost Studio** 修改參數，兩邊都會透過同一份設定檔即時熱同步。
+## 設定檔（`~/.gemini/antigravity/holiday-frost.json`）
 
 | 欄位 | 預設值 | 說明 |
 | --- | --- | --- |
-| `enabled` | `true` | 總開關（全年無日期限制） |
-| `theme` | `"winter-frost"` | `winter-frost` / `aurora-ice` / `sakura-drift` / `solstice-gold` |
-| `surfaceMode` | `"auto"` | `auto`（自動量測卡片背景亮度）/ `dark` / `light` |
-| `frostEnabled` | `true` | 角落冰晶結霜層開關 |
-| `snowEnabled` | `true` | 頂部飄雪與積雪脊層開關 |
-| `frostIntensity` | `1.0` | 冰霜濃郁度（`0.1` – `1.8`） |
-| `snowDensity` | `1.0` | 飄雪密度倍率（`0.2` – `2.0`） |
-| `snowpackLevel` | `0.35` | 預設積雪厚度（`0` – `1`） |
-| `followContextUsage` | `true` | 自動跟隨輸入框附近 `Ctx %` 調整積雪厚度與雪量 |
-| `typingMelt` | `true` | 打字體溫融霜動畫 |
-| `meltCharCount` | `24` | 達到最大融化程度的輸入字數 |
-| `typingPuffs` | `true` | 打字揚雪粒子 |
-| `submitBurst` | `true` | 送出/清空訊息雪爆與積雪震落 |
-| `nativeBehavior` | `"replace"` | 偵測到官方原生節日特效時的行為：`replace` / `yield` / `coexist` |
-| `targetScope` | `"all"` | `all`（主輸入框 + 側邊分叉輸入框）或 `primary`（僅主輸入框） |
+| `enabled` | `true` | 總開關（全年無 1/1 日期限制） |
+| `theme` | `"winter-frost"` | `winter-frost`（原版 1:1）/ `aurora-ice` / `sakura-drift` / `solstice-gold` |
+| `nativeBehavior` | `"yield"` | `yield`（官方開啟時退讓，1/1 後接手）/ `replace`（一律由插件接管）/ `coexist` |
+| `frostEnabled` | `true` | 角落冰晶結霜層 |
+| `snowEnabled` | `true` | 頂部飄雪與積雪脊層 |
+| `followContextUsage` | `true` | 自動讀取 `Ctx %` 連動積雪厚度、雪花量與壓縮雪崩 |
+| `frostIntensity` | `1.0` | 冰霜濃郁度（`0.2` – `1.8`） |
+| `snowDensity` | `1.0` | 飄雪密度（`0.2` – `2.0`） |
+| `snowpackLevel` | `0.35` | 基準積雪厚度（`0` – `1`） |
+| `typingMelt` | `true` | 打字體溫融霜（0 → 24 字） |
+| `typingPuffs` | `true` | 打字輕揚細雪 |
+| `submitBurst` | `true` | 送出／清空訊息雪爆 |
 
 ---
 
-## 執行自動化測試
+## 測試
 
 ```bash
 npm test
 ```
-
-測試涵蓋設定正規化、雙層 Canvas 渲染與物理模擬（無頭 mock Canvas2D）、JSONC / `DevToolsActivePort` 探測、以及 Sidecar HTTP 伺服器與 CSRF Token 防護驗證。
-
----
 
 ## License
 

@@ -1,11 +1,17 @@
 #!/usr/bin/env node
 /**
- * Antigravity Holiday Frost — Cross-Platform Installer & Manager (antigravity/install.mjs)
+ * Antigravity Holiday Frost — Cross-Platform Daemon Service Installer (antigravity/install.mjs)
+ *
+ * Follows the same clean, zero-sidebar-clutter architecture as antigravity-codex-theme:
+ *   - Default `install`: registers a silent background CDP daemon service
+ *     (Windows Task Scheduler + silent .vbs, macOS LaunchAgent, Linux systemd --user)
+ *     and injects native-style Settings sidebar tab ("節慶點綴 / Seasonal Touches") with NO left-sidebar clutter.
+ *   - Optional `--with-sidecar`: also installs the optional Sidecar Web-UI Studio panel.
  *
  * Commands:
  *   node antigravity/install.mjs status
- *   node antigravity/install.mjs install [--cdp] [--sidecar] [--all] [--autostart]
- *   node antigravity/install.mjs uninstall [--cdp] [--sidecar] [--all]
+ *   node antigravity/install.mjs install [--with-sidecar]
+ *   node antigravity/install.mjs uninstall
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -20,10 +26,17 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 
+const WIN_RUN_REG_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run';
+const WIN_TASK_NAME = 'AntigravityHolidayFrostDaemon';
+const MAC_LABEL = 'com.antigravity.holiday-frost';
+const LINUX_UNIT = 'antigravity-holiday-frost.service';
+
+const RUNTIME_DATA_DIR = path.join(os.homedir(), '.gemini', 'antigravity');
+const WIN_VBS_PATH = path.join(RUNTIME_DATA_DIR, 'holiday-frost-daemon.vbs');
 const SIDECAR_PLUGIN_DIR = path.join(os.homedir(), '.gemini', 'config', 'plugins', 'antigravity-holiday-frost');
 const DAEMON_SCRIPT = path.join(REPO_ROOT, 'antigravity', 'cdp-daemon.mjs');
 
-function getWindowsStartupLauncherPath() {
+function getWindowsStartupVbsPath() {
   const appData = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
   return path.join(
     appData,
@@ -32,12 +45,16 @@ function getWindowsStartupLauncherPath() {
     'Start Menu',
     'Programs',
     'Startup',
-    'AntigravityHolidayFrost.vbs'
+    'AntigravityHolidayFrostDaemon.vbs'
   );
 }
 
 function getMacLaunchAgentPath() {
-  return path.join(os.homedir(), 'Library', 'LaunchAgents', 'io.github.superboy234.antigravity-holiday-frost.plist');
+  return path.join(os.homedir(), 'Library', 'LaunchAgents', `${MAC_LABEL}.plist`);
+}
+
+function getLinuxUnitPath() {
+  return path.join(os.homedir(), '.config', 'systemd', 'user', LINUX_UNIT);
 }
 
 function isPidAlive(pid) {
@@ -60,20 +77,7 @@ function readRunningDaemonPid() {
   }
 }
 
-function stopDaemon() {
-  const pid = readRunningDaemonPid();
-  if (pid) {
-    try {
-      process.kill(pid, 'SIGTERM');
-      console.log(`[holiday-frost] Stopped CDP daemon (PID ${pid}).`);
-    } catch {}
-  }
-  try {
-    if (fs.existsSync(PID_FILE_PATH)) fs.unlinkSync(PID_FILE_PATH);
-  } catch {}
-}
-
-function waitForDaemonPid(timeoutMs = 1500) {
+function waitForDaemonPid(timeoutMs = 3500) {
   return new Promise((resolve) => {
     const deadline = Date.now() + timeoutMs;
     const poll = () => {
@@ -82,49 +86,104 @@ function waitForDaemonPid(timeoutMs = 1500) {
         resolve(pid);
         return;
       }
-      setTimeout(poll, 100);
+      setTimeout(poll, 120);
     };
     poll();
   });
 }
 
-function startDaemonDetached() {
-  const existing = readRunningDaemonPid();
-  if (existing) {
-    console.log(`[holiday-frost] CDP daemon is already running (PID ${existing}).`);
-    return existing;
+function stopDaemonProcesses() {
+  if (process.platform === 'win32') {
+    spawnSync('schtasks', ['/End', '/TN', WIN_TASK_NAME], { stdio: 'ignore', windowsHide: true, timeout: 4000 });
+  } else if (process.platform === 'darwin') {
+    const uid = typeof process.getuid === 'function' ? process.getuid() : 501;
+    spawnSync('launchctl', ['bootout', `gui/${uid}/${MAC_LABEL}`], { stdio: 'ignore', timeout: 4000 });
+  } else {
+    spawnSync('systemctl', ['--user', 'stop', LINUX_UNIT], { stdio: 'ignore', timeout: 4000 });
   }
-  const child = spawn(process.execPath, [DAEMON_SCRIPT, '--quiet'], {
-    cwd: REPO_ROOT,
-    detached: true,
-    stdio: 'ignore',
-    windowsHide: true
-  });
-  child.unref();
-  console.log(`[holiday-frost] Started background CDP daemon (PID ${child.pid}).`);
-  return child.pid;
+
+  const pid = readRunningDaemonPid();
+  if (pid) {
+    try {
+      process.kill(pid, 'SIGTERM');
+    } catch {}
+  }
+  try {
+    if (fs.existsSync(PID_FILE_PATH)) fs.unlinkSync(PID_FILE_PATH);
+  } catch {}
 }
 
-function installAutostart() {
+function buildWinVbsContent() {
+  // Pure ASCII without UTF-8 BOM so wscript.exe parses cleanly under any Windows ANSI codepage
+  const nodeExe = process.execPath.replace(/"/g, '""');
+  const script = DAEMON_SCRIPT.replace(/"/g, '""');
+  return `Set WshShell = CreateObject("WScript.Shell")\r\nWshShell.Run """${nodeExe}"" ""${script}"" --quiet", 0, False\r\n`;
+}
+
+function launchWinDaemonDetached(vbsPath) {
+  // Prefer WMI Win32_Process.Create so the daemon breaks away cleanly from parent Job Objects
+  const escaped = vbsPath.replace(/'/g, "''");
+  const psCmd = `Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = 'wscript.exe //B //NoLogo "${escaped}"' } | Out-Null`;
+  const wmiRes = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psCmd], {
+    stdio: 'ignore',
+    windowsHide: true,
+    timeout: 6000
+  });
+  if (wmiRes.status !== 0) {
+    spawn('wscript.exe', ['//B', '//NoLogo', vbsPath], {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true
+    }).unref();
+  }
+}
+
+async function installAndStartDaemonService() {
+  stopDaemonProcesses();
+  fs.mkdirSync(RUNTIME_DATA_DIR, { recursive: true });
+
   if (process.platform === 'win32') {
-    const vbsPath = getWindowsStartupLauncherPath();
-    fs.mkdirSync(path.dirname(vbsPath), { recursive: true });
-    const nodeExe = process.execPath.replace(/"/g, '""');
-    const script = DAEMON_SCRIPT.replace(/"/g, '""');
-    const vbs = [
-      'Set WshShell = CreateObject("WScript.Shell")',
-      `WshShell.Run """${nodeExe}"" ""${script}"" --quiet", 0, False`
-    ].join('\r\n');
-    fs.writeFileSync(vbsPath, vbs + '\r\n', 'utf8');
-    console.log(`[holiday-frost] Registered Windows startup launcher: ${vbsPath}`);
-  } else if (process.platform === 'darwin') {
+    const vbsContent = buildWinVbsContent();
+    fs.writeFileSync(WIN_VBS_PATH, vbsContent, 'utf8');
+
+    // Clean up any legacy Startup folder shortcut to prevent duplicate launches
+    const startupVbs = getWindowsStartupVbsPath();
+    if (fs.existsSync(startupVbs)) {
+      try {
+        fs.unlinkSync(startupVbs);
+      } catch {}
+    }
+
+    const launchCmd = `wscript.exe //B //NoLogo "${WIN_VBS_PATH}"`;
+    const regRes = spawnSync(
+      'reg',
+      ['add', WIN_RUN_REG_KEY, '/v', WIN_TASK_NAME, '/t', 'REG_SZ', '/d', launchCmd, '/f'],
+      { stdio: 'ignore', windowsHide: true, timeout: 5000 }
+    );
+    if (regRes.status === 0) {
+      console.log(`[holiday-frost] Registered Windows auto-start (HKCU Run): ${WIN_TASK_NAME}`);
+    } else {
+      fs.mkdirSync(path.dirname(startupVbs), { recursive: true });
+      fs.writeFileSync(startupVbs, vbsContent, 'utf8');
+      console.log(`[holiday-frost] Registered Windows Startup launcher: ${startupVbs}`);
+    }
+
+    launchWinDaemonDetached(WIN_VBS_PATH);
+    const pid = await waitForDaemonPid(4000);
+    if (pid) {
+      console.log(`[holiday-frost] Started silent background CDP daemon (PID ${pid}).`);
+    }
+    return;
+  }
+
+  if (process.platform === 'darwin') {
     const plistPath = getMacLaunchAgentPath();
     fs.mkdirSync(path.dirname(plistPath), { recursive: true });
     const plist = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>Label</key><string>io.github.superboy234.antigravity-holiday-frost</string>
+  <key>Label</key><string>${MAC_LABEL}</string>
   <key>ProgramArguments</key>
   <array>
     <string>${process.execPath}</string>
@@ -137,25 +196,68 @@ function installAutostart() {
 </plist>
 `;
     fs.writeFileSync(plistPath, plist, 'utf8');
-    console.log(`[holiday-frost] Registered macOS LaunchAgent: ${plistPath}`);
-  } else {
-    console.log('[holiday-frost] Tip: add a systemd --user service running `node antigravity/cdp-daemon.mjs --quiet`.');
+    const uid = typeof process.getuid === 'function' ? process.getuid() : 501;
+    spawnSync('launchctl', ['bootstrap', `gui/${uid}`, plistPath], { stdio: 'ignore', timeout: 6000 });
+    await waitForDaemonPid(2500);
+    console.log(`[holiday-frost] Registered & started macOS LaunchAgent: ${plistPath}`);
+    return;
   }
+
+  // Linux systemd --user service
+  const unitPath = getLinuxUnitPath();
+  fs.mkdirSync(path.dirname(unitPath), { recursive: true });
+  const unit = `[Unit]
+Description=Antigravity Holiday Frost CDP Daemon
+After=default.target
+
+[Service]
+ExecStart="${process.execPath}" "${DAEMON_SCRIPT}" --quiet
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target
+`;
+  fs.writeFileSync(unitPath, unit, 'utf8');
+  spawnSync('systemctl', ['--user', 'daemon-reload'], { stdio: 'ignore', timeout: 5000 });
+  const en = spawnSync('systemctl', ['--user', 'enable', '--now', LINUX_UNIT], { stdio: 'ignore', timeout: 5000 });
+  if (en.status !== 0) {
+    spawn(process.execPath, [DAEMON_SCRIPT, '--quiet'], { detached: true, stdio: 'ignore' }).unref();
+  }
+  await waitForDaemonPid(2500);
+  console.log(`[holiday-frost] Registered & started Linux user service: ${unitPath}`);
 }
 
-function removeAutostart() {
+function uninstallDaemonService() {
+  stopDaemonProcesses();
   if (process.platform === 'win32') {
-    const vbsPath = getWindowsStartupLauncherPath();
-    if (fs.existsSync(vbsPath)) {
-      fs.unlinkSync(vbsPath);
-      console.log(`[holiday-frost] Removed Windows startup launcher: ${vbsPath}`);
+    spawnSync('reg', ['delete', WIN_RUN_REG_KEY, '/v', WIN_TASK_NAME, '/f'], {
+      stdio: 'ignore',
+      windowsHide: true,
+      timeout: 5000
+    });
+    spawnSync('schtasks', ['/Delete', '/TN', WIN_TASK_NAME, '/F'], {
+      stdio: 'ignore',
+      windowsHide: true,
+      timeout: 5000
+    });
+    for (const p of [WIN_VBS_PATH, getWindowsStartupVbsPath()]) {
+      if (fs.existsSync(p)) {
+        try {
+          fs.unlinkSync(p);
+        } catch {}
+      }
     }
+    console.log(`[holiday-frost] Removed Windows daemon service (${WIN_TASK_NAME}).`);
   } else if (process.platform === 'darwin') {
     const plistPath = getMacLaunchAgentPath();
-    if (fs.existsSync(plistPath)) {
-      fs.unlinkSync(plistPath);
-      console.log(`[holiday-frost] Removed macOS LaunchAgent: ${plistPath}`);
-    }
+    if (fs.existsSync(plistPath)) fs.unlinkSync(plistPath);
+    console.log(`[holiday-frost] Removed macOS LaunchAgent (${MAC_LABEL}).`);
+  } else {
+    spawnSync('systemctl', ['--user', 'disable', '--now', LINUX_UNIT], { stdio: 'ignore', timeout: 5000 });
+    const unitPath = getLinuxUnitPath();
+    if (fs.existsSync(unitPath)) fs.unlinkSync(unitPath);
+    console.log(`[holiday-frost] Removed Linux user service (${LINUX_UNIT}).`);
   }
 }
 
@@ -172,7 +274,7 @@ function copyDirRecursive(src, dst) {
   }
 }
 
-function installSidecarPlugin() {
+function installOptionalSidecar() {
   const srcSidecar = path.join(REPO_ROOT, 'sidecar');
   const dstPlugin = SIDECAR_PLUGIN_DIR;
 
@@ -180,7 +282,6 @@ function installSidecarPlugin() {
   fs.copyFileSync(path.join(srcSidecar, 'plugin.json'), path.join(dstPlugin, 'plugin.json'));
   copyDirRecursive(path.join(srcSidecar, 'assets'), path.join(dstPlugin, 'assets'));
 
-  // Place server inside sidecar/ so relative imports (../src, ../antigravity) match repo layout
   const dstServerDir = path.join(dstPlugin, 'sidecar');
   fs.mkdirSync(dstServerDir, { recursive: true });
   fs.copyFileSync(path.join(srcSidecar, 'studio-server.mjs'), path.join(dstServerDir, 'studio-server.mjs'));
@@ -196,27 +297,54 @@ function installSidecarPlugin() {
     fs.copyFileSync(path.join(REPO_ROOT, 'antigravity', file), path.join(dstAg, file));
   }
 
-  // Materialize sidecar.json from template with local Node executable & server path
   const templatePath = path.join(srcSidecar, 'sidecars', 'studio', 'sidecar.json.template');
   const outSidecarJson = path.join(dstPlugin, 'sidecars', 'studio', 'sidecar.json');
   fs.mkdirSync(path.dirname(outSidecarJson), { recursive: true });
 
   const tpl = JSON.parse(fs.readFileSync(templatePath, 'utf8'));
   tpl.command = process.execPath;
-  tpl.args = [path.join(dstServerDir, 'studio-server.mjs'), '--with-cdp'];
+  tpl.args = [path.join(dstServerDir, 'studio-server.mjs')];
   fs.writeFileSync(outSidecarJson, JSON.stringify(tpl, null, 2) + '\n', 'utf8');
 
-  console.log(`[holiday-frost] Installed unified Sidecar Studio + live CDP bridge -> ${dstPlugin}`);
-  console.log('[holiday-frost] Antigravity manages the sidecar lifecycle automatically (no extra background daemon needed).');
+  console.log(`[holiday-frost] Installed optional Sidecar Studio panel -> ${dstPlugin}`);
 }
 
-function uninstallSidecarPlugin() {
-  if (fs.existsSync(SIDECAR_PLUGIN_DIR)) {
-    fs.rmSync(SIDECAR_PLUGIN_DIR, { recursive: true, force: true });
-    console.log(`[holiday-frost] Removed official Sidecar plugin: ${SIDECAR_PLUGIN_DIR}`);
-  } else {
-    console.log('[holiday-frost] Official Sidecar plugin is not installed.');
+async function removeSidecarPlugin() {
+  if (!fs.existsSync(SIDECAR_PLUGIN_DIR)) return;
+  // Remove sidecar.json first so Antigravity unloads the sidecar process cleanly before folder removal
+  const sidecarJson = path.join(SIDECAR_PLUGIN_DIR, 'sidecars', 'studio', 'sidecar.json');
+  try {
+    if (fs.existsSync(sidecarJson)) fs.unlinkSync(sidecarJson);
+  } catch {}
+
+  for (let attempt = 0; attempt < 5; attempt++) {
+    try {
+      fs.rmSync(SIDECAR_PLUGIN_DIR, { recursive: true, force: true });
+      console.log(`[holiday-frost] Removed optional Sidecar plugin: ${SIDECAR_PLUGIN_DIR}`);
+      return;
+    } catch {
+      await new Promise((r) => setTimeout(r, 350));
+    }
   }
+  console.warn(`[holiday-frost] Note: could not fully delete ${SIDECAR_PLUGIN_DIR} (file still in use by Antigravity).`);
+}
+
+function isWinAutostartRegistered() {
+  if (process.platform !== 'win32') return '';
+  const qReg = spawnSync('reg', ['query', WIN_RUN_REG_KEY, '/v', WIN_TASK_NAME], {
+    stdio: 'ignore',
+    windowsHide: true,
+    timeout: 4000
+  });
+  if (qReg.status === 0) return `HKCU Run (${WIN_TASK_NAME})`;
+  const qTask = spawnSync('schtasks', ['/Query', '/TN', WIN_TASK_NAME], {
+    stdio: 'ignore',
+    windowsHide: true,
+    timeout: 4000
+  });
+  if (qTask.status === 0) return `Task Scheduler (${WIN_TASK_NAME})`;
+  if (fs.existsSync(getWindowsStartupVbsPath())) return 'Windows Startup (.vbs)';
+  return 'not registered';
 }
 
 async function printStatus() {
@@ -224,43 +352,33 @@ async function printStatus() {
   const cfg = readConfig(cfgPath);
   const pid = readRunningDaemonPid();
   const probe = await probeActiveTargets();
-  const sidecarJsonPath = path.join(SIDECAR_PLUGIN_DIR, 'sidecars', 'studio', 'sidecar.json');
-  const sidecarInstalled = fs.existsSync(sidecarJsonPath);
-  let sidecarHasCdp = false;
-  if (sidecarInstalled) {
-    try {
-      const sj = JSON.parse(fs.readFileSync(sidecarJsonPath, 'utf8'));
-      sidecarHasCdp = Array.isArray(sj.args) && sj.args.includes('--with-cdp');
-    } catch {}
-  }
+  const sidecarInstalled = fs.existsSync(path.join(SIDECAR_PLUGIN_DIR, 'sidecars', 'studio', 'sidecar.json'));
+  const serviceInfo =
+    process.platform === 'win32'
+      ? isWinAutostartRegistered()
+      : process.platform === 'darwin'
+        ? fs.existsSync(getMacLaunchAgentPath())
+          ? `LaunchAgent (${MAC_LABEL})`
+          : 'not registered'
+        : fs.existsSync(getLinuxUnitPath())
+          ? `systemd user (${LINUX_UNIT})`
+          : 'not registered';
 
   console.log('=== Antigravity Holiday Frost Status ===');
   console.log(`Config file     : ${cfgPath} (${fs.existsSync(cfgPath) ? 'exists' : 'using defaults'})`);
-  console.log(`Enabled / Theme : ${cfg.enabled ? 'ON' : 'OFF'} / ${cfg.theme}`);
-  console.log(
-    `Live CDP bridge : ${
-      pid
-        ? `standalone daemon running (PID ${pid})`
-        : sidecarHasCdp
-          ? 'managed inside official Sidecar plugin'
-          : 'stopped'
-    }`
-  );
+  console.log(`Enabled / Theme : ${cfg.enabled ? 'ON' : 'OFF'} / ${cfg.theme} (native=${cfg.nativeBehavior})`);
+  console.log(`Daemon service  : ${pid ? `running (PID ${pid})` : 'stopped'} · autostart: ${serviceInfo}`);
   console.log(
     `CDP endpoint    : ${probe.port ? `127.0.0.1:${probe.port} (${probe.source}, ${probe.targets.length} page target(s))` : 'not detected'}`
   );
-  console.log(`Sidecar plugin  : ${sidecarInstalled ? `installed (${SIDECAR_PLUGIN_DIR})` : 'not installed'}`);
+  console.log(`Left-bar Studio : ${sidecarInstalled ? 'installed (optional)' : 'none (Settings-only mode)'}`);
 }
 
 async function main() {
   const args = process.argv.slice(2);
   const cmd = args[0] || 'status';
-  const explicitCdp = args.includes('--cdp');
-  const explicitSidecar = args.includes('--sidecar');
-  const wantAll = args.includes('--all') || (!explicitCdp && !explicitSidecar);
-  const wantSidecar = wantAll || explicitSidecar;
-  const wantStandaloneCdp = explicitCdp;
-  const wantAutostart = args.includes('--autostart');
+  const withSidecar = args.includes('--with-sidecar') || args.includes('--sidecar');
+  const sidecarOnly = args.includes('--sidecar-only');
 
   if (cmd === 'status') {
     await printStatus();
@@ -272,33 +390,27 @@ async function main() {
     if (!fs.existsSync(cfgPath)) {
       writeConfig({}, cfgPath);
     }
-    if (wantSidecar) {
-      installSidecarPlugin();
-      // Immediately inject into any already-open window while Antigravity reloads the sidecar
-      spawnSync(process.execPath, [DAEMON_SCRIPT, '--once', '--quiet'], { stdio: 'ignore' });
+    if (!sidecarOnly) {
+      await installAndStartDaemonService();
     }
-    if (wantStandaloneCdp) {
-      startDaemonDetached();
-      if (wantAutostart) installAutostart();
-      await waitForDaemonPid(1500);
+    if (withSidecar || sidecarOnly) {
+      installOptionalSidecar();
+    } else {
+      // Keep default install clean with zero left-sidebar clutter (Codex Theme style)
+      await removeSidecarPlugin();
     }
     await printStatus();
     return;
   }
 
   if (cmd === 'uninstall') {
-    if (wantAll || explicitCdp) {
-      stopDaemon();
-      removeAutostart();
-    }
-    if (wantSidecar) {
-      uninstallSidecarPlugin();
-    }
+    uninstallDaemonService();
+    await removeSidecarPlugin();
     spawnSync(process.execPath, [DAEMON_SCRIPT, '--uninstall-live'], { stdio: 'inherit' });
     return;
   }
 
-  console.log('Usage: node antigravity/install.mjs <status|install|uninstall> [--cdp] [--sidecar] [--all] [--autostart]');
+  console.log('Usage: node antigravity/install.mjs <status|install|uninstall> [--with-sidecar]');
   process.exit(1);
 }
 

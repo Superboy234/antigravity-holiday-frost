@@ -27,7 +27,7 @@ test('normalizeConfig clamps ranges and falls back on invalid inputs', () => {
   assert.equal(cfg.snowpackLevel, 1);
   assert.equal(cfg.meltCharCount, 6);
   assert.equal(cfg.targetScope, 'all');
-  assert.equal(cfg.nativeBehavior, 'replace');
+  assert.equal(cfg.nativeBehavior, 'yield');
 });
 
 test('all seasonal themes define complete dark and light palettes', () => {

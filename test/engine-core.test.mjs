@@ -66,7 +66,7 @@ test('computeWarmthRetention smoothly melts frost as user types', () => {
   const mid = CORE.computeWarmthRetention(12, 24, true);
   assert.ok(mid > 0.5 && mid < 0.6);
   const full = CORE.computeWarmthRetention(40, 24, true);
-  assert.ok(Math.abs(full - 0.08) < 1e-6);
+  assert.ok(Math.abs(full - 0.06) < 1e-6);
   assert.equal(CORE.computeWarmthRetention(40, 24, false), 1);
 });
 
