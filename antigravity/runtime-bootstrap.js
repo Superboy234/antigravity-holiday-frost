@@ -240,24 +240,51 @@ ${alignNativeSnowOnCodex}
 }
 
 /* =====================================================================
- * Native Antigravity Settings Right Pane Aesthetic
+ * Native Antigravity Settings Right Pane Aesthetic (Light & Dark aware)
  * ===================================================================== */
 #${SETTINGS_PANE_ID} {
-  --hf-line: var(--border, rgba(148, 163, 184, 0.14));
-  --hf-surface: rgba(148, 163, 184, 0.045);
-  --hf-surface-hover: rgba(148, 163, 184, 0.085);
-  --hf-pill-bg: var(--secondary, rgba(148, 163, 184, 0.1));
-  --hf-pill-active: var(--card, rgba(255, 255, 255, 0.14));
-  --hf-sel-border: rgba(59, 130, 246, 0.56);
-  --hf-sel-bg: rgba(59, 130, 246, 0.09);
+  --hf-fg: var(--foreground, #0f172a);
+  --hf-muted: var(--muted-foreground, #64748b);
+  --hf-line: var(--border, rgba(15, 23, 42, 0.12));
+  --hf-surface: rgba(15, 23, 42, 0.03);
+  --hf-surface-hover: rgba(15, 23, 42, 0.065);
+  --hf-pill-bg: var(--secondary, rgba(15, 23, 42, 0.055));
+  --hf-pill-border: rgba(15, 23, 42, 0.13);
+  --hf-pill-active: var(--card, #ffffff);
+  --hf-pill-shadow: 0 1px 2px rgba(15, 23, 42, 0.1);
+  --hf-swatch-border: rgba(15, 23, 42, 0.18);
+  --hf-switch-off: rgba(15, 23, 42, 0.22);
+  --hf-sel-border: rgba(37, 99, 235, 0.56);
+  --hf-sel-bg: rgba(59, 130, 246, 0.08);
+  --hf-option-bg: #ffffff;
+  --hf-option-fg: #0f172a;
+  color-scheme: light;
   display: none;
   width: 100%;
   height: 100%;
   overflow-y: auto;
   padding: 32px 44px 56px;
-  color: var(--foreground, inherit);
+  color: var(--hf-fg);
   font-family: var(--font-sans, inherit);
   box-sizing: border-box;
+}
+:is(html.dark, body.dark, body.theme-dark, html[data-ag-theme-mode="dark"], body[data-theme="dark"]) #${SETTINGS_PANE_ID} {
+  --hf-fg: var(--foreground, #f4f4f5);
+  --hf-muted: var(--muted-foreground, #a1a1aa);
+  --hf-line: var(--border, rgba(255, 255, 255, 0.1));
+  --hf-surface: rgba(255, 255, 255, 0.035);
+  --hf-surface-hover: rgba(255, 255, 255, 0.07);
+  --hf-pill-bg: var(--secondary, rgba(255, 255, 255, 0.07));
+  --hf-pill-border: rgba(255, 255, 255, 0.14);
+  --hf-pill-active: rgba(255, 255, 255, 0.15);
+  --hf-pill-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --hf-swatch-border: rgba(255, 255, 255, 0.2);
+  --hf-switch-off: rgba(255, 255, 255, 0.22);
+  --hf-sel-border: rgba(59, 130, 246, 0.56);
+  --hf-sel-bg: rgba(59, 130, 246, 0.1);
+  --hf-option-bg: #232326;
+  --hf-option-fg: #f4f4f5;
+  color-scheme: dark;
 }
 [data-ag-hf-settings-open="1"] [data-ag-hf-right-pane="1"] > :not(#${SETTINGS_PANE_ID}) {
   display: none !important;
@@ -274,7 +301,7 @@ ${alignNativeSnowOnCodex}
   gap: 28px;
 }
 
-/* Page header (mirrors Antigravity "常规设置" title hierarchy) */
+/* Page header */
 #${SETTINGS_PANE_ID} .ag-hf-page-head {
   display: flex;
   align-items: flex-start;
@@ -287,33 +314,49 @@ ${alignNativeSnowOnCodex}
   font-weight: 600;
   line-height: 1.25;
   letter-spacing: -0.015em;
-  color: var(--foreground, inherit);
+  color: var(--hf-fg);
 }
 #${SETTINGS_PANE_ID} .ag-hf-page-desc {
   margin: 6px 0 0;
   font-size: 13.5px;
   line-height: 1.5;
-  color: var(--muted-foreground, rgba(161, 161, 170, 0.85));
+  color: var(--hf-muted);
 }
 
-/* Live Preview Stage — mirrors real Antigravity bottom composer */
+/* Live Preview Stage — self-contained light/dark tokens so toolbar buttons NEVER lose contrast */
 #${SETTINGS_PANE_ID} .ag-hf-preview-stage {
+  --hf-pv-fg: var(--hf-fg);
+  --hf-pv-muted: var(--hf-muted);
+  --hf-pv-btn-bg: var(--hf-pill-bg);
+  --hf-pv-btn-hover: var(--hf-surface-hover);
+  --hf-pv-btn-border: var(--hf-pill-border);
   position: relative;
   border-radius: 14px;
   border: 1px solid var(--hf-line);
   padding: 78px 24px 20px;
-  background: radial-gradient(circle at 50% 0%, rgba(96, 165, 250, 0.06), transparent 65%), var(--hf-surface);
-  transition: background-color 180ms ease;
+  background: radial-gradient(circle at 50% 0%, rgba(59, 130, 246, 0.06), transparent 65%), var(--hf-surface);
+  color: var(--hf-pv-fg);
+  transition: background-color 180ms ease, color 180ms ease, border-color 180ms ease;
 }
 #${SETTINGS_PANE_ID} .ag-hf-preview-stage[data-preview-surface="dark"] {
+  --hf-pv-fg: #f4f4f5;
+  --hf-pv-muted: #a1a1aa;
+  --hf-pv-btn-bg: rgba(255, 255, 255, 0.08);
+  --hf-pv-btn-hover: rgba(255, 255, 255, 0.15);
+  --hf-pv-btn-border: rgba(255, 255, 255, 0.18);
   background: radial-gradient(circle at 50% 0%, rgba(96, 165, 250, 0.08), transparent 65%), #141416;
   color: #f4f4f5;
-  border-color: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.1);
 }
 #${SETTINGS_PANE_ID} .ag-hf-preview-stage[data-preview-surface="light"] {
+  --hf-pv-fg: #0f172a;
+  --hf-pv-muted: #475569;
+  --hf-pv-btn-bg: rgba(15, 23, 42, 0.06);
+  --hf-pv-btn-hover: rgba(15, 23, 42, 0.12);
+  --hf-pv-btn-border: rgba(15, 23, 42, 0.18);
   background: radial-gradient(circle at 50% 0%, rgba(59, 130, 246, 0.07), transparent 65%), #f3f5f8;
   color: #0f172a;
-  border-color: rgba(15, 23, 42, 0.1);
+  border-color: rgba(15, 23, 42, 0.12);
 }
 #${SETTINGS_PANE_ID} .ag-hf-preview-toolbar {
   position: absolute;
@@ -326,10 +369,18 @@ ${alignNativeSnowOnCodex}
   gap: 8px;
   z-index: 4;
 }
+#${SETTINGS_PANE_ID} .ag-hf-preview-toolbar .ag-hf-pill-btn {
+  color: var(--hf-pv-fg) !important;
+  background: var(--hf-pv-btn-bg) !important;
+  border-color: var(--hf-pv-btn-border) !important;
+}
+#${SETTINGS_PANE_ID} .ag-hf-preview-toolbar .ag-hf-pill-btn:hover {
+  background: var(--hf-pv-btn-hover) !important;
+}
 #${SETTINGS_PANE_ID} .ag-hf-preview-tag {
   font-size: 11.5px;
   font-weight: 500;
-  opacity: 0.62;
+  color: var(--hf-pv-muted);
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -338,7 +389,10 @@ ${alignNativeSnowOnCodex}
   position: relative;
   border-radius: 21px;
   padding: 1px;
-  background: rgba(148, 163, 184, 0.22);
+  background: rgba(15, 23, 42, 0.14);
+}
+:is(html.dark, body.dark, body.theme-dark, html[data-ag-theme-mode="dark"], body[data-theme="dark"]) #${SETTINGS_PANE_ID} .ag-hf-preview-outer {
+  background: #262626;
 }
 #${SETTINGS_PANE_ID} .ag-hf-preview-stage[data-preview-surface="dark"] .ag-hf-preview-outer {
   background: #262626;
@@ -350,16 +404,24 @@ ${alignNativeSnowOnCodex}
   position: relative;
   z-index: 1;
   border-radius: 20px;
-  background: var(--card, #27272a);
-  color: var(--foreground, inherit);
+  background: var(--card, #ffffff);
+  color: var(--hf-fg);
+  border: 1px solid rgba(15, 23, 42, 0.08);
   padding: 11px 14px 9px;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
+  box-shadow: 0 3px 12px rgba(15, 23, 42, 0.07);
   transition: background-color 180ms ease, color 180ms ease;
+}
+:is(html.dark, body.dark, body.theme-dark, html[data-ag-theme-mode="dark"], body[data-theme="dark"]) #${SETTINGS_PANE_ID} .ag-hf-preview-card {
+  background: #363636;
+  color: #f4f4f5;
+  border-color: rgba(255, 255, 255, 0.07);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.22);
 }
 #${SETTINGS_PANE_ID} .ag-hf-preview-stage[data-preview-surface="dark"] .ag-hf-preview-card {
   background: #363636;
   color: #f4f4f5;
   border: 1px solid rgba(255, 255, 255, 0.07);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.22);
 }
 #${SETTINGS_PANE_ID} .ag-hf-preview-stage[data-preview-surface="light"] .ag-hf-preview-card {
   background: #ffffff;
@@ -484,7 +546,7 @@ ${alignNativeSnowOnCodex}
   width: 28px;
   height: 28px;
   border-radius: 9px;
-  border: 1px solid rgba(255, 255, 255, 0.18);
+  border: 1px solid var(--hf-swatch-border);
   flex-shrink: 0;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
 }
@@ -584,7 +646,7 @@ ${alignNativeSnowOnCodex}
   border: none;
   border-radius: 9999px;
   background: transparent;
-  color: var(--muted-foreground, inherit);
+  color: var(--hf-muted);
   font-family: inherit;
   font-size: 12px;
   font-weight: 500;
@@ -593,8 +655,8 @@ ${alignNativeSnowOnCodex}
 }
 #${SETTINGS_PANE_ID} .ag-hf-seg button[data-active="true"] {
   background: var(--hf-pill-active);
-  color: var(--foreground, inherit);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
+  color: var(--hf-fg);
+  box-shadow: var(--hf-pill-shadow);
 }
 
 /* Native Hairline List Rows (mirrors "本机 / 远程" & "排队消息 / 发送消息") */
@@ -628,13 +690,13 @@ ${alignNativeSnowOnCodex}
   font-size: 11.5px;
 }
 
-/* Pill buttons & Pill selects (mirrors "全自动放行 (Turbo) ▾" & "更改") */
+/* Pill buttons & Pill selects */
 #${SETTINGS_PANE_ID} .ag-hf-pill-btn {
   padding: 5px 13px;
   border-radius: 9999px;
-  border: 1px solid var(--hf-line);
+  border: 1px solid var(--hf-pill-border);
   background: var(--hf-pill-bg);
-  color: var(--foreground, inherit);
+  color: var(--hf-fg);
   cursor: pointer;
   font-family: inherit;
   font-size: 12px;
@@ -643,7 +705,7 @@ ${alignNativeSnowOnCodex}
 }
 #${SETTINGS_PANE_ID} .ag-hf-pill-btn:hover:not(:disabled) {
   background: var(--hf-surface-hover);
-  border-color: rgba(148, 163, 184, 0.34);
+  border-color: rgba(148, 163, 184, 0.38);
 }
 #${SETTINGS_PANE_ID} .ag-hf-pill-btn:disabled {
   opacity: 0.45;
@@ -660,16 +722,20 @@ ${alignNativeSnowOnCodex}
 #${SETTINGS_PANE_ID} select {
   padding: 5px 12px;
   border-radius: 9999px;
-  border: 1px solid var(--hf-line);
+  border: 1px solid var(--hf-pill-border);
   background: var(--hf-pill-bg);
-  color: var(--foreground, inherit);
+  color: var(--hf-fg);
   font-family: inherit;
   font-size: 12px;
   outline: none;
   cursor: pointer;
 }
+#${SETTINGS_PANE_ID} select option {
+  background-color: var(--hf-option-bg);
+  color: var(--hf-option-fg);
+}
 #${SETTINGS_PANE_ID} select:hover {
-  border-color: rgba(148, 163, 184, 0.34);
+  border-color: rgba(148, 163, 184, 0.38);
 }
 #${SETTINGS_PANE_ID} input[type="range"] {
   width: 156px;
@@ -733,7 +799,7 @@ ${alignNativeSnowOnCodex}
   position: absolute;
   inset: 0;
   border-radius: 9999px;
-  background: rgba(128, 128, 128, 0.34);
+  background: var(--hf-switch-off);
   transition: background-color 150ms ease;
 }
 #${SETTINGS_PANE_ID} .ag-hf-track::after {
@@ -762,20 +828,26 @@ ${alignNativeSnowOnCodex}
   flex-wrap: wrap;
 }
 
-/* Snow ridge right-click quick menu */
+/* Snow ridge right-click quick menu (Light & Dark aware) */
 #${POPOVER_ID} {
   position: fixed;
   z-index: 2147483640;
   min-width: 186px;
   padding: 6px;
   border-radius: 10px;
-  border: 1px solid var(--border, rgba(148, 163, 184, 0.28));
-  background: var(--popover, var(--card, rgba(24, 24, 27, 0.96)));
-  color: var(--popover-foreground, var(--foreground, #f4f4f5));
-  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.38);
+  border: 1px solid var(--border, rgba(15, 23, 42, 0.14));
+  background: var(--popover, var(--card, rgba(255, 255, 255, 0.96)));
+  color: var(--popover-foreground, var(--foreground, #0f172a));
+  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.16);
   font-family: inherit;
   font-size: 12.5px;
   backdrop-filter: blur(12px);
+}
+:is(html.dark, body.dark, body.theme-dark, html[data-ag-theme-mode="dark"], body[data-theme="dark"]) #${POPOVER_ID} {
+  border-color: var(--border, rgba(255, 255, 255, 0.14));
+  background: var(--popover, var(--card, rgba(24, 24, 27, 0.96)));
+  color: var(--popover-foreground, var(--foreground, #f4f4f5));
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.42);
 }
 #${POPOVER_ID} button {
   display: flex;

@@ -12,7 +12,7 @@
 (function initHolidayFrostCore(globalScope) {
   'use strict';
 
-  const CORE_VERSION = '1.4.0';
+  const CORE_VERSION = '1.4.1';
 
   const THEMES = Object.freeze({
     'winter-frost': {
