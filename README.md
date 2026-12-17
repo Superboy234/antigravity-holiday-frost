@@ -1,124 +1,310 @@
-# Antigravity Holiday Frost
+<div align="center">
 
-永久保留 Antigravity 原版 **「節慶點綴（Seasonal Touches）」** 結霜與頂部飄雪特效——突破 1 月 1 日到期鎖定，即使未來更新被官方從 App 移除也能無縫接手。
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/banner-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="./assets/banner-light.svg">
+  <img alt="Antigravity Holiday Frost — Permanent Seasonal Touches Plugin" src="./assets/banner-dark.svg" width="100%">
+</picture>
 
-> **與 `antigravity-codex-theme` 同款零側欄干擾架構 · 零二進位修改 · 零外部 npm 依賴（Node.js ≥ 22）**
-> 預設**不佔用左側對話列表**，只以靜默背景常駐守護程式（Windows `HKCU\...\Run` + 靜默 `.vbs` / macOS LaunchAgent / Linux systemd user）共用本地 CDP 端口，並在 Antigravity **系統設定側邊欄** 整合貼合 Antigravity 原生視覺風格的 **`節慶點綴 v1.6.0`** 分頁（常駐即時預覽框、官方裝飾存檔雙欄格位、可折疊自創主題、安全設定檔導出／導入與線上熱重載更新）。
+<br />
 
----
+<h3>永久留存 Antigravity 原版「節慶點綴（Seasonal Touches）」結霜與飄雪特效</h3>
 
-## 核心特性
+<p>
+  突破 <strong>1 月 1 日到期鎖定</strong>，未來官方移除也能無縫接手 ·
+  <strong>零二進位修改</strong> · <strong>零外部 npm 依賴</strong> · <strong>零左側欄干擾</strong>
+</p>
 
-- **1:1 忠實保留原版「節慶點綴」雙層特效（`src/engine-core.js`）**
-  - **角落冰晶結霜（Frost Layer）**：右上角（100% 規模 `175px`）與左下角（36% 規模）貼合卡片圓角的寒霜徑向霧氣、分桶批次微粒冰晶、深度 2 遞迴分枝霜蕨、1px 圓角冰緣光暈，以及「打字體溫融霜」（0 → 24 字平滑融化至 6%，清空後緩慢結霜回歸）。
-  - **頂部飄雪與積雪脊（Snow Layer）**：隨對話上下文 `Ctx %` 動態調整 20–44 顆飄擺雪花與積雪厚度，貼合卡片上圓角弧度的三頻積雪脊、雪花落地高斯微丘堆疊、打字節流揚雪（5 顆）、送出/清空雪爆（22 顆）與上下文壓縮雪崩（28 顆）。
-  - **預設共存策略 `yield`**：若官方於節慶期間開啟原版特效則自動退讓不重疊；1 月 1 日過期或未來新版移除時立即無縫接手永久保留。
-- **與 `antigravity-codex-theme` 像素級對齊與共存**
-  - 設定側邊欄項目與 `Codex 主题`、`用量与分析` 採相同外距（`margin: 0 8px`）、內距（`padding: 4px 8px`）、字級（`14px / 20px`）與等寬版本角標，切換零衝突。
-  - 自動偵測 `Codex 主题` 覆寫 `.surface-composer` 為 `padding: 1px` 的情況，消除原生 `data-agy-theme` 的 5px 懸空偏移，讓無論是原版還是插件接管的積雪脊都能 `0px` 貼合輸入框頂部邊緣。
-- **安全設定檔導出與導入（`src/preset-io.mjs` · 防注入 / RCE / 原型污染）**
-  - 採用純資料格式（`$schema: "antigravity-holiday-frost/preset/v1"`），支援 **導出 JSON**、**導入 JSON** 與 **一鍵複製**。
-  - 內建多層防禦：16 KB 容量上限、控制字元與 NUL 位元組拒收、巢狀深度（≤ 4）與鍵數（≤ 64）上限、明文封鎖 `__proto__ / constructor / prototype` 原型污染、封閉式視覺白名單（忽略任何未知鍵並禁止覆寫 `injectSettingsPanel`）、嚴格 `#RRGGBB` 色彩正則防 CSS 注入、全前端 `textContent` 防 XSS，加上背景端二次正規化清洗。
-- **極簡輕量效能架構（`v1.6.0`）**
-  - **渲染與 GC 零浪費**：預設靜止態視覺結構快取（0 次/幀 `normalizeConfig` 與臨時物件配置）、`FrostCrystalRenderer` 實例級分桶陣列重用與 8-slot 精簡 LRU 快取、`SnowRidgeSimulation` 4-Bucket 透明度合併繪製（44 顆圓晶雪花僅需 ≤ 4 次 `fill()` 繪製呼叫，draw calls 降低 6–10×）。
-  - **焦點與閒置省電**：平靜飄雪節奏自動節流至 `68ms`（約 14.5fps），打字揚雪／雪爆瞬間升頻至 60fps；視窗失焦（`blur`）或隱藏時立即休眠渲染與輪詢迴圈，保留靜態積雪脊並將背景 CPU/GPU 佔用降至接近 `0%`。
-  - **OS 事件驅動零空轉背景守護**：以原生 `fs.watch` 取代每秒 `fs.statSync` 磁碟輪詢（閒置 0 次/秒 syscall），採 Lazy Bundle Build（目標皆已連線時 0 磁碟讀取與字串組裝）及自適應探測頻率（已連線 15s／斷線指數退避）。
-  - **頂層分離式 DOM 監聽**：關閉全頁 `subtree` 屬性監聽，將主題屬性監聽限定於 `<html>`/`<body>` 兩節點；`childList` 過濾純文字串流（AI 串流輸出時零掃描開銷），並快取雪脊位移避免重複 `getComputedStyle` Reflow。
-- **熱重載與一鍵線上更新（`antigravity/updater.mjs`）**
-  - 背景守護程式透過 OS `fs.watch` 即時監聽 `src/engine-core.js`、`antigravity/runtime-bootstrap.js` 與 `holiday-frost.json`，檔案異動時 0.3 秒內自動無感熱重載（不關閉目前開啟的設定分頁，無需重啟 Antigravity）。
-  - 設定分頁內建 **「立即熱重載」**、**「檢查更新」** 與 **「更新並熱重載」**（透過 `git pull --ff-only origin main` 安全拉取更新並自動熱重載／必要時自重啟守護程式）。
-- **官方裝飾存檔 + 可展開自創主題收納區（點擊目標就地展開二級菜單）**
-  - **上方「官方裝飾存檔」**：專門收錄官方推出過的節日裝飾（目前為 `winter-frost` 2026 冬日結霜 1:1，未來官方推出新節日可持續存檔），點擊該目標即可在正下方原地展開二級自訂義菜單。
-  - **下方「自創主題」（預設折疊收納，可展開）**：收納擴充自創主題（春節紅金、春櫻落英、玫瑰星語、極光霜雪、萬聖幽霧、暖冬星芒），點擊任一主題即套用並在項目正下方展開同一套二級自訂義菜單。
-  - **二級自訂義菜單支援**：
-    - **RGB / 漸層**：自選三色 RGB、單色與多色漸層（`linear` 線性 / `radial` 放射 / `rainbow` 流光彩虹）、漸層角度（`0°–360°`）與流動速度（`0.0x–2.0x`）。
-    - **樣式 / 速度**：4 種角落樣式、3 種角落佈局、7 種粒子形狀、3 種堆積樣式，以及飄落速度、風力搖擺、粒子大小、濃郁度、密度與堆積厚度。
-    - **互動 / 共存**：角落與飄落層開關、跟隨 `Ctx %`、原生共存策略（`yield` / `replace` / `coexist`）、打字融霜、揚雪、雪爆與懸停關閉鈕。
+<p>
+  <a href="https://github.com/Superboy234/antigravity-holiday-frost/releases/latest">
+    <img src="https://img.shields.io/github/v/release/Superboy234/antigravity-holiday-frost?style=for-the-badge&color=38BDF8&labelColor=0F172A" alt="Latest Release">
+  </a>
+  <a href="https://nodejs.org/">
+    <img src="https://img.shields.io/badge/Node.js-%E2%89%A5%2022.13-339933?style=for-the-badge&logo=node.js&logoColor=white&labelColor=0F172A" alt="Node.js >= 22.13">
+  </a>
+  <img src="https://img.shields.io/badge/Dependencies-0%20External-2DD4BF?style=for-the-badge&labelColor=0F172A" alt="Zero Dependencies">
+  <img src="https://img.shields.io/badge/Idle%20CPU-0%25%20(fs.watch)-A78BFA?style=for-the-badge&labelColor=0F172A" alt="0% Idle CPU">
+  <img src="https://img.shields.io/badge/Tests-27%2F27%20Passing-22C55E?style=for-the-badge&labelColor=0F172A" alt="27/27 Tests Passing">
+  <a href="./LICENSE">
+    <img src="https://img.shields.io/badge/License-MIT-FBBF24?style=for-the-badge&labelColor=0F172A" alt="MIT License">
+  </a>
+</p>
 
----
+<p>
+  <a href="#-專案簡介">專案簡介</a> •
+  <a href="#-介面與互動預覽">介面預覽</a> •
+  <a href="#-核心能力矩陣">功能矩陣</a> •
+  <a href="#-極簡輕量效能架構">效能實測</a> •
+  <a href="#-快速安裝">快速安裝</a> •
+  <a href="#-安全模型與預設檔匯出入">安全防禦</a> •
+  <a href="#-架構總覽與目錄結構">系統架構</a> •
+  <a href="#-設定檔參考">設定參考</a>
+</p>
 
-## 架構總覽
-
-```mermaid
-flowchart LR
-  Config["~/.gemini/antigravity/holiday-frost.json"]
-  Service["Silent OS Background Service<br/>(HKCU Run / LaunchAgent / systemd)"]
-  Renderer["Antigravity Renderer<br/>(Composer Frost + Snow + Settings Tab)"]
-  Demo["Standalone Demo / Userscript<br/>(demo/index.html)"]
-
-  Service <-->|"熱監聽 + Runtime.addBinding 雙向回寫"| Config
-  Service -->|"共用本地 CDP 端口 (零二進位修改 / 不佔左側欄)"| Renderer
-  Demo -.->|"共用同一核心引擎"| Renderer
-```
+</div>
 
 ---
 
-## 快速開始
+## 📖 專案簡介
 
-### 1. 一鍵安裝至 Antigravity（推薦 · 與 Codex 主題同款無側欄模式）
+**Antigravity Holiday Frost** 是一款 100% Clean-Room、零外部依賴的 Antigravity App 外掛，旨在完整保留並延續 Antigravity 原生限時彩蛋 **「節慶點綴（Seasonal Touches）」** 的角落冰晶結霜與頂部飄雪積雪物理引擎。
 
-系統需求：**Node.js ≥ 22.13.0**（使用內建 `WebSocket`，無須 `npm install`）。
+與修改二進位檔或注入側欄按鈕的侵入式工具不同，本專案採用與 `antigravity-codex-theme` 同款的**零側欄干擾架構**：
+
+- **絕不修改原生執行檔或 `app.asar`**：透過 OS 靜默常駐守護程式（Windows `HKCU\...\Run` + 靜默 `.vbs` / macOS LaunchAgent / Linux systemd user）共用 Antigravity 本地 CDP 埠熱注入。
+- **零左側對話欄佔用**：安裝後不污染對話列表，只在系統設定側邊欄新增與 `Codex 主题`、`用量与分析` 像素級對齊的 **`節慶點綴`** 分頁。
+- **預設智慧退讓（`nativeBehavior: "yield"`）**：官方活動期間若原版特效開啟則自動退讓不重疊；1 月 1 日到期或新版移除時立即無縫接手。
+- **全管線極簡輕量**：4-Bucket 批次繪製、視窗失焦自動休眠、OS `fs.watch` 零空轉輪詢與頂層分離式 DOM 監聽，穩態背景 CPU 實測 **`0 ms`**。
+
+---
+
+## 🖼️ 介面與互動預覽
+
+<div align="center">
+  <img src="./assets/showcase-preview.svg" alt="Antigravity Holiday Frost Native Settings UI & Level-2 Drawer Preview" width="100%">
+</div>
+
+<br />
+
+| 設計區塊 | 體驗細節 |
+| --- | --- |
+| **常駐 1:1 即時預覽框** | 內嵌於設定頁頂端且調整參數時不閃爍重繪；可直接在預覽輸入框打字實測體溫融霜、按 `Enter` 體驗雪爆、點擊「雪崩」按鈕，並獨立切換「跟隨介面 / 深色 / 淺色」背景檢視對比度。 |
+| **上方：官方裝飾存檔** | 採雙欄格位收納官方推出過的節日裝飾（目前已收錄 `2026 冬日結霜 1:1`），並**預留未來官方節日擴充槽位**；點擊卡片直接在正下方原地展開二級自訂抽屜。 |
+| **下方：自創主題收納區** | 預設折疊不干擾主視覺，展開後提供 6 款擴充主題（春節紅金、春櫻落英、玫瑰星語、極光霜雪、萬聖幽霧、暖冬星芒），點擊同樣套用並就地展開二級自訂抽屜。 |
+| **原地展開二級自訂抽屜** | 分三大分頁：**RGB 與漸層**（三色自選、單色／線性／放射／流光彩虹、角度 `0°–360°`、流動速度）、**樣式與速度**（4 種角落樣式、3 種佈局、7 種粒子形狀、3 種堆積樣式、全套物理滑桿）、**互動與共存**。 |
+| **原生雙色與 Codex 對齊** | 完整 Light / Dark 雙套色票（含預覽工具列與右鍵快捷選單獨立隔離變數）；自動偵測 `Codex 主题` 的 `.surface-composer` `padding: 1px`，消除原生 `5px` 懸空偏移達成 `0px` 貼合。 |
+
+---
+
+## ✨ 核心能力矩陣
+
+| 能力維度 | 原版 Antigravity Seasonal Touches | Antigravity Holiday Frost (`v1.6.0`) |
+| --- | --- | --- |
+| **有效期限制** | 僅限節慶期間（1/1 到期移除） | **永久留存**，全年可用且可於官方到期後無縫接手 |
+| **角落冰晶結霜層** | 右上 100% + 左下 36% 霜霧／微粒／深度 2 霜蕨／冰緣 | **1:1 完整保留**，另增 4 種角落樣式與 3 種角落佈局 |
+| **頂部飄雪與積雪脊** | 隨 `Ctx %` 動態調整雪量、三頻積雪脊、高斯微丘 | **1:1 完整保留**，另增 7 種粒子形狀與 3 種堆積樣式 |
+| **打字體溫融霜與物理互動** | 0 → 24 字平滑融霜、揚雪 5 顆、送出雪爆 22 顆、壓縮雪崩 28 顆 | **1:1 完整保留**，全項目皆可在設定頁單獨開關微調 |
+| **配色與漸層自訂** | 固定冬日冰藍 | **自由三色 RGB + 線性／放射／流光彩虹漸層**（可調角度與流速） |
+| **設定檔分享與備份** | 無 | **硬化純資料 JSON 導出／導入／複製**（防原型污染與注入） |
+| **線上維護與熱更新** | 隨 App 整體發版 | **0.3 秒 OS 事件熱重載** + 設定頁內建「檢查更新／一鍵更新」 |
+| **跨平台試玩與延伸** | 僅限 Antigravity App | 附獨立瀏覽器 [`demo/index.html`](./demo/index.html) 與油猴腳本 [`holiday-frost.user.js`](./userscript/holiday-frost.user.js) |
+
+---
+
+## ⚡ 極簡輕量效能架構
+
+<div align="center">
+  <img src="./assets/perf-architecture.svg" alt="v1.6.0 Ultra-Lightweight Performance Metrics" width="100%">
+</div>
+
+<br />
+
+在 `v1.6.0` 中，我們對 Canvas 渲染、背景守護進程與前端 DOM 監聽進行了全鏈路剖析與重構：
+
+| 效能熱點 | 優化前（`v1.5.0`） | 優化後（`v1.6.0`） | 實測改善 |
+| --- | --- | --- | --- |
+| **雪花粒子繪製（滿載 ~41 顆）** | 逐粒呼叫 `ctx.fill()`（~42 draw calls/幀） | **4-Bucket 透明度分桶合併繪製**（≤ 5 draw calls/幀） | Draw calls **降低 ~8×**，單幀 **`0.02 ms`** |
+| **靜態配色每幀物件分配** | 每幀執行 `normalizeConfig` 與物件組裝 | 控制器層 `cachedVisuals` 快取 + 實例 `_buckets` 重用 | 靜止配色每幀 **0 次 GC 分配** |
+| **霜層快取與幾何生成** | 24-slot LRU 且無條件生成全部幾何 | **8-slot 精簡 LRU** + 依 `cornerStyle` 按需懶建立 | 跳過未使用星芒／微粒計算 |
+| **背景視窗耗電** | 僅在 `document.hidden` 時暫停 | 新增 `window.blur` / `focus` 失焦即休眠 + `68ms` 省電基準幀 | 視窗失焦時 **0% GPU/CPU** |
+| **背景守護檔案監聽** | 每秒 4 次 `fs.statSync`（日均 345,600 次 syscall） | **OS 原生 `fs.watch`** 事件驅動 + 220–280ms debounce | 閒置 **0 次/秒 SSD 輪詢**，穩態 CPU **`0 ms`** |
+| **CDP 目標掃描與組裝** | 每 4 秒無條件讀檔重組 ~125 KB bundle | **Lazy Bundle Build** + 已連線降頻 `15s` / 斷線指數退避 | 已連線時 **0 磁碟讀取與記憶體配置** |
+| **前端 DOM 監聽開銷** | `document.body` 全樹 `subtree + attributes` | **頂層 2 節點屬性監聽** + `childList` 過濾純文字節點 + `WeakMap` 快取 | AI 串流打字時 **零 Reflow / 零掃描** |
+
+---
+
+## 🚀 快速安裝
+
+> **系統需求**：**Node.js ≥ 22.13.0**（原生內建 `WebSocket` 與 `fs.watch`，完全不需要 `npm install`）。
+
+### 方式 1：Git Clone 安裝（推薦，支援設定頁內一鍵檢查與套用更新）
 
 ```bash
 git clone https://github.com/Superboy234/antigravity-holiday-frost.git
 cd antigravity-holiday-frost
 
-# 註冊並立即啟動靜默背景服務（Windows HKCU Run / macOS LaunchAgent / Linux systemd）
+# 註冊 OS 靜默開機自啟動並立即注入（不佔左側對話欄）
 npm run install:plugin
 
-# 檢查執行狀態、CDP 端點與自啟動註冊
+# 檢視守護程式 PID、自啟動狀態與 CDP 端點
 npm run status
 ```
 
-安裝完成後，打開 Antigravity **系統設定** 即可在左側選單底部看見 **`節慶點綴 v1.6.0`** 分頁；完全不會在主介面左側對話欄新增多餘按鈕。
+### 方式 2：從 GitHub Release 直接下載（免 Git）
 
-> **共用 CDP 端口說明**：若您已安裝 `antigravity-codex-theme` 或已在 `~/.antigravity/argv.json` 啟用 `"remote-debugging-port"`，本插件會自動讀取 `DevToolsActivePort` 並共用同一個本地 CDP 端口，無需重新啟動 Antigravity。
-
-#### 其他模式
+前往 [**Latest Release**](https://github.com/Superboy234/antigravity-holiday-frost/releases/latest) 下載 `antigravity-holiday-frost-v1.6.0.zip`（附 `SHA256SUMS.txt` 校驗檔），解壓後於目錄執行：
 
 ```bash
-# 單次注入試玩（不註冊常駐，重開即恢復）
-npm run once
-
-# （可選）若另外希望在左側欄額外顯示獨立預覽工作台
-npm run install:with-sidecar
-
-# 完整解除安裝（停止並移除系統服務、即時清除畫面特效與設定分頁）
-npm run uninstall:plugin
+npm run install:plugin
 ```
 
-### 2. 瀏覽器獨立試玩 / 油猴腳本
+> **與 `antigravity-codex-theme` 共用 CDP 埠**：若你已安裝 `antigravity-codex-theme` 或已在 `~/.antigravity/argv.json` 開啟 `remote-debugging-port`，本外掛會自動讀取 `DevToolsActivePort` 共用本地埠，無須重啟 Antigravity，且設定分頁與輸入框雪脊均已像素級對齊。
 
-- 雙擊開啟 [`demo/index.html`](./demo/index.html) 即可在任意瀏覽器體驗完整物理互動。
-- 在 Tampermonkey / Violentmonkey 安裝 [`userscript/holiday-frost.user.js`](./userscript/holiday-frost.user.js) 可用於 ChatGPT、Claude、Gemini Web。
+### 方式 3：獨立瀏覽器試玩 / 油猴腳本
+
+- **獨立互動預覽頁**：直接用瀏覽器開啟 [`demo/index.html`](./demo/index.html) 即可零安裝體驗完整物理特效。
+- **網頁 AI 油猴腳本**：在 Tampermonkey / Violentmonkey 安裝 [`userscript/holiday-frost.user.js`](./userscript/holiday-frost.user.js)（或於 Release 頁下載），即可在 ChatGPT、Claude、Gemini Web 啟用。
+
+### 常用指令速查
+
+| 指令 | 用途說明 |
+| --- | --- |
+| `npm run install:plugin` | 註冊靜默常駐守護程式並立即啟動（推薦 · 零側欄模式） |
+| `npm run status` | 查詢設定檔、Daemon PID、自啟動註冊與 CDP 連線狀態 |
+| `npm run once` | 單次注入試玩（不註冊常駐，重啟 Antigravity 即恢復） |
+| `npm run install:with-sidecar` | （可選）額外啟用左側欄獨立預覽工作台 |
+| `npm run uninstall:plugin` | 停止並移除系統自啟動服務，同時即時清除畫面特效與設定分頁 |
+| `npm test` | 執行全套 27 項單元測試（物理引擎、安全匯出入、CDP 探測、熱更新） |
 
 ---
 
-## 設定檔（`~/.gemini/antigravity/holiday-frost.json`）
+## 🔒 安全模型與預設檔匯出入
+
+為確保分享與導入社群配色設定檔時不受惡意載荷威脅，[`src/preset-io.mjs`](./src/preset-io.mjs) 與瀏覽器核心 [`src/engine-core.js`](./src/engine-core.js) 實作**雙端一致性白名單校驗（Double-Validation）**：
+
+| 威脅類型 | 防禦機制 |
+| --- | --- |
+| **原型污染（Prototype Pollution）** | 遞迴掃描並直接拒收任何 `__proto__`、`constructor`、`prototype` 鍵；寫入設定檔前使用 `Object.create(null)` 清洗。 |
+| **XSS / HTML 注入** | `antigravity/runtime-bootstrap.js` 全程禁用 `innerHTML`（靜態檢核 **`0` 處**），全介面皆以 `createElement` / `textContent` / `createElementNS` 建構 DOM。 |
+| **CSS 注入** | 所有色票欄位嚴格匹配 `/^#[0-9a-fA-F]{6}$/`，拒絕 `expression(...)`、`url(...)`、分號或任何 CSS 字串。 |
+| **RCE / 非法指令鍵** | 採用封閉式視覺與物理白名單；自動剝除未知鍵，且明確禁止導入覆寫 `injectSettingsPanel`、`targetScope` 等執行時期控制欄位。 |
+| **DoS（大檔 / 深層嵌套 / 控制字元）** | 強制上限 `16 KB`（`16384 bytes`）、拒收 NUL (`\0`) 與控制字元、限制 JSON 巢狀深度 `≤ 4`、鍵總數 `≤ 64`。 |
+
+<details>
+<summary>📄 展開檢視純資料 Preset JSON 格式範例（<code>antigravity-holiday-frost/preset/v1</code>）</summary>
+
+```json
+{
+  "$schema": "antigravity-holiday-frost/preset/v1",
+  "format": "antigravity-holiday-frost-preset",
+  "version": 1,
+  "meta": {
+    "name": "Winter Aurora Custom"
+  },
+  "settings": {
+    "theme": "winter-frost",
+    "customColorEnabled": true,
+    "colorMode": "gradient",
+    "gradientType": "linear",
+    "gradientAngle": 135,
+    "gradientShiftSpeed": 0.45,
+    "primaryColor": "#7DD3FC",
+    "secondaryColor": "#818CF8",
+    "accentColor": "#F472B6",
+    "cornerStyle": "frost-ferns",
+    "cornerLayout": "diagonal",
+    "particleShape": "crystal",
+    "ridgeStyle": "snow-ridge",
+    "fallSpeed": 1.0,
+    "windSway": 1.0,
+    "particleScale": 1.0,
+    "frostIntensity": 1.0,
+    "snowDensity": 1.0,
+    "snowpackLevel": 0.35
+  }
+}
+```
+
+</details>
+
+---
+
+## 🧩 架構總覽與目錄結構
+
+```mermaid
+flowchart LR
+  Config["~/.gemini/antigravity/holiday-frost.json"]
+  Daemon["Silent CDP Daemon<br/>(OS fs.watch + Lazy Build)"]
+  Renderer["Antigravity Renderer<br/>(Batched Canvas + Native Settings Tab)"]
+  GitHub["GitHub main<br/>(git pull --ff-only)"]
+  Demo["Web Demo / Userscript<br/>(demo/index.html)"]
+
+  Daemon <-->|"OS fs.watch + Runtime.addBinding 雙向同步"| Config
+  Daemon -->|"共用本地 CDP 埠 (零二進位修改 / 不佔側欄)"| Renderer
+  Daemon -.->|"設定頁一鍵檢查與套用更新"| GitHub
+  Demo -.->|"共用同一 src/engine-core.js 核心引擎"| Renderer
+```
+
+```text
+antigravity-holiday-frost/
+├── assets/                       # README 雙主題向量橫幅與架構展示 SVG
+│   ├── banner-dark.svg
+│   ├── banner-light.svg
+│   ├── showcase-preview.svg
+│   └── perf-architecture.svg
+├── src/
+│   ├── engine-core.js            # 雙層 Canvas 物理引擎（4-Bucket 批次繪製、失焦休眠、雙端預設檔校驗）
+│   ├── config.mjs                # 主題色票定義（官方存檔 + 自創主題）與參數正規化
+│   ├── config-store.mjs          # 原子化讀寫 ~/.gemini/antigravity/holiday-frost.json
+│   └── preset-io.mjs             # Node 端安全 JSON 預設檔導出／導入模組
+├── antigravity/
+│   ├── cdp-discovery.mjs         # 自動探索 DevToolsActivePort 與 argv.json（共用既有 CDP 埠）
+│   ├── cdp-bridge.mjs            # 零依賴 WebSocket CDP 橋接、OS fs.watch 熱重載與雙向 RPC
+│   ├── cdp-daemon.mjs            # 背景守護進程（支援更新後自重啟）
+│   ├── runtime-bootstrap.js      # 原生設定分頁 UI、即時預覽、分離式 DOM 監聽（0 innerHTML）
+│   ├── updater.mjs               # GitHub 安全快進更新器（git pull --ff-only）
+│   └── install.mjs               # 跨平台安裝／狀態檢查／完整解除安裝 CLI
+├── sidecar/                      # （選用）左側欄預覽工作台
+├── demo/index.html               # 瀏覽器獨立互動試玩頁
+├── userscript/holiday-frost.user.js  # Tampermonkey / Violentmonkey 網頁腳本
+└── test/                         # 27 項 Node 原生測試（node --test）
+```
+
+---
+
+## ⚙️ 設定檔參考
+
+所有設定會自動原子寫入 `~/.gemini/antigravity/holiday-frost.json` 並即時同步至所有開啟的 Antigravity 視窗：
 
 | 欄位 | 預設值 | 說明 |
 | --- | --- | --- |
-| `enabled` | `true` | 總開關（全年無 1/1 日期限制） |
-| `theme` | `"winter-frost"` | `winter-frost`（原版 1:1）/ `aurora-ice` / `sakura-drift` / `solstice-gold` |
-| `nativeBehavior` | `"yield"` | `yield`（官方開啟時退讓，1/1 後接手）/ `replace`（一律由插件接管）/ `coexist` |
-| `frostEnabled` | `true` | 角落冰晶結霜層 |
-| `snowEnabled` | `true` | 頂部飄雪與積雪脊層 |
-| `followContextUsage` | `true` | 自動讀取 `Ctx %` 連動積雪厚度、雪花量與壓縮雪崩 |
-| `frostIntensity` | `1.0` | 冰霜濃郁度（`0.2` – `1.8`） |
-| `snowDensity` | `1.0` | 飄雪密度（`0.2` – `2.0`） |
-| `snowpackLevel` | `0.35` | 基準積雪厚度（`0` – `1`） |
-| `typingMelt` | `true` | 打字體溫融霜（0 → 24 字） |
-| `typingPuffs` | `true` | 打字輕揚細雪 |
-| `submitBurst` | `true` | 送出／清空訊息雪爆 |
+| `enabled` | `true` | 總開關（全年有效，無 1/1 到期限制） |
+| `theme` | `"winter-frost"` | 目標主題 ID：`winter-frost`（官方 1:1 存檔）或 6 款自創主題 |
+| `nativeBehavior` | `"yield"` | `yield`（官方開啟時退讓，到期無縫接手）/ `replace`（強制接管）/ `coexist` |
+| `frostEnabled` | `true` | 開啟角落冰晶結霜層 |
+| `snowEnabled` | `true` | 開啟頂部飄雪與積雪脊層 |
+| `followContextUsage` | `true` | 自動讀取對話 `Ctx %` 連動積雪厚度、雪花量與壓縮雪崩 |
+| `typingMelt` | `true` | 打字體溫融霜（0 → 24 字平滑融化至 6%，清空後結霜回歸） |
+| `typingPuffs` | `true` | 打字節流輕揚細雪（5 顆） |
+| `submitBurst` | `true` | 送出／清空訊息雪爆（22 顆） |
+
+<details>
+<summary>🎛️ 展開檢視進階 RGB / 漸層 / 樣式與物理欄位</summary>
+
+| 欄位 | 預設值 | 允許範圍 / 選項 |
+| --- | --- | --- |
+| `customColorEnabled` | `false` | `true` / `false`（啟用自訂三色與漸層覆蓋） |
+| `colorMode` | `"solid"` | `"solid"` / `"gradient"` |
+| `gradientType` | `"linear"` | `"linear"` / `"radial"` / `"rainbow"` |
+| `gradientAngle` | `135` | `0` – `360`（度） |
+| `gradientShiftSpeed` | `0.35` | `0.0` – `2.0`（漸層流動速率倍率） |
+| `primaryColor` / `secondaryColor` / `accentColor` | `#7DD3FC` 等 | 嚴格 `#RRGGBB` 十六進位色票 |
+| `cornerStyle` | `"frost-ferns"` | `"frost-ferns"` / `"soft-glow"` / `"sparkle-burst"` / `"minimal-rim"` |
+| `cornerLayout` | `"diagonal"` | `"diagonal"` / `"top-corners"` / `"all-corners"` |
+| `particleShape` | `"auto"` | `"auto"` / `"flake"` / `"crystal"` / `"petal"` / `"sparkle"` / `"heart"` / `"confetti"` / `"ember"` |
+| `ridgeStyle` | `"snow-ridge"` | `"snow-ridge"` / `"soft-mist"` / `"none"` |
+| `frostIntensity` | `1.0` | `0.2` – `1.8` |
+| `snowDensity` | `1.0` | `0.2` – `2.0` |
+| `snowpackLevel` | `0.35` | `0.0` – `1.0` |
+| `fallSpeed` | `1.0` | `0.3` – `2.5` |
+| `windSway` | `1.0` | `0.0` – `2.5` |
+| `particleScale` | `1.0` | `0.5` – `2.0` |
+
+</details>
 
 ---
 
-## 測試
+## 🛠️ 開發、熱重載與測試
+
+修改 `src/engine-core.js` 或 `antigravity/runtime-bootstrap.js` 後，常駐守護程式會在 ~0.3 秒內透過 OS `fs.watch` 自動無感熱重載至 Antigravity（不關閉目前設定分頁，無須重開 App）。
 
 ```bash
+# 執行全套 27 項單元與安全性測試
 npm test
 ```
 
-## License
+---
 
-[MIT](./LICENSE)
+## 📄 License
+
+本專案以 [MIT License](./LICENSE) 開源釋出。

@@ -1,0 +1,187 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 380" width="1200" height="380" role="img" aria-label="Antigravity Holiday Frost — Dark Hero Banner">
+  <defs>
+    <linearGradient id="bg-dark" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0B1120"/>
+      <stop offset="52%" stop-color="#111C33"/>
+      <stop offset="100%" stop-color="#0F172A"/>
+    </linearGradient>
+    <radialGradient id="frost-tr" cx="100%" cy="0%" r="52%">
+      <stop offset="0%" stop-color="#7DD3FC" stop-opacity="0.30"/>
+      <stop offset="45%" stop-color="#38BDF8" stop-opacity="0.11"/>
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="frost-bl" cx="0%" cy="100%" r="42%">
+      <stop offset="0%" stop-color="#BAE6FD" stop-opacity="0.22"/>
+      <stop offset="55%" stop-color="#60A5FA" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#60A5FA" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="title-grad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#F8FAFC"/>
+      <stop offset="58%" stop-color="#E0F2FE"/>
+      <stop offset="100%" stop-color="#7DD3FC"/>
+    </linearGradient>
+    <linearGradient id="ridge-dark" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#F0F9FF" stop-opacity="0.96"/>
+      <stop offset="100%" stop-color="#93C5FD" stop-opacity="0.88"/>
+    </linearGradient>
+    <linearGradient id="card-border-dark" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#7DD3FC" stop-opacity="0.65"/>
+      <stop offset="50%" stop-color="#475569" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#BAE6FD" stop-opacity="0.55"/>
+    </linearGradient>
+    <radialGradient id="card-frost-tr" cx="100%" cy="0%" r="65%">
+      <stop offset="0%" stop-color="#E0F2FE" stop-opacity="0.34"/>
+      <stop offset="45%" stop-color="#7DD3FC" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#7DD3FC" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="card-frost-bl" cx="0%" cy="100%" r="48%">
+      <stop offset="0%" stop-color="#BAE6FD" stop-opacity="0.24"/>
+      <stop offset="60%" stop-color="#60A5FA" stop-opacity="0.05"/>
+      <stop offset="100%" stop-color="#60A5FA" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="accent-btn" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#60A5FA"/>
+      <stop offset="100%" stop-color="#3B82F6"/>
+    </linearGradient>
+    <clipPath id="banner-clip">
+      <rect x="0" y="0" width="1200" height="380" rx="22"/>
+    </clipPath>
+    <clipPath id="composer-clip">
+      <rect x="646" y="128" width="490" height="136" rx="22"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#banner-clip)">
+    <rect width="1200" height="380" fill="url(#bg-dark)"/>
+    <rect width="1200" height="380" fill="url(#frost-tr)"/>
+    <rect width="1200" height="380" fill="url(#frost-bl)"/>
+
+    <!-- Subtle geometric grid -->
+    <g stroke="#94A3B8" stroke-opacity="0.06" stroke-width="1">
+      <path d="M0 95 H1200 M0 190 H1200 M0 285 H1200"/>
+      <path d="M200 0 V380 M400 0 V380 M600 0 V380 M800 0 V380 M1000 0 V380"/>
+    </g>
+
+    <!-- Corner frost ferns (top-right decorative) -->
+    <g stroke="#BAE6FD" stroke-linecap="round" fill="none" opacity="0.34">
+      <path d="M1198 6 L1124 72 M1164 36 L1152 14 M1146 52 L1178 58 M1136 60 L1116 48" stroke-width="1.4"/>
+      <path d="M1196 34 L1158 104 M1176 70 L1194 82 M1168 84 L1146 88" stroke-width="1.1"/>
+      <path d="M1160 2 L1080 42 M1120 22 L1104 8 M1102 31 L1118 48" stroke-width="1.1"/>
+    </g>
+
+    <!-- Ambient drifting snow particles -->
+    <g fill="#E0F2FE">
+      <circle cx="688" cy="64" r="2.2" opacity="0.72"/>
+      <circle cx="742" cy="48" r="1.6" opacity="0.52"/>
+      <circle cx="798" cy="84" r="2.6" opacity="0.80"/>
+      <circle cx="852" cy="56" r="1.8" opacity="0.62"/>
+      <circle cx="912" cy="76" r="2.4" opacity="0.76"/>
+      <circle cx="964" cy="42" r="1.7" opacity="0.50"/>
+      <circle cx="1018" cy="70" r="2.5" opacity="0.82"/>
+      <circle cx="1076" cy="52" r="1.9" opacity="0.60"/>
+      <circle cx="1122" cy="88" r="2.1" opacity="0.74"/>
+      <circle cx="722" cy="96" r="1.5" opacity="0.48"/>
+      <circle cx="886" cy="100" r="1.9" opacity="0.65"/>
+      <circle cx="1044" cy="98" r="1.6" opacity="0.54"/>
+      <circle cx="570" cy="74" r="1.4" opacity="0.32"/>
+      <circle cx="628" cy="108" r="1.8" opacity="0.42"/>
+      <circle cx="1152" cy="138" r="1.6" opacity="0.45"/>
+      <circle cx="108" cy="312" r="1.5" opacity="0.28"/>
+      <circle cx="48" cy="278" r="2.0" opacity="0.34"/>
+    </g>
+
+    <!-- Left Brand Column -->
+    <g transform="translate(62, 68)">
+      <!-- Snowflake Emblem -->
+      <rect x="0" y="0" width="54" height="54" rx="15" fill="#1E293B" stroke="#7DD3FC" stroke-opacity="0.45" stroke-width="1.2"/>
+      <g transform="translate(27, 27)" stroke="#7DD3FC" stroke-width="2" stroke-linecap="round" fill="none">
+        <line x1="0" y1="-15" x2="0" y2="15"/>
+        <line x1="-13" y1="-7.5" x2="13" y2="7.5"/>
+        <line x1="13" y1="-7.5" x2="-13" y2="7.5"/>
+        <path d="M-4,-11 L0,-7 L4,-11"/>
+        <path d="M-4,11 L0,7 L4,11"/>
+        <path d="M-11,-2 L-6,-3.5 L-7.5,-8.5"/>
+        <path d="M11,2 L6,3.5 L7.5,8.5"/>
+        <path d="M11,-2 L6,-3.5 L7.5,-8.5"/>
+        <path d="M-11,2 L-6,3.5 L-7.5,8.5"/>
+      </g>
+
+      <!-- Eyebrow pill -->
+      <rect x="70" y="13" width="244" height="28" rx="14" fill="#1E3A5F" fill-opacity="0.65" stroke="#38BDF8" stroke-opacity="0.38"/>
+      <circle cx="87" cy="27" r="4" fill="#38BDF8"/>
+      <text x="99" y="31.5" fill="#BAE6FD" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12.5" font-weight="600" letter-spacing="0.4">SEASONAL TOUCHES · PERMANENT</text>
+
+      <!-- Main Title -->
+      <text x="0" y="106" fill="url(#title-grad)" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="42" font-weight="800" letter-spacing="-0.8">Antigravity Holiday Frost</text>
+
+      <!-- Subtitle -->
+      <text x="0" y="142" fill="#CBD5E1" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang TC', 'Microsoft JhengHei', sans-serif" font-size="16.5" font-weight="400">永久留存原版「節慶點綴」結霜與飄雪 · 突破 1/1 期限限制</text>
+      <text x="0" y="168" fill="#94A3B8" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang TC', 'Microsoft JhengHei', sans-serif" font-size="14">零側欄干擾 · 零原生二進位修改 · 零外部依賴 · 穩態背景 0% CPU</text>
+
+      <!-- Feature Metric Pills -->
+      <g transform="translate(0, 200)" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="600">
+        <rect x="0" y="0" width="90" height="30" rx="15" fill="#0F172A" stroke="#38BDF8" stroke-opacity="0.5"/>
+        <text x="45" y="19.5" text-anchor="middle" fill="#7DD3FC">v1.6.0</text>
+
+        <rect x="102" y="0" width="128" height="30" rx="15" fill="#0F172A" stroke="#334155"/>
+        <text x="166" y="19.5" text-anchor="middle" fill="#E2E8F0">0.02ms / frame</text>
+
+        <rect x="242" y="0" width="124" height="30" rx="15" fill="#0F172A" stroke="#334155"/>
+        <text x="304" y="19.5" text-anchor="middle" fill="#E2E8F0">0% Idle CPU</text>
+
+        <rect x="378" y="0" width="134" height="30" rx="15" fill="#0F172A" stroke="#334155"/>
+        <text x="445" y="19.5" text-anchor="middle" fill="#E2E8F0">Zero innerHTML</text>
+      </g>
+    </g>
+
+    <!-- Right Composer Live Mockup -->
+    <g>
+      <!-- Outer soft shadow -->
+      <rect x="646" y="128" width="490" height="136" rx="22" fill="#020617" opacity="0.55" transform="translate(0, 8)"/>
+
+      <!-- 3-Frequency Snow Ridge resting smoothly on top edge -->
+      <path d="M664 128 C684 114, 712 117, 738 119 C770 121, 796 111, 830 114 C862 117, 892 121, 926 115 C962 109, 994 116, 1028 119 C1058 121, 1086 113, 1116 128 Z" fill="url(#ridge-dark)"/>
+      <path d="M664 128 C684 114, 712 117, 738 119 C770 121, 796 111, 830 114 C862 117, 892 121, 926 115 C962 109, 994 116, 1028 119 C1058 121, 1086 113, 1116 128" fill="none" stroke="#BAE6FD" stroke-opacity="0.7" stroke-width="1.2"/>
+
+      <!-- Composer Card Base -->
+      <rect x="646" y="128" width="490" height="136" rx="22" fill="#161E2E" stroke="url(#card-border-dark)" stroke-width="1.4"/>
+
+      <!-- Clipped Frost Overlays Inside Composer Card -->
+      <g clip-path="url(#composer-clip)">
+        <rect x="646" y="128" width="490" height="136" fill="url(#card-frost-tr)"/>
+        <rect x="646" y="128" width="490" height="136" fill="url(#card-frost-bl)"/>
+        <!-- Top-right Frost Ferns -->
+        <g stroke="#E0F2FE" stroke-linecap="round" fill="none" opacity="0.55">
+          <path d="M1134 130 L1082 174 M1108 152 L1100 136 M1098 160 L1118 164" stroke-width="1.2"/>
+          <path d="M1132 150 L1102 194 M1116 173 L1128 180 M1110 182 L1095 182" stroke-width="1.0"/>
+          <path d="M1108 129 L1054 156 M1084 141 L1076 131 M1072 147 L1082 158" stroke-width="1.0"/>
+        </g>
+        <!-- Bottom-left Frost Ferns -->
+        <g stroke="#BAE6FD" stroke-linecap="round" fill="none" opacity="0.42">
+          <path d="M648 262 L680 232 M664 247 L656 238 M668 243 L682 246" stroke-width="1.0"/>
+          <path d="M666 263 L698 244 M682 253 L678 261" stroke-width="0.9"/>
+        </g>
+        <!-- Frost Specks -->
+        <g fill="#E0F2FE" opacity="0.55">
+          <circle cx="1116" cy="142" r="1.1"/><circle cx="1098" cy="148" r="0.9"/><circle cx="1124" cy="166" r="1.2"/>
+          <circle cx="1074" cy="138" r="0.9"/><circle cx="1104" cy="176" r="1.0"/><circle cx="1062" cy="146" r="0.8"/>
+          <circle cx="662" cy="252" r="1.0"/><circle cx="676" cy="242" r="0.9"/><circle cx="690" cy="256" r="0.8"/>
+        </g>
+      </g>
+
+      <!-- Composer Placeholder & Toolbar -->
+      <text x="672" y="176" fill="#94A3B8" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang TC', 'Microsoft JhengHei', sans-serif" font-size="15.5">向智能體提問，輸入文字體驗體溫融霜與揚雪…</text>
+      <text x="672" y="236" fill="#64748B" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5">+  Winter Frost 1:1  ·  Ctx 35%</text>
+
+      <!-- Send Button -->
+      <circle cx="1102" cy="230" r="16" fill="url(#accent-btn)"/>
+      <path d="M1102 236 V224 M1097 229 L1102 224 L1107 229" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+
+      <!-- Caption under composer -->
+      <text x="891" y="298" text-anchor="middle" fill="#64748B" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12">Live Dual-Canvas Physics · Frost Fern Crystallization + Context-Aware Snow Ridge</text>
+    </g>
+
+    <!-- Border Frame -->
+    <rect x="0.75" y="0.75" width="1198.5" height="378.5" rx="21.5" fill="none" stroke="#38BDF8" stroke-opacity="0.22" stroke-width="1.5"/>
+  </g>
+</svg>
