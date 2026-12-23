@@ -332,6 +332,64 @@ test('a view that regains focus shows settings changed elsewhere and posts nothi
   assert.equal(readConfig(page.cfgPath).frostEnabled, true);
 });
 
+test('a focus refresh never competes with a save', async (t) => {
+  let stored = CORE.normalizeConfig(CORE.DEFAULT_CONFIG);
+  let gated = false;
+  let gets = 0;
+  const gates = { GET: [], POST: [] };
+  const page = await bootPage(t, {
+    respond: ({ method, posts }) => {
+      if (method === 'GET') gets++;
+      // The server reads or writes the file when the request arrives; only the answer is held back.
+      if (method === 'POST') stored = CORE.normalizeConfig({ ...stored, ...posts.at(-1) });
+      const reply = jsonResponse({ ok: true, config: stored, configPath: '' });
+      return gated ? new Promise((resolve) => gates[method].push(() => resolve(reply))) : reply;
+    }
+  });
+  // settle() waits for every open request, so it cannot be used while an answer is held back.
+  const ticks = async () => {
+    for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve));
+  };
+  const slider = page.getEl('optSnowDensity');
+  gated = true;
+
+  // Nothing is read while an edit waits for its save or the save is open: its response is the fresh config.
+  gets = 0;
+  slider.fire('input', { target: { value: '1.4' } });
+  page.window.fire('focus');
+  assert.equal(gets, 0, 'refresh sent while an edit is waiting to be saved');
+  await page.runTimers();
+  assert.equal(page.posts.length, 1);
+  page.window.fire('focus');
+  assert.equal(gets, 0, 'refresh sent while a save is open');
+  gates.POST.shift()();
+  await ticks();
+  assert.equal(slider.value, '1.4');
+
+  // A refresh that read the file before an edit and answers during its save is out of date.
+  page.window.fire('focus');
+  assert.equal(gates.GET.length, 1, 'an idle page does refresh');
+  slider.fire('input', { target: { value: '1.8' } });
+  await page.runTimers();
+  assert.deepEqual(page.posts.at(-1), { snowDensity: 1.8 });
+  gates.GET.shift()();
+  await ticks();
+  assert.equal(slider.value, '1.8', 'the slider jumped back during the save');
+  gates.POST.shift()();
+  await ticks();
+
+  // The same when the answer arrives only after the save has finished.
+  page.window.fire('focus');
+  slider.fire('input', { target: { value: '0.7' } });
+  await page.runTimers();
+  gates.POST.shift()();
+  await ticks();
+  gates.GET.shift()();
+  await ticks();
+  assert.equal(slider.value, '0.7', 'the slider jumped back after the save');
+  assert.equal(stored.snowDensity, 0.7);
+});
+
 test('a theme button pressed while the page re-renders is still the one in the grid', async (t) => {
   const page = await bootPage(t);
   const before = [...page.themeButtons()];
