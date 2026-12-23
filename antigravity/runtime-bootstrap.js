@@ -1,6 +1,5 @@
 /**
  * Antigravity Holiday Frost — Native Antigravity-Styled Renderer Runtime (antigravity/runtime-bootstrap.js)
- * Version 1.6.0
  *
  * - Native Antigravity Settings aesthetic (Light & Dark dual tokens, pill controls, blue-glow cards)
  * - Persistent non-flickering live Antigravity composer preview

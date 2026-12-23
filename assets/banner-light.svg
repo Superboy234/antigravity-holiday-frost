@@ -92,27 +92,27 @@
         <path d="M-11,2 L-6,3.5 L-7.5,8.5"/>
       </g>
 
-      <rect x="70" y="13" width="244" height="28" rx="14" fill="#DBEAFE" stroke="#93C5FD"/>
+      <rect x="70" y="13" width="258" height="28" rx="14" fill="#DBEAFE" stroke="#93C5FD"/>
       <circle cx="87" cy="27" r="4" fill="#2563EB"/>
       <text x="99" y="31.5" fill="#1D4ED8" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12.5" font-weight="600" letter-spacing="0.4">SEASONAL TOUCHES · PERMANENT</text>
 
       <text x="0" y="106" fill="url(#title-grad-l)" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="42" font-weight="800" letter-spacing="-0.8">Antigravity Holiday Frost</text>
 
       <text x="0" y="142" fill="#1E293B" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang TC', 'Microsoft JhengHei', sans-serif" font-size="16.5" font-weight="500">永久留存原版「節慶點綴」結霜與飄雪 · 突破 1/1 期限限制</text>
-      <text x="0" y="168" fill="#475569" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang TC', 'Microsoft JhengHei', sans-serif" font-size="14">零側欄干擾 · 零原生二進位修改 · 零外部依賴 · 穩態背景 0% CPU</text>
+      <text x="0" y="168" fill="#475569" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang TC', 'Microsoft JhengHei', sans-serif" font-size="14">零側欄干擾 · 零原生二進位修改 · 零外部依賴 · 失焦零動畫幀</text>
 
       <g transform="translate(0, 200)" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="600">
         <rect x="0" y="0" width="90" height="30" rx="15" fill="#FFFFFF" stroke="#60A5FA"/>
-        <text x="45" y="19.5" text-anchor="middle" fill="#1D4ED8">v1.6.0</text>
+        <text x="45" y="19.5" text-anchor="middle" fill="#1D4ED8">v1.7.0</text>
 
         <rect x="102" y="0" width="128" height="30" rx="15" fill="#FFFFFF" stroke="#CBD5E1"/>
-        <text x="166" y="19.5" text-anchor="middle" fill="#1E293B">0.02ms / frame</text>
+        <text x="166" y="19.5" text-anchor="middle" fill="#1E293B">12 fps ambient</text>
 
         <rect x="242" y="0" width="124" height="30" rx="15" fill="#FFFFFF" stroke="#CBD5E1"/>
-        <text x="304" y="19.5" text-anchor="middle" fill="#1E293B">0% Idle CPU</text>
+        <text x="304" y="19.5" text-anchor="middle" fill="#1E293B">0 fps unfocused</text>
 
         <rect x="378" y="0" width="134" height="30" rx="15" fill="#FFFFFF" stroke="#CBD5E1"/>
-        <text x="445" y="19.5" text-anchor="middle" fill="#1E293B">Zero innerHTML</text>
+        <text x="445" y="19.5" text-anchor="middle" fill="#1E293B">No innerHTML in-app</text>
       </g>
     </g>
 

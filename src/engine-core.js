@@ -1,6 +1,6 @@
 /**
  * Antigravity Holiday Frost — Clean-Room Multi-Festival Dual-Layer Canvas Engine (src/engine-core.js)
- * Zero dependencies. Version 1.3.0.
+ * Zero dependencies.
  *
  * Layer 1 (Corners): 4 corner styles (frost-ferns, soft-glow, sparkle-burst, minimal-rim),
  *                    3 layouts (diagonal, top-corners, all-corners), custom RGB & live Gradients,
@@ -12,7 +12,7 @@
 (function initHolidayFrostCore(globalScope) {
   'use strict';
 
-  const CORE_VERSION = '1.6.0';
+  const CORE_VERSION = '1.7.0';
 
   const THEMES = Object.freeze({
     'winter-frost': {

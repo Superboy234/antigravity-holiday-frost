@@ -1,6 +1,6 @@
 /**
  * Seasonal & Festival presets, custom RGB/Gradient options, and configuration
- * normalization for Antigravity Holiday Frost (v1.3.0).
+ * normalization for Antigravity Holiday Frost.
  */
 
 export const CONFIG_VERSION = 2;
