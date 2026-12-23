@@ -84,7 +84,8 @@ export async function getLocalBuildInfo(repoRoot = REPO_ROOT) {
     isGitRepo: true,
     branch: branchRes.ok ? branchRes.stdout : null,
     commit: headRes.ok ? headRes.stdout : null,
-    dirty: statusRes.ok ? statusRes.stdout.length > 0 : false
+    // Unknown counts as dirty: no update may run on a checkout whose state cannot be read.
+    dirty: statusRes.ok ? statusRes.stdout.length > 0 : true
   };
 }
 
@@ -230,6 +231,61 @@ async function runCheck(repoRoot) {
   };
 }
 
+const splitNul = (text) => text.split('\0').filter(Boolean);
+
+/** Files the pending update adds that already exist here (untracked): they belong to the user. */
+async function listUpdateAdditions(repoRoot) {
+  const res = await runGit(['diff', '--name-only', '--no-renames', '--diff-filter=A', '-z', 'HEAD', REMOTE_REF], {
+    cwd: repoRoot
+  });
+  return res.ok ? splitNul(res.stdout).filter((file) => fs.existsSync(path.join(repoRoot, file))) : null;
+}
+
+/**
+ * Take back a fast-forward that stopped half-way. When git cannot replace a file (on Windows: one that
+ * another program holds open) it leaves the files it has already written, with HEAD unmoved: a mix of two
+ * versions that also looks like local edits and would block every later update.
+ *
+ * Only what the update itself wrote is touched: a file counts when its content is exactly the one in
+ * the new version. Anything else, such as an edit made meanwhile, stays as it is. `untrackedBefore` is
+ * the result of listUpdateAdditions() from before the update.
+ */
+export async function undoPartialUpdate(repoRoot, { untrackedBefore }) {
+  const [changedRes, foreignRes] = await Promise.all([
+    runGit(['diff', '--name-only', '--no-renames', '-z', 'HEAD', '--'], { cwd: repoRoot }),
+    runGit(['diff', '--name-only', '--no-renames', '-z', REMOTE_REF, '--'], { cwd: repoRoot })
+  ]);
+  if (!changedRes.ok || !foreignRes.ok || !untrackedBefore) return { undone: 0, clean: false };
+
+  let undone = 0;
+  const notFromUpdate = new Set(splitNul(foreignRes.stdout));
+  const written = splitNul(changedRes.stdout).filter((file) => !notFromUpdate.has(file));
+  if (written.length) {
+    const res = await runGit(['--literal-pathspecs', 'checkout', '--quiet', '--', ...written], {
+      cwd: repoRoot,
+      timeoutMs: 0
+    });
+    if (res.ok) undone += written.length;
+  }
+
+  let clean = true;
+  for (const file of (await listUpdateAdditions(repoRoot)) ?? []) {
+    if (untrackedBefore.has(file)) continue;
+    const [here, there] = await Promise.all([
+      runGit(['hash-object', '--', file], { cwd: repoRoot }),
+      runGit(['rev-parse', `${REMOTE_REF}:${file}`], { cwd: repoRoot })
+    ]);
+    if (!here.ok || !there.ok || here.stdout !== there.stdout) continue;
+    try {
+      fs.unlinkSync(path.join(repoRoot, file));
+      undone += 1;
+    } catch {
+      clean = false;
+    }
+  }
+  return { undone, clean: clean && !(await getLocalBuildInfo(repoRoot)).dirty };
+}
+
 async function runApply(repoRoot) {
   // Not checkForUpdates(): that would wait in the queue behind this very request.
   const pre = await runCheck(repoRoot);
@@ -251,18 +307,30 @@ async function runApply(repoRoot) {
   const diffRes = await runGit(['diff', '--name-only', `HEAD..${REMOTE_REF}`], { cwd: repoRoot });
   const changedFiles = diffRes.ok ? diffRes.stdout.split(/\r?\n/).filter(Boolean) : [];
 
+  const present = await listUpdateAdditions(repoRoot);
+  const untrackedBefore = present && new Set(present);
+  const headBefore = await runGit(['rev-parse', 'HEAD'], { cwd: repoRoot });
+
   // The check above has just fetched, so this is purely local. It has no time limit on purpose:
   // on Windows a timeout only ends git's wrapper process, the real git.exe would finish the update
   // after we reported a failure, and stopping git half-way through a checkout is worse than waiting.
   // --no-stat: the summary is printed after HEAD has moved, and failing there would look like no update.
   const mergeRes = await runGit(['merge', '--ff-only', '--no-stat', REMOTE_REF], { cwd: repoRoot, timeoutMs: 0 });
   if (!mergeRes.ok) {
+    let message = mergeRes.stderr || 'git merge --ff-only 失敗';
+    const headAfter = await runGit(['rev-parse', 'HEAD'], { cwd: repoRoot });
+    if (headBefore.ok && headAfter.ok && headBefore.stdout === headAfter.stdout) {
+      const { undone, clean } = await undoPartialUpdate(repoRoot, { untrackedBefore });
+      const reason = message.split(/\r?\n/)[0];
+      if (!clean) message = `更新中斷，且未能完全還原；請在外掛資料夾執行 git status 查看（${reason}）`;
+      else if (undone > 0) message = `更新中斷，已還原成更新前的狀態；請關閉占用外掛檔案的程式後再試（${reason}）`;
+    }
     return {
       ...pre,
       ok: false,
       applied: false,
       needsDaemonRestart: false,
-      message: mergeRes.stderr || 'git merge --ff-only 失敗'
+      message
     };
   }
 

@@ -10,9 +10,9 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { applyUpdate, checkForUpdates, getLocalBuildInfo } from '../antigravity/updater.mjs';
+import { applyUpdate, checkForUpdates, getLocalBuildInfo, undoPartialUpdate } from '../antigravity/updater.mjs';
 
 const WORK = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-hf-updater-'));
 
@@ -425,4 +425,81 @@ test('an update of the injected bundle alone needs no daemon restart', needsGit,
   assert.equal(res.applied, true, res.message);
   assert.ok(res.changedFiles.includes('src/engine-core.js'));
   assert.equal(res.needsDaemonRestart, false, 'a hot reload covers these files');
+});
+
+// --- an update that fails half-way ------------------------------------------------------------------
+
+const read = (dir, rel) => fs.readFileSync(path.join(dir, rel), 'utf8');
+
+/** What git leaves behind when it stops in the middle of a fast-forward: some files new, HEAD old. */
+function leaveHalfUpdated(dir) {
+  write(dir, 'package.json', pkg('1.2.0'));
+  write(dir, 'src/engine-core.js', '// v3\n');
+  write(dir, 'NEW-IN-V2.md', 'added upstream in v2\n');
+}
+
+test('a half-applied update is taken back, and only what the update wrote', needsGit, async () => {
+  const fx = getFixture();
+  const dir = cloneAt('v1');
+  await checkForUpdates(dir); // fetches origin/main
+  leaveHalfUpdated(dir);
+  write(dir, 'README.md', 'edited by the user while the update ran\n');
+
+  const res = await undoPartialUpdate(dir, { untrackedBefore: new Set() });
+  assert.deepEqual(res, { undone: 3, clean: false }, 'the user edit is still there, so the tree is not clean');
+  assert.equal(read(dir, 'package.json'), pkg('1.0.0'));
+  assert.equal(read(dir, 'src/engine-core.js'), '// v1\n');
+  assert.equal(fs.existsSync(path.join(dir, 'NEW-IN-V2.md')), false);
+  assert.equal(read(dir, 'README.md'), 'edited by the user while the update ran\n');
+  assert.equal(head(dir), fx.shas.v1);
+
+  // An untracked file that was there before the update is the user's, even with identical content.
+  write(dir, 'NEW-IN-V2.md', 'added upstream in v2\n');
+  await undoPartialUpdate(dir, { untrackedBefore: new Set(['NEW-IN-V2.md']) });
+  assert.equal(read(dir, 'NEW-IN-V2.md'), 'added upstream in v2\n');
+});
+
+test(
+  'a file held open by another program neither breaks the checkout nor blocks later updates',
+  { skip: needsGit.skip || (process.platform === 'win32' ? false : 'only Windows refuses to replace an open file') },
+  async (t) => {
+    const fx = getFixture();
+    const dir = cloneAt('v1');
+    const locked = path.join(dir, 'package.json'); // after the antigravity/ files in checkout order
+    const holder = spawn(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Command',
+        "$h=[IO.File]::Open($env:AG_HF_LOCK,'Open','Read','Read'); 'held'; [Console]::In.ReadLine() | Out-Null; $h.Close()"],
+      { env: { ...process.env, AG_HF_LOCK: locked }, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true }
+    );
+    const exited = new Promise((resolve) => holder.once('exit', resolve));
+    t.after(() => holder.kill());
+    await new Promise((resolve, reject) => {
+      holder.stdout.once('data', resolve);
+      holder.once('exit', () => reject(new Error('the holder process ended early')));
+    });
+
+    const failed = await applyUpdate(dir);
+    assert.equal(failed.ok, false);
+    assert.equal(failed.applied, false);
+    assert.match(failed.message, /已還原/);
+    assert.equal(head(dir), fx.shas.v1);
+    assert.equal(git(dir, 'status', '--porcelain'), '', 'no half-updated file is left behind');
+
+    holder.stdin.end('\n');
+    await exited;
+    const retried = await applyUpdate(dir);
+    assert.equal(retried.applied, true, retried.message);
+    assert.equal(head(dir), fx.shas.v3);
+  }
+);
+
+test('a checkout whose state cannot be read is not treated as clean', needsGit, async () => {
+  const fx = getFixture();
+  const dir = cloneAt('v1');
+  fs.writeFileSync(path.join(dir, '.git', 'index'), 'damaged');
+  assert.equal((await getLocalBuildInfo(dir)).dirty, true);
+  const res = await applyUpdate(dir);
+  assert.equal(res.applied, false);
+  assert.equal(git(dir, 'rev-parse', 'HEAD'), fx.shas.v1);
 });
