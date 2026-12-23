@@ -19,6 +19,32 @@ const __filename = fileURLToPath(import.meta.url);
 export const PID_FILE_PATH = path.join(os.homedir(), '.gemini', 'antigravity', 'holiday-frost-daemon.pid');
 const WIN_VBS_PATH = path.join(os.homedir(), '.gemini', 'antigravity', 'holiday-frost-daemon.vbs');
 
+/**
+ * True when `argv1` (process.argv[1]) names this module file. Node resolves symlinks and junctions for
+ * import.meta.url but not for argv[1], so both sides are compared as real paths; a plain string
+ * comparison made the daemon exit silently when started through a linked directory.
+ * Falls back to the resolved path when realpath fails; Windows paths compare case-insensitively.
+ */
+export function isMainModule(argv1, moduleFile, { realpath = fs.realpathSync, platform = process.platform } = {}) {
+  if (!argv1 || typeof argv1 !== 'string' || !moduleFile) return false;
+  let modulePath;
+  try {
+    modulePath =
+      moduleFile instanceof URL || /^file:/i.test(String(moduleFile)) ? fileURLToPath(moduleFile) : String(moduleFile);
+  } catch {
+    return false;
+  }
+  const canonical = (p) => {
+    const resolved = path.resolve(p);
+    let real = resolved;
+    try {
+      real = String(realpath(resolved));
+    } catch {}
+    return platform === 'win32' ? real.toLowerCase() : real;
+  };
+  return canonical(argv1) === canonical(modulePath);
+}
+
 function parseCliArgs(argv = process.argv.slice(2)) {
   const has = (flag) => argv.includes(flag);
   const get = (flag, fallback = null) => {
@@ -117,8 +143,7 @@ async function main() {
   setInterval(() => {}, 3600000);
 }
 
-const isEntrypoint = process.argv[1] && path.resolve(process.argv[1]) === __filename;
-if (isEntrypoint) {
+if (isMainModule(process.argv[1], __filename)) {
   main().catch((err) => {
     console.error(`[holiday-frost] Fatal error: ${err.message}`);
     process.exit(1);
