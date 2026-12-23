@@ -2339,15 +2339,26 @@ ${alignNativeSnowOnCodex}
     }
   }
 
-  function mountNavItem(sidebar) {
-    const listRoot = sidebar.firstElementChild;
-    const firstNavGroup =
-      (listRoot &&
-        (Array.from(listRoot.children).find((el) => el.querySelector?.('[data-testid^="settings-nav-item-"]')) ||
-          listRoot.children[1])) ||
-      sidebar;
+  /** The first group of native nav items, or null while a search query replaces the navigation by results. */
+  function findFirstNavGroup(sidebar) {
+    // "Provide Feedback" stays below the results; without this check it would be taken for a group.
+    if (sidebar.querySelector('input[data-settings-search]')?.value.trim()) return null;
+    return (
+      Array.from(sidebar.firstElementChild?.children || []).find((el) =>
+        Array.from(el.querySelectorAll('[data-testid^="settings-nav-item-"]')).some(
+          (item) => item.id !== SETTINGS_NAV_BTN_ID
+        )
+      ) || null
+    );
+  }
 
+  function mountNavItem(sidebar) {
     let navWrap = document.getElementById(SETTINGS_NAV_WRAP_ID);
+    const firstNavGroup = findFirstNavGroup(sidebar);
+    if (!firstNavGroup) {
+      navWrap?.remove();
+      return;
+    }
     if (!navWrap) {
       navWrap = document.createElement('div');
       navWrap.id = SETTINGS_NAV_WRAP_ID;

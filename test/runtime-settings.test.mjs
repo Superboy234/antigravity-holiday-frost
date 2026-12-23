@@ -4,6 +4,7 @@ import {
   DOM_SYNC_DEBOUNCE_MS,
   assertSameNode,
   bootSettings,
+  el,
   mountSettingsDialog,
   navButton,
   openPluginTab,
@@ -153,3 +154,71 @@ for (const narrow of [false, true]) {
     assert.equal(ui.dialog.getAttribute('data-ag-hf-settings-open'), '1');
   });
 }
+
+// ---------------------------------------------------------------------------------------------------
+// Where the nav entry goes in a sidebar that has headings, a search box and other plugins' entries
+// ---------------------------------------------------------------------------------------------------
+
+function assertOneEntryInFirstGroup(env, ui) {
+  assert.equal(env.document.querySelectorAll('#ag-hf-settings-nav-btn').length, 1, 'exactly one nav entry');
+  assertSameNode(navButton(env).parentNode.parentNode, ui.navGroup, 'entry sits in the first nav group');
+}
+
+for (const heading of [null, 'Settings']) {
+  test(`the nav entry joins the first group of nav items, never a heading (${heading ? 'with' : 'without'} <h1>)`, (t) => {
+    const { env, ui } = bootSettings(t, { dialog: { heading } });
+    assertOneEntryInFirstGroup(env, ui);
+    for (const h of [...ui.list.querySelectorAll('h1'), ...ui.list.querySelectorAll('h2')]) {
+      assert.equal(h.parentNode.children.length, 1, 'heading blocks are left alone');
+    }
+  });
+}
+
+test('while the search box has text there is no nav entry; it comes back with the navigation', (t) => {
+  const { env, ui, runtime } = bootSettings(t, { dialog: { search: true } });
+  openPluginTab(env);
+  for (let round = 0; round < 2; round++) {
+    const listLength = ui.list.children.length;
+    ui.typeSearch('theme');
+    env.settle(DOM_SYNC_DEBOUNCE_MS);
+    assertSameNode(navButton(env), null, 'no entry while searching');
+    assert.equal(ui.feedback.children.length, 1, 'the "Provide Feedback" item, which stays, is not used as a group');
+    assert.equal(ui.spacer.children.length, 0, 'neither is the spacer');
+    assert.equal(runtime.getUiState().settingsTabOpen, true, 'typing alone does not leave the open tab');
+    assertPanelInContentPane(env, ui);
+
+    ui.typeSearch('');
+    env.settle(DOM_SYNC_DEBOUNCE_MS);
+    assertOneEntryInFirstGroup(env, ui);
+    assert.equal(ui.list.children.length, listLength);
+  }
+});
+
+test('entries of other plugins in the same group are left alone, whoever comes first', (t) => {
+  const { env, ui } = bootSettings(t);
+  const doc = env.document;
+  const divider = el(doc, 'div', { id: 'ag-settings-nav-divider' });
+  const otherButton = el(doc, 'button', { type: 'button', 'data-testid': 'settings-nav-item-Other' });
+  const other = el(doc, 'div', { id: 'other-plugin-wrap' }, otherButton);
+  ui.navGroup.append(divider, other); // injected after ours
+  const order = ui.navGroup.children.slice();
+  env.settle(DOM_SYNC_DEBOUNCE_MS);
+  const added = [];
+  for (let i = 0; i < 3; i++) {
+    added.push(ui.list.appendChild(el(doc, 'div'))); // unrelated DOM churn triggers another scan
+    env.settle(DOM_SYNC_DEBOUNCE_MS);
+  }
+  assert.ok(order.every((node, i) => ui.navGroup.children[i] === node), 'no entry is moved by a rescan');
+  assert.equal(ui.navGroup.children.length, order.length);
+
+  injectRuntime(); // a hot reload finds the other plugin's nodes already in place
+  env.settle(DOM_SYNC_DEBOUNCE_MS);
+  assertOneEntryInFirstGroup(env, ui);
+  assertSameNode(divider.parentNode, ui.navGroup);
+  assertSameNode(other.parentNode, ui.navGroup);
+  assert.equal(other.children.length, 1);
+
+  openPluginTab(env);
+  otherButton.click();
+  assert.equal(ui.dialog.hasAttribute('data-ag-hf-settings-open'), false, "another plugin's entry closes our tab");
+});
