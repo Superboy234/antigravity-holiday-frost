@@ -79,7 +79,9 @@
       const cards = document.querySelectorAll(spec.card);
       for (const card of cards) {
         if (card.closest(NON_COMPOSER_SELECTOR)) continue;
-        const input = card.querySelector(spec.input) || document.querySelector(spec.input);
+        // The editor has to be inside the card: a selector such as `fieldset` also matches unrelated page
+        // elements, and those must not be decorated on the strength of an editor somewhere else.
+        const input = card.querySelector(spec.input);
         if (!input) continue;
         const outer = card.closest(spec.outer) || card.parentElement || card;
         if (!found.some((x) => x.card === card)) {

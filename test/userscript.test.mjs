@@ -446,3 +446,29 @@ test("Antigravity's collapsed floating composer pill is not decorated", (t) => {
   assert.deepEqual(layerState(pill), NONE);
   assert.equal(floatingButtons(env).length, 0, 'and with nothing decorated there is no button either');
 });
+
+test('a container that matches a composer selector but holds no editor is not decorated', (t) => {
+  const env = setup(t);
+  // Claude's candidate is a bare `fieldset`, which any form on any matched page may use.
+  const unrelated = env.document.createElement('fieldset');
+  env.document.body.appendChild(unrelated);
+  const strayEditor = env.document.createElement('div');
+  strayEditor.className = 'ProseMirror';
+  strayEditor.setAttribute('contenteditable', 'true');
+  env.document.body.appendChild(strayEditor);
+
+  runUserscript(env);
+  env.settle(SYNC_SETTLE_MS);
+  assert.deepEqual(layerState({ outer: unrelated, card: unrelated }), NONE, 'an editor elsewhere on the page does not count');
+  assert.equal(floatingButtons(env).length, 0);
+
+  const composer = createSiteComposer(env, 'claude');
+  env.settle(SYNC_SETTLE_MS);
+  assert.deepEqual(layerState(composer), VISIBLE);
+  assert.deepEqual(layerState({ outer: unrelated, card: unrelated }), NONE, 'nor does the editor of a real composer');
+
+  // A container whose editor is mounted later is picked up by the rescan that mount triggers.
+  unrelated.appendChild(strayEditor);
+  env.settle(SYNC_SETTLE_MS);
+  assert.deepEqual(layerState({ outer: unrelated, card: unrelated }), VISIBLE);
+});
