@@ -1097,3 +1097,40 @@ test('the reload after an update carries the hint that a manual restart is due, 
   await waitFor(() => page.runtime !== null, 'reloaded');
   assert.equal(page.runtime.meta.lastReloadNotice, undefined);
 });
+
+test('a repeated save does not replace a newer value of the same setting', async (t) => {
+  const page = new FakePage('A');
+  const { bridge, configPath } = setupBridge(t, [page], { config: { snowDensity: 0.9, fallSpeed: 1 }, saveRetryMs: 30 });
+  await bridge.syncTargets();
+  const lock = lockConfig(t, configPath);
+  page.bindingCalled('__agHolidayFrostSaveConfig', { ...page.runtime.config, snowDensity: 0.4, fallSpeed: 1.5 });
+  lock.on = false;
+  writeConfig({ snowDensity: 1.2 }, configPath); // chosen in the Studio after the failed save
+  await waitFor(() => readConfig(configPath).fallSpeed === 1.5, 'the untouched setting is written');
+  assert.equal(readConfig(configPath).snowDensity, 1.2);
+});
+
+test('a lock that ends while a save is running does not bring back cached settings', async (t) => {
+  const page = new FakePage('A');
+  const { bridge, configPath } = setupBridge(t, [page], { config: { snowDensity: 0.9, theme: 'winter-frost' } });
+  await bridge.syncTargets();
+  writeConfig({ theme: 'aurora-ice' }, configPath); // not noticed yet
+  const real = fs.readFileSync;
+  let refusals = 1;
+  t.mock.method(fs, 'readFileSync', (file, ...rest) => {
+    if (file === configPath && refusals-- > 0) throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
+    return real(file, ...rest);
+  });
+  page.bindingCalled('__agHolidayFrostSaveConfig', { snowDensity: 0.4 });
+  assert.deepEqual([readConfig(configPath).snowDensity, readConfig(configPath).theme], [0.4, 'aurora-ice']);
+});
+
+test('a file that is damaged when the bridge starts does not replace settings that were read before', async (t) => {
+  const page = new FakePage('A');
+  const { bridge, configPath } = setupBridge(t, [page], { config: { snowDensity: 0.4 } });
+  fs.writeFileSync(configPath, '{"snowDensity": 0.4,', 'utf8');
+  bridge.start();
+  await waitFor(() => page.runtime !== null, 'attached');
+  assert.equal(page.runtime.config.snowDensity, 0.4);
+  assert.match(bridge.getStatus().lastError.message, /keeping the last good settings/);
+});

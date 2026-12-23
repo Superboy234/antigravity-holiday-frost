@@ -38,21 +38,6 @@ export function getSourceBundleSignature() {
   return parts.join('|');
 }
 
-/**
- * True when the config file exists but cannot be read as a JSON object right now (hand edit with a typo,
- * half-written, locked). readConfig() answers defaults then, which must not be mistaken for the user's
- * settings. A missing file is not unreadable: deleting it is the way to go back to defaults.
- */
-export function isConfigFileUnreadable(configPath) {
-  try {
-    const raw = fs.readFileSync(configPath, 'utf8');
-    const value = JSON.parse(raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw);
-    return !value || typeof value !== 'object' || Array.isArray(value);
-  } catch (err) {
-    return err?.code !== 'ENOENT';
-  }
-}
-
 export function buildInjectedBundle(configObj, meta = {}) {
   const engineSrc = fs.readFileSync(ENGINE_PATH, 'utf8');
   const bootstrapSrc = fs.readFileSync(BOOTSTRAP_PATH, 'utf8');
@@ -478,9 +463,11 @@ export function createCdpBridge({
   // False while the file exists but nobody could read it yet: currentConfig is only the defaults then, and a
   // window that got them would write them over the user's settings with its next save.
   let configKnown = initialConfig.status !== 'unreadable';
+  let hasGoodConfig = initialConfig.status === 'ok' || initialConfig.status === 'missing'; // read at least once
   let configReadFailures = 0; // in a row
   let configRetryTimer = null;
-  let unwritten = null; // { patch }: settings from a window that are not on disk yet
+  // Settings from a window that are not on disk yet: key -> { value, was }, `was` being the value they replace
+  let unwritten = new Map();
   let saveRetryTimer = null;
   let lastSourceSig = getSourceBundleSignature();
   let activePort = null;
@@ -777,15 +764,15 @@ export function createCdpBridge({
     }
     configReadFailures = 0;
     lastConfigSig = signature;
-    const firstRead = !configKnown;
     configKnown = true;
     if (status === 'corrupt') {
-      const fallback = firstRead ? 'using the defaults' : 'keeping the last good settings';
-      if (firstRead) currentConfig = config;
+      const fallback = hasGoodConfig ? 'keeping the last good settings' : 'using the defaults';
+      if (!hasGoodConfig) currentConfig = config;
       recordError(new Error(`Config file is not valid JSON, ${fallback}: ${path.basename(configPath)}`));
       logger?.(`[holiday-frost] ${lastError.message}`);
       return false;
     }
+    hasGoodConfig = true;
     currentConfig = config;
     return true;
   }
@@ -833,16 +820,22 @@ export function createCdpBridge({
     persistFromRenderer(safeObj, sourceTargetId);
   }
 
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
   function persistFromRenderer(patch, sourceTargetId, attempts = 0) {
     clearTimeout(saveRetryTimer);
     saveRetryTimer = null;
-    const full = { ...unwritten?.patch, ...patch };
-    unwritten = null;
+    const stored = readConfigDetailed(configPath);
+    const waiting = unwritten;
+    unwritten = new Map();
+    // Whoever changed such a setting on disk in the meantime did so later: that value stays
+    const still = [...waiting].filter(([key, { was }]) => stored.status !== 'ok' || same(stored.config[key], was));
+    const full = { ...Object.fromEntries(still.map(([key, { value }]) => [key, value])), ...patch };
     let saved;
     try {
-      // writeConfig() merges onto the file; when that is unreadable, merge onto the last good settings
-      const base = isConfigFileUnreadable(configPath) ? currentConfig : null;
-      saved = writeConfig(base ? { ...base, ...full } : full, configPath);
+      // writeConfig() merges onto the file. Only a damaged one is replaced by the last good settings; one that
+      // is locked right now still has its own, perhaps newer than ours.
+      saved = writeConfig(stored.status === 'corrupt' ? { ...currentConfig, ...full } : full, configPath);
     } catch (err) {
       if (attempts === 0) {
         recordError(new Error(`Settings could not be saved (${err?.code || err?.message || 'error'}): ${path.basename(configPath)}`));
@@ -851,10 +844,10 @@ export function createCdpBridge({
       if (attempts >= MAX_SAVE_RETRIES || stopped) return;
       // Windows send their whole config. Keep what differs, so that the retry cannot undo a change that
       // another program saves in the meantime.
-      const changed = Object.fromEntries(
-        Object.entries(full).filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(currentConfig[key]))
-      );
-      unwritten = { patch: changed };
+      for (const [key, value] of Object.entries(full)) {
+        const was = waiting.has(key) ? waiting.get(key).was : currentConfig[key];
+        if (!same(value, was)) unwritten.set(key, { value, was });
+      }
       saveRetryTimer = setTimeout(() => persistFromRenderer({}, sourceTargetId, attempts + 1), saveRetryMs);
       saveRetryTimer.unref?.();
       return;
