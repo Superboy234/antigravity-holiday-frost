@@ -2295,6 +2295,12 @@
       textDirty = false;
       const frostWasIdle = !frostRaf && frostTimer === null;
       const snowFrameWasPending = snowRaf !== 0;
+      if (clearedBeforeRead) {
+        clearedBeforeRead = false;
+        // The text was sent (and possibly followed by new text) between two frames.
+        textLen = Math.max(textLen, 2);
+        handleTextLengthChange(0);
+      }
       handleTextLengthChange(readInputLength(inputEl));
       if (typeof ts !== 'number') return;
       // The read moved from the event handler into this frame. Run the steps it scheduled right now
@@ -2309,9 +2315,23 @@
       }
     }
 
+    // Longest text seen since the last read, and whether it was emptied since. The cheap check below does
+    // not touch layout; it only has to notice a submit that a read once per frame would miss.
+    let longestSinceRead = 0;
+    let clearedBeforeRead = false;
+
     const onInputEvent = () => {
       if (!inputEl || disposed) return;
+      if (!textDirty) {
+        longestSinceRead = textLen;
+        clearedBeforeRead = false;
+      }
       textDirty = true;
+      const roughLen = (typeof inputEl.value === 'string' ? inputEl.value : inputEl.textContent || '')
+        .replace(/\u200b/g, '')
+        .trim().length;
+      if (roughLen === 0 && longestSinceRead >= 2) clearedBeforeRead = true;
+      longestSinceRead = Math.max(longestSinceRead, roughLen);
       if (!config.enabled || inputReadRaf) return;
       inputReadRaf = window.requestAnimationFrame(readPendingText);
     };

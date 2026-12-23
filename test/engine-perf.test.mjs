@@ -451,3 +451,44 @@ test('flakes never blink out when a keystroke shares its frame with an ambient s
   }
   assert.equal(blanks, 0, `${blanks} of 20 keystrokes left a frame without flakes`);
 });
+
+/** Largest puff asked for while `run` executes. */
+function largestPuff(t, run) {
+  const proto = CORE.SnowRidgeSimulation.prototype;
+  const original = proto.triggerPuff;
+  let largest = 0;
+  proto.triggerPuff = function (count, ...rest) {
+    largest = Math.max(largest, count);
+    return original.call(this, count, ...rest);
+  };
+  t.after(() => {
+    proto.triggerPuff = original;
+  });
+  run();
+  proto.triggerPuff = original;
+  return largest;
+}
+
+test('a submit is recognised even when typing and clearing land in one frame', (t) => {
+  const { env, composer } = setup(t);
+  env.runFrames(60);
+  assert.equal(largestPuff(t, () => {
+    env.typeInto(composer.input, 'ok');
+    env.typeInto(composer.input, '');
+    env.runFrames(3);
+  }), 22, 'typed and sent before the next frame');
+
+  env.typeInto(composer.input, 'hello');
+  env.runFrames(30);
+  assert.equal(largestPuff(t, () => {
+    env.typeInto(composer.input, '');
+    env.typeInto(composer.input, 'n');
+    env.runFrames(3);
+  }), 22, 'sent, and the next message started before the next frame');
+
+  env.runFrames(30);
+  assert.equal(largestPuff(t, () => {
+    env.typeInto(composer.input, 'ne');
+    env.runFrames(3);
+  }), 5, 'plain typing is still a small puff');
+});
