@@ -125,23 +125,31 @@ function backUpDamagedFile(configPath, bytes) {
   }
 }
 
+/** The stored config as the base of a save. Throws when there is a file but it cannot be read. */
+function loadConfigForSave(configPath) {
+  const stored = loadConfigFile(configPath);
+  // Its settings are unknown, not absent: merging onto the defaults would wipe a healthy file.
+  if (stored.status === 'unreadable') throw stored.error;
+  return stored;
+}
+
 /**
  * Merge `partialOrFull` onto the stored config and save the result atomically (temp file + rename).
  * Returns the normalised config that was written. Throws the underlying fs error (with its `code`) when the
- * file could not be replaced; in that case the previous file is left as it was and no temp file remains.
+ * file could not be read or replaced; the previous file is then left as it was and no temp file remains.
  * A damaged file is replaced as well (the merge then starts from the defaults), after its bytes were copied to
  * a `.corrupt-<time>.bak` file next to it.
  */
 export function writeConfig(partialOrFull, configPath = resolveConfigPath()) {
-  const stored = loadConfigFile(configPath);
-  const merged = normalizeConfig({ ...stored.config, ...(partialOrFull || {}) });
-  fs.mkdirSync(path.dirname(configPath), { recursive: true });
-
   const coolingDown = performance.now() < (lockCooldownUntil.get(configPath) ?? 0);
   const budget = { ms: coolingDown ? 0 : LOCK_RETRY_BUDGET_MS };
   const tmpPath = `${configPath}.${process.pid}.${Date.now()}.tmp`;
   let backupPath = '';
+  let merged;
   try {
+    const stored = retryWhileLocked(() => loadConfigForSave(configPath), budget);
+    merged = normalizeConfig({ ...stored.config, ...(partialOrFull || {}) });
+    fs.mkdirSync(path.dirname(configPath), { recursive: true });
     fs.writeFileSync(tmpPath, JSON.stringify(merged, null, 2) + '\n', 'utf8');
     if (stored.status === 'corrupt') backupPath = backUpDamagedFile(configPath, stored.bytes);
     retryWhileLocked(() => fs.renameSync(tmpPath, configPath), budget);

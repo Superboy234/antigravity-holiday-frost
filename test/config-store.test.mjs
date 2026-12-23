@@ -383,3 +383,58 @@ test('failed saves over a damaged file do not pile up backups', (t) => {
   assert.deepEqual(fs.readdirSync(dir), ['holiday-frost.json']);
   assert.equal(fs.readFileSync(cfgPath, 'utf8'), damaged);
 });
+
+// ---------------------------------------------------------------------------------------------------------
+// Saving while the stored config cannot be read: the save must not start from the defaults.
+// ---------------------------------------------------------------------------------------------------------
+
+/** Make reading `cfgPath` fail while `shouldFail(callNumber)` returns an error. */
+function mockRead(t, cfgPath, shouldFail) {
+  const realRead = fs.readFileSync;
+  const counter = { calls: 0 };
+  t.mock.method(fs, 'readFileSync', (file, ...rest) => {
+    if (file !== cfgPath) return realRead(file, ...rest);
+    counter.calls += 1;
+    const failure = shouldFail(counter.calls);
+    if (failure) throw failure;
+    return realRead(file, ...rest);
+  });
+  return counter;
+}
+
+test('writeConfig waits for a config file it cannot read yet and merges onto its real content', (t) => {
+  const { dir, cfgPath } = makeTempConfig(t);
+  writeConfig({ theme: 'sakura-drift', fallSpeed: 1.7 }, cfgPath);
+
+  mockWaits(t);
+  const reads = mockRead(t, cfgPath, (call) => (call <= 2 ? fsError('EBUSY', 'open') : null));
+  const saved = writeConfig({ snowDensity: 1.2 }, cfgPath);
+  t.mock.restoreAll();
+
+  assert.equal(reads.calls, 3);
+  assert.equal(saved.theme, 'sakura-drift', 'the stored settings are the base, not the defaults');
+  assert.equal(saved.fallSpeed, 1.7);
+  assert.equal(saved.snowDensity, 1.2);
+  assert.deepEqual(readConfig(cfgPath), saved);
+  assert.deepEqual(fs.readdirSync(dir), ['holiday-frost.json']);
+});
+
+test('writeConfig refuses to replace a config file it cannot read', (t) => {
+  for (const code of ['EBUSY', 'EACCES', 'EIO']) {
+    const { dir, cfgPath } = makeTempConfig(t);
+    writeConfig({ theme: 'sakura-drift' }, cfgPath);
+    const before = fs.readFileSync(cfgPath);
+
+    const waits = mockWaits(t);
+    mockRead(t, cfgPath, () => fsError(code, 'open'));
+    // The rename would work: the lock is gone a moment after the read, or only reading is denied.
+    const renames = mockRename(t, () => null);
+    assert.throws(() => writeConfig({ snowDensity: 1.2 }, cfgPath), { code });
+    t.mock.restoreAll();
+
+    assert.equal(renames.calls, 0);
+    assert.equal(waits.reduce((sum, ms) => sum + ms, 0), code === 'EIO' ? 0 : 250, `${code}: waits`);
+    assert.deepEqual(fs.readFileSync(cfgPath), before, `${code}: the settings survive`);
+    assert.deepEqual(fs.readdirSync(dir), ['holiday-frost.json']);
+  }
+});
