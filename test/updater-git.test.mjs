@@ -333,3 +333,28 @@ test('git never asks for credentials: a remote that wants a login is a plain err
     await new Promise((resolve) => server.close(resolve));
   }
 });
+
+test('git gives up on a stalled HTTP transfer before the fetch time limit; user settings win', needsGit, async () => {
+  const dir = cloneAt('v3');
+  const dump = path.join(WORK, 'low-speed-env');
+  const uploadPack = path.join(WORK, 'upload-pack-env.sh');
+  fs.writeFileSync(
+    uploadPack,
+    `#!/bin/sh\necho "$GIT_HTTP_LOW_SPEED_LIMIT $GIT_HTTP_LOW_SPEED_TIME" > ${shQuote(dump)}\nexec git-upload-pack "$@"\n`,
+    'utf8'
+  );
+  git(dir, 'config', 'remote.origin.uploadpack', `sh ${shQuote(uploadPack)}`);
+
+  assert.equal((await checkForUpdates(dir)).ok, true);
+  const [limit, seconds] = fs.readFileSync(dump, 'utf8').trim().split(' ').map(Number);
+  assert.equal(limit, 1);
+  assert.ok(seconds > 0 && seconds < 15, `stall limit of ${seconds} s must be below the 15 s fetch limit`);
+
+  process.env.GIT_HTTP_LOW_SPEED_TIME = '7';
+  try {
+    assert.equal((await checkForUpdates(dir)).ok, true);
+    assert.equal(fs.readFileSync(dump, 'utf8').trim(), '1 7');
+  } finally {
+    delete process.env.GIT_HTTP_LOW_SPEED_TIME;
+  }
+});

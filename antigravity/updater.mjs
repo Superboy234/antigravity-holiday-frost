@@ -17,6 +17,10 @@ const REMOTE_FETCH_REFSPEC = `+refs/heads/main:${REMOTE_REF}`;
 /** Environment for every git call; read per call so that later changes to process.env still count. */
 function gitEnv() {
   return {
+    // Let git itself end a transfer that has stalled for 10 s. Our own time limit only ends git's
+    // wrapper process on Windows; git-remote-http would stay connected for as long as the stall lasts.
+    GIT_HTTP_LOW_SPEED_LIMIT: '1',
+    GIT_HTTP_LOW_SPEED_TIME: '10',
     ...process.env,
     // Never ask for anything: the daemon has no terminal, and a login window from a hidden process
     // would appear out of nowhere. Credentials that are already stored keep working.
