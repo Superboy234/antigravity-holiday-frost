@@ -470,3 +470,20 @@ test('the ridge follows the frame when the theme changes under an attached compo
   env.settle(1000);
   assert.equal(snowTop(), '-101px', 'measured again after the transition');
 });
+
+test('a hot reload keeps a change that was still waiting to be saved', (t) => {
+  const env = setupDom(t);
+  const composer = env.createComposer();
+  let file = null;
+  const onSave = (json) => {
+    file = JSON.parse(json);
+  };
+  injectRuntime({ onSave });
+  toggleFromQuickMenu(env, composer); // saved: off
+  toggleFromQuickMenu(env, composer); // waiting: on
+  const bakedIntoBundle = { ...file }; // the bridge read the file before the old runtime flushed
+
+  const reloaded = injectRuntime({ bootConfig: bakedIntoBundle, onSave });
+  assert.equal(file.enabled, true, 'the old runtime flushed the change to the host');
+  assert.equal(reloaded.getConfig().enabled, true, 'and the new one starts from it');
+});

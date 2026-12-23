@@ -80,7 +80,8 @@
     return CORE.normalizeConfig(CORE.DEFAULT_CONFIG);
   }
 
-  let config = loadStoredConfig();
+  // On a hot reload the bundle may have been built before the previous runtime flushed its last change.
+  let config = CORE.normalizeConfig({ ...loadStoredConfig(), ...prevUiState?.unsavedPatch });
   let buildMeta = { ...INITIAL_META };
   const initialReloadMsg =
     buildMeta.lastReloadReason === 'git-update'
@@ -2516,7 +2517,8 @@ ${alignNativeSnowOnCodex}
         expandedTargetId,
         activeDrawerTab,
         customSectionOpen,
-        previewSurfaceOverride
+        previewSurfaceOverride,
+        unsavedPatch
       };
     },
     onHostActionResult(payload) {
