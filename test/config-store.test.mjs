@@ -270,3 +270,77 @@ test(
     }
   }
 );
+
+// ---------------------------------------------------------------------------------------------------------
+// Saving over a damaged file: the save works, and the user's bytes stay next to the config.
+// ---------------------------------------------------------------------------------------------------------
+
+const BACKUP_NAME_RE = /^holiday-frost\.json\.corrupt-\d+\.bak$/;
+
+test('writeConfig keeps the exact bytes of a damaged config file in a backup next to it', (t) => {
+  for (const [label, bytes] of CORRUPT_FILES) {
+    const { dir, cfgPath } = makeTempConfig(t);
+    fs.writeFileSync(cfgPath, bytes);
+
+    const saved = writeConfig({ snowDensity: 1.2 }, cfgPath);
+    assert.equal(saved.snowDensity, 1.2, `file with ${label}: saving still works`);
+    assert.deepEqual(readConfigDetailed(cfgPath), { config: saved, status: 'ok', error: null });
+
+    const others = fs.readdirSync(dir).filter((name) => name !== 'holiday-frost.json');
+    if (bytes.length === 0) {
+      assert.deepEqual(others, [], 'there is nothing to keep from an empty file');
+      continue;
+    }
+    assert.equal(others.length, 1, `file with ${label}: one backup, found [${others.join(', ')}]`);
+    assert.match(others[0], BACKUP_NAME_RE);
+    assert.deepEqual(fs.readFileSync(path.join(dir, others[0])), bytes, `file with ${label}: bytes kept as they were`);
+
+    // The file is valid again, so the saves that follow add nothing.
+    writeConfig({ snowDensity: 1.4 }, cfgPath);
+    assert.equal(fs.readdirSync(dir).length, 2);
+  }
+});
+
+test('writeConfig makes no backup of a missing or a valid config file', (t) => {
+  const { dir, cfgPath } = makeTempConfig(t);
+  writeConfig({ theme: 'aurora-ice' }, cfgPath);
+  writeConfig({ snowDensity: 1.2 }, cfgPath);
+  fs.writeFileSync(cfgPath, '\uFEFF{"theme":"sakura-drift","snowDensity":"junk"}', 'utf8');
+  writeConfig({ snowDensity: 1.3 }, cfgPath);
+  assert.deepEqual(fs.readdirSync(dir), ['holiday-frost.json']);
+  assert.equal(readConfig(cfgPath).theme, 'sakura-drift');
+});
+
+test('a backup that cannot be written does not block the save', (t) => {
+  const { dir, cfgPath } = makeTempConfig(t);
+  fs.writeFileSync(cfgPath, '{"theme":"aurora-ice",}', 'utf8');
+  const realWrite = fs.writeFileSync;
+  let backupAttempts = 0;
+  t.mock.method(fs, 'writeFileSync', (file, ...rest) => {
+    if (String(file).endsWith('.bak')) {
+      backupAttempts += 1;
+      realWrite(file, '{"th', 'utf8');
+      throw fsError('ENOSPC', 'write');
+    }
+    return realWrite(file, ...rest);
+  });
+  assert.equal(writeConfig({ snowDensity: 1.2 }, cfgPath).snowDensity, 1.2);
+  t.mock.restoreAll();
+  assert.equal(backupAttempts, 1);
+  assert.equal(readConfig(cfgPath).snowDensity, 1.2);
+  assert.deepEqual(fs.readdirSync(dir), ['holiday-frost.json'], 'no half-written backup is left');
+});
+
+test('failed saves over a damaged file do not pile up backups', (t) => {
+  const { dir, cfgPath } = makeTempConfig(t);
+  const damaged = '{"theme":"aurora-ice",}';
+  fs.writeFileSync(cfgPath, damaged, 'utf8');
+  mockRename(t, () => fsError('EIO'));
+  for (let i = 0; i < 3; i++) {
+    assert.throws(() => writeConfig({ snowDensity: 1.2 }, cfgPath), { code: 'EIO' });
+  }
+  t.mock.restoreAll();
+  // The original was never replaced, so a copy of it would only be litter.
+  assert.deepEqual(fs.readdirSync(dir), ['holiday-frost.json']);
+  assert.equal(fs.readFileSync(cfgPath, 'utf8'), damaged);
+});

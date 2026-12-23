@@ -106,24 +106,45 @@ function removeQuietly(filePath) {
 }
 
 /**
+ * Keep the bytes of a damaged config file that is about to be replaced, as `<config>.corrupt-<time>.bak`.
+ * Best effort: a backup that cannot be written must not block the save. Returns its path, or '' without one.
+ */
+function backUpDamagedFile(configPath, bytes) {
+  if (bytes.length === 0) return '';
+  const backupPath = `${configPath}.corrupt-${Date.now()}.bak`;
+  try {
+    fs.writeFileSync(backupPath, bytes);
+    return backupPath;
+  } catch {
+    removeQuietly(backupPath);
+    return '';
+  }
+}
+
+/**
  * Merge `partialOrFull` onto the stored config and save the result atomically (temp file + rename).
  * Returns the normalised config that was written. Throws the underlying fs error (with its `code`) when the
  * file could not be replaced; in that case the previous file is left as it was and no temp file remains.
+ * A damaged file is replaced as well (the merge then starts from the defaults), after its bytes were copied to
+ * a `.corrupt-<time>.bak` file next to it.
  */
 export function writeConfig(partialOrFull, configPath = resolveConfigPath()) {
-  const current = readConfig(configPath);
-  const merged = normalizeConfig({ ...current, ...(partialOrFull || {}) });
+  const stored = loadConfigFile(configPath);
+  const merged = normalizeConfig({ ...stored.config, ...(partialOrFull || {}) });
   fs.mkdirSync(path.dirname(configPath), { recursive: true });
 
   const startedAt = performance.now();
   const coolingDown = startedAt < (lockCooldownUntil.get(configPath) ?? 0);
   const deadline = coolingDown ? startedAt : startedAt + LOCK_RETRY_BUDGET_MS;
   const tmpPath = `${configPath}.${process.pid}.${Date.now()}.tmp`;
+  let backupPath = '';
   try {
     fs.writeFileSync(tmpPath, JSON.stringify(merged, null, 2) + '\n', 'utf8');
+    if (stored.status === 'corrupt') backupPath = backUpDamagedFile(configPath, stored.bytes);
     retryWhileLocked(() => fs.renameSync(tmpPath, configPath), deadline);
   } catch (err) {
     removeQuietly(tmpPath);
+    if (backupPath) removeQuietly(backupPath); // the damaged original is still in place
     if (isLockError(err)) lockCooldownUntil.set(configPath, performance.now() + LOCK_COOLDOWN_MS);
     throw err;
   }
