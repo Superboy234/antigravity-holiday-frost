@@ -50,21 +50,28 @@ Reliability, security and rendering-cost release. Config files and preset files 
 - Every running Antigravity (stable and Insiders side by side) gets the overlay.
 - The daemon no longer stops attaching for good after a truncated reply from the debugging port. Failed injections are recorded and retried with growing pauses.
 - A second daemon no longer takes over the pid file of the first one, and after an update the daemon restarts with its original options.
+- Settings are no longer lost when the config file is locked while the daemon starts, when a waiting daemon takes over from another one, or when the app refuses the save channel once. A save that cannot be written is reported by `npm run status` and tried again.
+- A change made right before a window reloads or closes is saved.
 - A hot reload requested during another one, or one that did not reach a window, is no longer lost.
 - The updater ignores untracked files such as `package-lock.json`, reports a diverged checkout or a failed comparison instead of "up to date", never asks for credentials, and runs one request at a time.
 - An update that stops half-way, for example because another program holds a file open, is taken back. It used to leave a mix of two versions that also blocked every later update.
+- An update never overwrites a file of yours that git ignores.
+- The result of a failed update, and the hint that a manual restart is due, stay visible in the settings tab. A reload in the middle of the update used to remove them.
+- When local edits prevent an update, the check says so.
 
 ### Fixed: installer
 
 - On Windows the background daemon never started when the user name, project folder or Node folder contained non-ASCII characters. Run `npm run install:plugin` again to repair an existing installation.
 - The optional Studio installed with `install:with-sidecar` could not start because a file was missing from the copy. Run the command again to repair it.
 - Autostart files on macOS and Linux are valid for paths with characters such as `&`, `<`, `%` or `$`.
+- Install stops with exit code 1 and names the process when the old daemon may still be running, instead of starting a second one next to it.
 - Install and uninstall no longer delete a git checkout or another plugin in the plugin folder, and no longer stop an unrelated program that has reused the daemon's old process ID.
 
 ### Fixed: Studio, userscript and demo
 
 - Studio saves only the setting you change, so changes made meanwhile in the settings tab are no longer reverted. It picks up outside changes when it regains focus.
-- Picking a theme in Studio or in the demo brings its corner style as well.
+- Picking a theme in Studio, in the demo or with the userscript's button brings its corner style as well.
+- A Studio started with `--with-cdp` in a terminal says when an update needs a manual restart.
 - Enter that confirms a Zhuyin, Pinyin or Japanese candidate no longer sends the preview text.
 - Userscript: the floating button appears only where a chat composer was found; effects survive the page replacing its editor; unrelated form fields are left alone; a second copy replaces the first.
 

@@ -76,7 +76,7 @@ export async function getLocalBuildInfo(repoRoot = REPO_ROOT) {
     runGit(['rev-parse', '--short', 'HEAD'], { cwd: repoRoot }),
     runGit(['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: repoRoot }),
     // Tracked files only: a stray package-lock.json, .vscode/ or notes file is not a local edit that
-    // a fast-forward could clobber (git itself refuses to overwrite an untracked file an update adds).
+    // a fast-forward could clobber (the merge refuses to overwrite untracked files, see runApply).
     runGit(['status', '--porcelain', '--untracked-files=no'], { cwd: repoRoot })
   ]);
   return {
@@ -132,11 +132,22 @@ function enqueue(task) {
   return request;
 }
 
+/** The check that is running or waiting: on a stalled connection a second window waits for its answer. */
+let sharedCheck = null; // { repoRoot, request }
+
 export function checkForUpdates(repoRoot = REPO_ROOT) {
-  return enqueue(() => runCheck(repoRoot));
+  if (sharedCheck?.repoRoot === repoRoot) return sharedCheck.request;
+  const mine = { repoRoot, request: enqueue(() => runCheck(repoRoot)) };
+  const release = () => {
+    if (sharedCheck === mine) sharedCheck = null;
+  };
+  mine.request.then(release, release);
+  sharedCheck = mine;
+  return mine.request;
 }
 
 export function applyUpdate(repoRoot = REPO_ROOT) {
+  sharedCheck = null; // its answer would describe the state before this update
   return enqueue(() => runApply(repoRoot));
 }
 
@@ -209,7 +220,7 @@ async function runCheck(repoRoot) {
     message = `本機與遠端已分歧（領先 ${aheadCount}、落後 ${behindCount} 個提交），無法自動更新，請手動合併`;
   } else if (behindCount > 0) {
     status = 'update_available';
-    message = `發現新版本：落後 ${behindCount} 個提交 (${remoteCommit})`;
+    message = `發現新版本：落後 ${behindCount} 個提交 (${remoteCommit})${local.dirty ? '；本機有未提交變更，無法自動更新' : ''}`;
   } else if (aheadCount > 0) {
     status = 'ahead';
     message = `本機領先遠端 ${aheadCount} 個提交 (${local.commit})`;
@@ -249,33 +260,68 @@ async function listUpdateAdditions(repoRoot) {
  * Only what the update itself wrote is touched: a file counts when its content is exactly the one in
  * the new version. Anything else, such as an edit made meanwhile, stays as it is. `untrackedBefore` is
  * the result of listUpdateAdditions() from before the update.
+ *
+ * Nothing is touched while another git command holds the index (the files may be the ones it is writing) or
+ * when the index is neither the old nor the new version. Added files go last, and only when every changed
+ * file is back: new modules without the files that import them are harmless, the reverse does not start.
  */
 export async function undoPartialUpdate(repoRoot, { untrackedBefore }) {
-  const [changedRes, foreignRes] = await Promise.all([
-    runGit(['diff', '--name-only', '--no-renames', '-z', 'HEAD', '--'], { cwd: repoRoot }),
+  const lockRes = await runGit(['rev-parse', '--git-path', 'index.lock'], { cwd: repoRoot });
+  if (!lockRes.ok || fs.existsSync(path.resolve(repoRoot, lockRes.stdout))) return { undone: 0, clean: false };
+
+  // Every file and the index are written, only the branch could not be moved. Restoring from the index would
+  // change nothing then; read-tree goes back to HEAD, and refuses as a whole if a file was edited meanwhile.
+  const [indexTree, updateTree] = await Promise.all([
+    runGit(['write-tree'], { cwd: repoRoot }),
+    runGit(['rev-parse', `${REMOTE_REF}^{tree}`], { cwd: repoRoot })
+  ]);
+  if (indexTree.ok && updateTree.ok && indexTree.stdout === updateTree.stdout) {
+    await runGit(['update-index', '-q', '--refresh'], { cwd: repoRoot });
+    const res = await runGit(['read-tree', '-m', '-u', REMOTE_REF, 'HEAD'], { cwd: repoRoot, timeoutMs: 0 });
+    return { undone: res.ok ? 1 : 0, clean: res.ok && !(await getLocalBuildInfo(repoRoot)).dirty };
+  }
+
+  const listChanged = () => runGit(['diff', '--name-only', '--no-renames', '-z', 'HEAD', '--'], { cwd: repoRoot });
+  const [stagedRes, changedRes, foreignRes] = await Promise.all([
+    runGit(['diff', '--cached', '--quiet', 'HEAD', '--'], { cwd: repoRoot }),
+    listChanged(),
     runGit(['diff', '--name-only', '--no-renames', '-z', REMOTE_REF, '--'], { cwd: repoRoot })
   ]);
-  if (!changedRes.ok || !foreignRes.ok || !untrackedBefore) return { undone: 0, clean: false };
+  if (!stagedRes.ok || !changedRes.ok || !foreignRes.ok || !untrackedBefore) return { undone: 0, clean: false };
 
   let undone = 0;
   const notFromUpdate = new Set(splitNul(foreignRes.stdout));
-  const written = splitNul(changedRes.stdout).filter((file) => !notFromUpdate.has(file));
+  const written = splitNul(changedRes.stdout).filter((file) => {
+    const stat = fs.lstatSync(path.join(repoRoot, file), { throwIfNoEntry: false });
+    // Gone: removed by the update, or git could not write the new version after deleting the old one
+    if (!stat) return true;
+    // A folder in the place of a file is not from the update, and a checkout would delete its content
+    return !stat.isDirectory() && !notFromUpdate.has(file);
+  });
   if (written.length) {
     const res = await runGit(['--literal-pathspecs', 'checkout', '--quiet', '--', ...written], {
       cwd: repoRoot,
       timeoutMs: 0
     });
-    if (res.ok) undone += written.length;
+    if (!res.ok) return { undone, clean: false };
+    undone += written.length;
   }
+  const remaining = await listChanged();
+  if (!remaining.ok || remaining.stdout) return { undone, clean: false };
 
-  let clean = true;
-  for (const file of (await listUpdateAdditions(repoRoot)) ?? []) {
+  const additions = await listUpdateAdditions(repoRoot);
+  let clean = additions !== null;
+  for (const file of additions ?? []) {
     if (untrackedBefore.has(file)) continue;
-    const [here, there] = await Promise.all([
+    const [here, hereRaw, there] = await Promise.all([
       runGit(['hash-object', '--', file], { cwd: repoRoot }),
+      runGit(['hash-object', '--no-filters', '--', file], { cwd: repoRoot }), // stored with CRLF line ends
       runGit(['rev-parse', `${REMOTE_REF}:${file}`], { cwd: repoRoot })
     ]);
-    if (!here.ok || !there.ok || here.stdout !== there.stdout) continue;
+    if (!there.ok || (here.stdout !== there.stdout && hereRaw.stdout !== there.stdout)) {
+      clean = false; // half-written, or the user's: it stays, and git will refuse the next update over it
+      continue;
+    }
     try {
       fs.unlinkSync(path.join(repoRoot, file));
       undone += 1;
@@ -315,11 +361,18 @@ async function runApply(repoRoot) {
   // on Windows a timeout only ends git's wrapper process, the real git.exe would finish the update
   // after we reported a failure, and stopping git half-way through a checkout is worse than waiting.
   // --no-stat: the summary is printed after HEAD has moved, and failing there would look like no update.
-  const mergeRes = await runGit(['merge', '--ff-only', '--no-stat', REMOTE_REF], { cwd: repoRoot, timeoutMs: 0 });
+  // --no-overwrite-ignore: by default git replaces files the user ignores (.git/info/exclude) without a word.
+  const mergeRes = await runGit(['merge', '--ff-only', '--no-stat', '--no-overwrite-ignore', REMOTE_REF], {
+    cwd: repoRoot,
+    timeoutMs: 0
+  });
   if (!mergeRes.ok) {
     let message = mergeRes.stderr || 'git merge --ff-only 失敗';
     const headAfter = await runGit(['rev-parse', 'HEAD'], { cwd: repoRoot });
-    if (headBefore.ok && headAfter.ok && headBefore.stdout === headAfter.stdout) {
+    if (message.includes('index.lock')) {
+      // Git takes this lock before it writes anything, so there is nothing to take back
+      message = `外掛資料夾正被另一個 git 指令使用，這次沒有更新；若確定沒有其他 git 在執行，請刪除 .git/index.lock（${message.split(/\r?\n/)[0]}）`;
+    } else if (headBefore.ok && headAfter.ok && headBefore.stdout === headAfter.stdout) {
       const { undone, clean } = await undoPartialUpdate(repoRoot, { untrackedBefore });
       const reason = message.split(/\r?\n/)[0];
       if (!clean) message = `更新中斷，且未能完全還原；請在外掛資料夾執行 git status 查看（${reason}）`;

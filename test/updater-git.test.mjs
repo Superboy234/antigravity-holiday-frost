@@ -446,12 +446,25 @@ test('a half-applied update is taken back, and only what the update wrote', need
   write(dir, 'README.md', 'edited by the user while the update ran\n');
 
   const res = await undoPartialUpdate(dir, { untrackedBefore: new Set() });
-  assert.deepEqual(res, { undone: 3, clean: false }, 'the user edit is still there, so the tree is not clean');
+  assert.deepEqual(res, { undone: 2, clean: false }, 'the user edit is still there, so the tree is not clean');
   assert.equal(read(dir, 'package.json'), pkg('1.0.0'));
   assert.equal(read(dir, 'src/engine-core.js'), '// v1\n');
-  assert.equal(fs.existsSync(path.join(dir, 'NEW-IN-V2.md')), false);
+  assert.equal(fs.existsSync(path.join(dir, 'NEW-IN-V2.md')), true, 'added files stay until all others are back');
   assert.equal(read(dir, 'README.md'), 'edited by the user while the update ran\n');
   assert.equal(head(dir), fx.shas.v1);
+
+  git(dir, 'checkout', '--quiet', '--', 'README.md');
+  leaveHalfUpdated(dir);
+  assert.deepEqual(await undoPartialUpdate(dir, { untrackedBefore: new Set() }), { undone: 3, clean: true });
+  assert.equal(git(dir, 'status', '--porcelain'), '');
+
+  // An index between the two versions: restoring from it would bring back the wrong files
+  leaveHalfUpdated(dir);
+  git(dir, 'add', 'package.json');
+  assert.deepEqual(await undoPartialUpdate(dir, { untrackedBefore: new Set() }), { undone: 0, clean: false });
+  assert.equal(fs.existsSync(path.join(dir, 'NEW-IN-V2.md')), true);
+  git(dir, 'reset', '--quiet', '--hard');
+  fs.unlinkSync(path.join(dir, 'NEW-IN-V2.md'));
 
   // An untracked file that was there before the update is the user's, even with identical content.
   write(dir, 'NEW-IN-V2.md', 'added upstream in v2\n');
@@ -502,4 +515,95 @@ test('a checkout whose state cannot be read is not treated as clean', needsGit, 
   const res = await applyUpdate(dir);
   assert.equal(res.applied, false);
   assert.equal(git(dir, 'rev-parse', 'HEAD'), fx.shas.v1);
+});
+
+test('an ignored file of the user is not overwritten by an update that adds the same name', needsGit, async () => {
+  const fx = getFixture();
+  const dir = cloneAt('v1');
+  fs.mkdirSync(path.join(dir, '.git', 'info'), { recursive: true });
+  fs.appendFileSync(path.join(dir, '.git', 'info', 'exclude'), '\nNEW-IN-V2.md\n');
+  write(dir, 'NEW-IN-V2.md', 'private notes\n');
+  const res = await applyUpdate(dir);
+  assert.equal(res.applied, false);
+  assert.match(res.message, /NEW-IN-V2\.md|overwritten/);
+  assert.equal(read(dir, 'NEW-IN-V2.md'), 'private notes\n');
+  assert.equal(head(dir), fx.shas.v1);
+  assert.equal(git(dir, 'status', '--porcelain'), '');
+});
+
+test('nothing is taken back while another git command is working in the folder', needsGit, async () => {
+  const dir = cloneAt('v1');
+  git(dir, 'fetch', '--quiet', 'origin');
+  const lock = path.join(dir, '.git', 'index.lock');
+  fs.writeFileSync(lock, '');
+  write(dir, 'NEW-IN-V2.md', 'added upstream in v2\n'); // just written by the user's own git pull
+  assert.deepEqual(await undoPartialUpdate(dir, { untrackedBefore: new Set() }), { undone: 0, clean: false });
+  assert.equal(read(dir, 'NEW-IN-V2.md'), 'added upstream in v2\n');
+
+  fs.unlinkSync(path.join(dir, 'NEW-IN-V2.md'));
+  const res = await applyUpdate(dir);
+  assert.equal(res.applied, false);
+  assert.match(res.message, /index\.lock/);
+  assert.doesNotMatch(res.message, /還原/, 'there was nothing to take back');
+  fs.unlinkSync(lock);
+  assert.equal((await applyUpdate(dir)).applied, true);
+});
+
+test('an update that wrote every file but could not move the branch is taken back', needsGit, async () => {
+  const fx = getFixture();
+  const dir = cloneAt('v1');
+  const lock = path.join(dir, '.git', 'refs', 'heads', 'main.lock');
+  fs.mkdirSync(path.dirname(lock), { recursive: true });
+  fs.writeFileSync(lock, '');
+  const failed = await applyUpdate(dir);
+  assert.equal(failed.applied, false);
+  assert.equal(head(dir), fx.shas.v1);
+  assert.equal(git(dir, 'status', '--porcelain'), '');
+  assert.match(failed.message, /已還原/);
+  fs.unlinkSync(lock);
+  assert.equal((await applyUpdate(dir)).applied, true);
+});
+
+test('what is left of a half-applied update is reported, and missing files come back', needsGit, async () => {
+  const cut = cloneAt('v1');
+  git(cut, 'fetch', '--quiet', 'origin');
+  leaveHalfUpdated(cut);
+  write(cut, 'NEW-IN-V2.md', 'added up'); // git was stopped while writing it
+  assert.equal((await undoPartialUpdate(cut, { untrackedBefore: new Set() })).clean, false, 'it would block the next update');
+
+  const missing = cloneAt('v1');
+  git(missing, 'fetch', '--quiet', 'origin');
+  leaveHalfUpdated(missing);
+  fs.unlinkSync(path.join(missing, 'README.md')); // removed by git, which could not write the new one
+  assert.equal((await undoPartialUpdate(missing, { untrackedBefore: new Set() })).clean, true);
+  assert.equal(git(missing, 'status', '--porcelain'), '');
+
+  const folder = cloneAt('v1');
+  git(folder, 'fetch', '--quiet', 'origin');
+  leaveHalfUpdated(folder);
+  fs.unlinkSync(path.join(folder, 'README.md'));
+  write(folder, 'README.md/mine.txt', 'by the user'); // a folder where a file of the old version was
+  assert.equal((await undoPartialUpdate(folder, { untrackedBefore: new Set() })).clean, false);
+  assert.equal(read(folder, 'README.md/mine.txt'), 'by the user');
+});
+
+test('local edits are named as the reason why an available update cannot be applied', needsGit, async () => {
+  const dir = cloneAt('v1');
+  write(dir, 'README.md', 'edited\n');
+  const res = await checkForUpdates(dir);
+  assert.equal(res.canAutoUpdate, false);
+  assert.match(res.message, /發現新版本.*未提交變更/);
+});
+
+test('checks from several windows share one request, but never one from before an update', needsGit, async () => {
+  const dir = cloneAt('v1');
+  const first = checkForUpdates(dir);
+  assert.equal(checkForUpdates(dir), first);
+  const update = applyUpdate(dir);
+  const later = checkForUpdates(dir);
+  assert.notEqual(later, first);
+  assert.equal((await first).status, 'update_available');
+  assert.equal((await update).applied, true);
+  assert.equal((await later).status, 'up_to_date');
+  assert.notEqual(checkForUpdates(dir), later, 'a finished check is not reused');
 });
