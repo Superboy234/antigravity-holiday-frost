@@ -1429,12 +1429,7 @@ ${alignNativeSnowOnCodex}
   function cleanupSettingsUi() {
     settingsTabOpen = false;
     destroyPreviewController();
-    if (activeSidebar && boundSidebarClick) {
-      try {
-        activeSidebar.removeEventListener('click', boundSidebarClick, true);
-      } catch {}
-    }
-    activeSidebar = null;
+    if (activeDlg && boundSidebarClick) activeDlg.removeEventListener('click', boundSidebarClick, true);
     boundSidebarClick = null;
     if (dlgAttrObserver) {
       dlgAttrObserver.disconnect();
@@ -2273,70 +2268,84 @@ ${alignNativeSnowOnCodex}
     controlsHostEl.appendChild(maintSec);
   }
 
-  function syncSettingsNavItem() {
-    if (disposed || !config.injectSettingsPanel) {
-      cleanupSettingsUi();
-      return;
-    }
+  const SETTINGS_SIDEBAR_SELECTOR = '[data-testid="settings-sidebar"]';
+  const SETTINGS_SCROLLER_SELECTOR = '[data-testid="settings-main-scroller"]';
+  const SETTINGS_DIALOG_SELECTOR = '[role="dialog"], .settings-modal-container';
 
-    const sidebar = document.querySelector('[data-testid="settings-sidebar"]');
-    if (!sidebar) {
-      if (settingsTabOpen || activeDlg) cleanupSettingsUi();
-      return;
+  /**
+   * The element whose children are the native settings page; the panel is mounted beside them.
+   *
+   * Wide windows render split root > [sidebar pane, optional sash, content pane]. Below 640 CSS px the
+   * sidebar sits in a drawer outside the split root and is only mounted while that drawer is open, so the
+   * position relative to the sidebar says nothing; the content is found through its own hooks first.
+   */
+  function resolveContentPane(dlg, sidebar) {
+    const scroller = dlg.querySelector(SETTINGS_SCROLLER_SELECTOR);
+    const splitRoot = scroller
+      ? scroller.closest('[data-split-root="true"]')
+      : dlg.querySelector('[data-split-root="true"]');
+    let pane = null;
+    if (splitRoot && dlg.contains(splitRoot)) {
+      const panes = Array.from(splitRoot.children);
+      pane = scroller ? panes.find((el) => el.contains(scroller)) : panes[panes.length - 1];
+    } else if (sidebar) {
+      // No split root: climb from the sidebar to the first level that also holds the content.
+      for (let node = sidebar; !pane && node && node !== dlg; node = node.parentElement) {
+        const siblings = Array.from(node.parentElement?.children || []);
+        pane = scroller
+          ? siblings.find((el) => el !== node && el.contains(scroller))
+          : siblings
+              .slice(siblings.indexOf(node) + 1)
+              .filter((el) => el.tagName === 'DIV')
+              .pop();
+      }
+    } else {
+      pane = dlg.querySelector('[data-ag-hf-right-pane]');
     }
+    return pane && pane.tagName === 'DIV' && !(sidebar && pane.contains(sidebar)) ? pane : null;
+  }
 
-    const dlg = sidebar.closest('[role="dialog"], .settings-modal-container') || sidebar.parentElement;
+  function bindSettingsDialog(dlg) {
+    if (activeDlg === dlg) return;
+    // Another dialog than the one the panel was opened in: settings were closed and opened again.
+    if (activeDlg) cleanupSettingsUi();
+    activeDlg = dlg;
+    // Bound to the dialog rather than to the sidebar, which is re-mounted each time the drawer opens.
+    boundSidebarClick = (ev) => {
+      const clickedBtn = ev.target?.closest?.('button');
+      if (
+        settingsTabOpen &&
+        clickedBtn &&
+        clickedBtn.id !== SETTINGS_NAV_BTN_ID &&
+        clickedBtn.closest(SETTINGS_SIDEBAR_SELECTOR)
+      ) {
+        setSettingsTabOpen(false);
+      }
+    };
+    dlg.addEventListener('click', boundSidebarClick, true);
+    if (typeof MutationObserver === 'function') {
+      dlgAttrObserver = new MutationObserver(() => {
+        if (
+          settingsTabOpen &&
+          (dlg.hasAttribute('data-ag-codex-settings-open') || dlg.hasAttribute('data-ag-usage-analytics-open'))
+        ) {
+          setSettingsTabOpen(false);
+        }
+      });
+      dlgAttrObserver.observe(dlg, {
+        attributes: true,
+        attributeFilter: ['data-ag-codex-settings-open', 'data-ag-usage-analytics-open']
+      });
+    }
+  }
+
+  function mountNavItem(sidebar) {
     const listRoot = sidebar.firstElementChild;
     const firstNavGroup =
       (listRoot &&
         (Array.from(listRoot.children).find((el) => el.querySelector?.('[data-testid^="settings-nav-item-"]')) ||
           listRoot.children[1])) ||
       sidebar;
-    const splitRow =
-      sidebar.closest('.relative.flex.w-full.h-full') ||
-      dlg?.querySelector?.('.relative.flex.w-full.h-full') ||
-      sidebar.parentElement;
-    const rightPane = splitRow && splitRow.children && splitRow.children[1];
-    if (!dlg || !firstNavGroup || !rightPane) return;
-
-    if (activeDlg !== dlg) {
-      activeDlg = dlg;
-      if (dlgAttrObserver) {
-        dlgAttrObserver.disconnect();
-        dlgAttrObserver = null;
-      }
-      if (typeof MutationObserver === 'function') {
-        dlgAttrObserver = new MutationObserver(() => {
-          if (
-            settingsTabOpen &&
-            (dlg.hasAttribute('data-ag-codex-settings-open') || dlg.hasAttribute('data-ag-usage-analytics-open'))
-          ) {
-            setSettingsTabOpen(false);
-          }
-        });
-        dlgAttrObserver.observe(dlg, {
-          attributes: true,
-          attributeFilter: ['data-ag-codex-settings-open', 'data-ag-usage-analytics-open']
-        });
-      }
-    }
-    rightPane.setAttribute('data-ag-hf-right-pane', '1');
-
-    if (activeSidebar !== sidebar) {
-      if (activeSidebar && boundSidebarClick) {
-        try {
-          activeSidebar.removeEventListener('click', boundSidebarClick, true);
-        } catch {}
-      }
-      activeSidebar = sidebar;
-      boundSidebarClick = (ev) => {
-        const clickedBtn = ev.target?.closest?.('button');
-        if (clickedBtn && clickedBtn.id !== SETTINGS_NAV_BTN_ID && settingsTabOpen) {
-          setSettingsTabOpen(false);
-        }
-      };
-      sidebar.addEventListener('click', boundSidebarClick, true);
-    }
 
     let navWrap = document.getElementById(SETTINGS_NAV_WRAP_ID);
     if (!navWrap) {
@@ -2380,6 +2389,37 @@ ${alignNativeSnowOnCodex}
     if (navWrap.parentElement !== firstNavGroup) {
       firstNavGroup.appendChild(navWrap);
     }
+  }
+
+  function syncSettingsNavItem() {
+    if (disposed || !config.injectSettingsPanel) {
+      cleanupSettingsUi();
+      return;
+    }
+
+    const sidebar = document.querySelector(SETTINGS_SIDEBAR_SELECTOR);
+    let dlg = null;
+    if (sidebar) {
+      dlg = sidebar.closest(SETTINGS_DIALOG_SELECTOR) || sidebar.parentElement;
+    } else if (settingsTabOpen) {
+      // Narrow window with the drawer closed: the open panel outlives the sidebar it was opened from.
+      dlg = activeDlg?.isConnected
+        ? activeDlg
+        : document.querySelector(SETTINGS_SCROLLER_SELECTOR)?.closest(SETTINGS_DIALOG_SELECTOR);
+    }
+    if (!dlg) {
+      if (settingsTabOpen || activeDlg) cleanupSettingsUi();
+      return;
+    }
+
+    const rightPane = resolveContentPane(dlg, sidebar);
+    if (!rightPane) return;
+    bindSettingsDialog(dlg);
+    document.querySelectorAll('[data-ag-hf-right-pane]').forEach((el) => {
+      if (el !== rightPane) el.removeAttribute('data-ag-hf-right-pane');
+    });
+    rightPane.setAttribute('data-ag-hf-right-pane', '1');
+    if (sidebar) mountNavItem(sidebar);
 
     let pane = document.getElementById(SETTINGS_PANE_ID);
     if (!pane) {
