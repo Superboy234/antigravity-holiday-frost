@@ -124,6 +124,36 @@ test('a sidecar installed into a temp directory can be imported', async (t) => {
   assert.equal(fs.existsSync(path.join(pluginDir, 'sidecars', 'studio', 'sidecar.json.template')), false);
 });
 
+test('sidecar.json carries --with-cdp only when the Studio has to drive the overlay itself', (t) => {
+  const base = makeTempDir(t, 'cdp');
+  const managedDir = path.join(base, 'managed');
+  const plainDir = path.join(base, 'plain');
+
+  const managed = installer.installSidecarTo(managedDir, { withCdp: true });
+  assert.deepEqual(JSON.parse(fs.readFileSync(managed.sidecarJsonPath, 'utf8')).args, [
+    path.join(managedDir, 'sidecar', 'studio-server.mjs'),
+    '--with-cdp'
+  ]);
+
+  const plain = installer.installSidecarTo(plainDir);
+  assert.deepEqual(JSON.parse(fs.readFileSync(plain.sidecarJsonPath, 'utf8')).args, [
+    path.join(plainDir, 'sidecar', 'studio-server.mjs')
+  ]);
+
+  // The flag has to stay spelled the way the template documents it and the server parses it.
+  const template = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, installer.SIDECAR_JSON_TEMPLATE), 'utf8'));
+  assert.ok(template.args.includes('--with-cdp'));
+  const serverSource = fs.readFileSync(path.join(REPO_ROOT, 'sidecar', 'studio-server.mjs'), 'utf8');
+  assert.ok(serverSource.includes("argv.includes('--with-cdp')"));
+});
+
+test('--sidecar-only enables the Studio bridge only when no background daemon exists', () => {
+  assert.equal(installer.shouldSidecarManageCdp({ sidecarOnly: true, daemonPresent: false }), true);
+  assert.equal(installer.shouldSidecarManageCdp({ sidecarOnly: true, daemonPresent: true }), false);
+  assert.equal(installer.shouldSidecarManageCdp({ sidecarOnly: false, daemonPresent: false }), false);
+  assert.equal(installer.shouldSidecarManageCdp({ sidecarOnly: false, daemonPresent: true }), false);
+});
+
 test('the installed sidecar has no dangling relative import', (t) => {
   const pluginDir = path.join(makeTempDir(t, 'graph'), 'antigravity-holiday-frost');
   installer.installSidecarTo(pluginDir);

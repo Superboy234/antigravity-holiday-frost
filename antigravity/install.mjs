@@ -298,12 +298,26 @@ export const SIDECAR_COPY_MANIFEST = Object.freeze(
 export const SIDECAR_JSON_TEMPLATE = 'sidecar/sidecars/studio/sidecar.json.template';
 export const SIDECAR_JSON_OUTPUT = 'sidecars/studio/sidecar.json';
 export const SIDECAR_SERVER_ENTRY = 'sidecar/studio-server.mjs';
+const SIDECAR_CDP_FLAG = '--with-cdp';
+
+/**
+ * Whether the installed Studio must run its own CDP bridge. The background daemon normally injects the
+ * overlay and syncs the config; `--sidecar-only` installs none, so unless one is already there the Studio
+ * is the only process that can reach the app. With a daemon present the flag stays off: two injectors on
+ * the same windows would both push bundles and config.
+ */
+export function shouldSidecarManageCdp({ sidecarOnly = false, daemonPresent = false } = {}) {
+  return Boolean(sidecarOnly) && !daemonPresent;
+}
 
 /**
  * Copy the Sidecar Studio into `pluginDir` and write its sidecar.json. The destination is decided by the
  * caller alone (no default), so tests can target a temp directory and never the real plugins folder.
  */
-export function installSidecarTo(pluginDir, { repoRoot = REPO_ROOT, nodeExe = process.execPath } = {}) {
+export function installSidecarTo(
+  pluginDir,
+  { repoRoot = REPO_ROOT, nodeExe = process.execPath, withCdp = false } = {}
+) {
   if (typeof pluginDir !== 'string' || !pluginDir.trim()) {
     throw new TypeError('installSidecarTo: a destination plugin directory is required');
   }
@@ -326,15 +340,20 @@ export function installSidecarTo(pluginDir, { repoRoot = REPO_ROOT, nodeExe = pr
 
   const tpl = JSON.parse(fs.readFileSync(path.join(repoRoot, SIDECAR_JSON_TEMPLATE), 'utf8'));
   tpl.command = nodeExe;
-  tpl.args = [path.join(dstPlugin, SIDECAR_SERVER_ENTRY)];
+  tpl.args = [path.join(dstPlugin, SIDECAR_SERVER_ENTRY), ...(withCdp ? [SIDECAR_CDP_FLAG] : [])];
   fs.writeFileSync(sidecarJsonPath, JSON.stringify(tpl, null, 2) + '\n', 'utf8');
 
   return { pluginDir: dstPlugin, sidecarJsonPath, sidecarJson: tpl };
 }
 
-function installOptionalSidecar() {
-  const { pluginDir } = installSidecarTo(SIDECAR_PLUGIN_DIR);
+function installOptionalSidecar({ withCdp = false } = {}) {
+  const { pluginDir } = installSidecarTo(SIDECAR_PLUGIN_DIR, { withCdp });
   console.log(`[holiday-frost] Installed optional Sidecar Studio panel -> ${pluginDir}`);
+  if (withCdp) {
+    console.log(
+      `[holiday-frost] No background daemon found: the Studio sidecar runs its own CDP bridge (${SIDECAR_CDP_FLAG}).`
+    );
+  }
 }
 
 async function removeSidecarPlugin() {
@@ -375,22 +394,25 @@ function isWinAutostartRegistered() {
   return 'not registered';
 }
 
+function describeAutostart() {
+  if (process.platform === 'win32') return isWinAutostartRegistered();
+  if (process.platform === 'darwin') {
+    return fs.existsSync(getMacLaunchAgentPath()) ? `LaunchAgent (${MAC_LABEL})` : 'not registered';
+  }
+  return fs.existsSync(getLinuxUnitPath()) ? `systemd user (${LINUX_UNIT})` : 'not registered';
+}
+
+function isDaemonPresent() {
+  return describeAutostart() !== 'not registered' || Boolean(readRunningDaemonPid());
+}
+
 async function printStatus() {
   const cfgPath = resolveConfigPath();
   const cfg = readConfig(cfgPath);
   const pid = readRunningDaemonPid();
   const probe = await probeActiveTargets();
   const sidecarInstalled = fs.existsSync(path.join(SIDECAR_PLUGIN_DIR, 'sidecars', 'studio', 'sidecar.json'));
-  const serviceInfo =
-    process.platform === 'win32'
-      ? isWinAutostartRegistered()
-      : process.platform === 'darwin'
-        ? fs.existsSync(getMacLaunchAgentPath())
-          ? `LaunchAgent (${MAC_LABEL})`
-          : 'not registered'
-        : fs.existsSync(getLinuxUnitPath())
-          ? `systemd user (${LINUX_UNIT})`
-          : 'not registered';
+  const serviceInfo = describeAutostart();
 
   console.log('=== Antigravity Holiday Frost Status ===');
   console.log(`Config file     : ${cfgPath} (${fs.existsSync(cfgPath) ? 'exists' : 'using defaults'})`);
@@ -422,7 +444,9 @@ async function main() {
       await installAndStartDaemonService();
     }
     if (withSidecar || sidecarOnly) {
-      installOptionalSidecar();
+      // --sidecar-only skips the daemon above, so the Studio keeps its own bridge unless a daemon already exists.
+      const withCdp = shouldSidecarManageCdp({ sidecarOnly, daemonPresent: sidecarOnly ? isDaemonPresent() : true });
+      installOptionalSidecar({ withCdp });
     } else {
       // Keep default install clean with zero left-sidebar clutter (Codex Theme style)
       await removeSidecarPlugin();
