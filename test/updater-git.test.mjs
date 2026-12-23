@@ -140,6 +140,9 @@ function cloneAt(at) {
 
 const head = (dir) => git(dir, 'rev-parse', 'HEAD');
 
+/** Quote a path for the POSIX shell git runs helpers with (Git for Windows ships its own). */
+const shQuote = (file) => `'${file.replace(/\\/g, '/').replace(/'/g, `'\\''`)}'`;
+
 test.before(() => {
   if (HAS_GIT) getFixture();
 });
@@ -274,4 +277,29 @@ test('checkForUpdates reports an error when it cannot compare with origin', need
   assert.equal(res.canAutoUpdate, false);
   assert.equal(res.behindCount, 0);
   assert.match(res.message, /無法比對/);
+});
+
+test('applyUpdate needs only one contact with the remote', needsGit, async () => {
+  const fx = getFixture();
+  const dir = cloneAt('v1');
+  // Serve the first fetch and refuse every later one. `git pull` used to go back to the network
+  // after the check, where a stall made a finished update look failed.
+  const contacts = path.join(WORK, 'contacts');
+  const uploadPack = path.join(WORK, 'upload-pack-once.sh');
+  fs.writeFileSync(
+    uploadPack,
+    `#!/bin/sh\nif [ -e ${shQuote(contacts)} ]; then echo 'second contact' >&2; exit 1; fi\n` +
+      `: > ${shQuote(contacts)}\nexec git-upload-pack "$@"\n`,
+    'utf8'
+  );
+  git(dir, 'config', 'remote.origin.uploadpack', `sh ${shQuote(uploadPack)}`);
+
+  const res = await applyUpdate(dir);
+  assert.equal(res.ok, true, res.message);
+  assert.equal(res.applied, true);
+  assert.equal(res.status, 'updated');
+  assert.equal(res.localVersion, '1.2.0');
+  assert.equal(head(dir), fx.shas.v3);
+  assert.ok(res.changedFiles.includes('antigravity/cdp-bridge.mjs'));
+  assert.equal(res.needsDaemonRestart, true, 'a module the daemon has loaded changed');
 });

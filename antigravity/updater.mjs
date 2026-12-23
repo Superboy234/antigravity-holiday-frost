@@ -1,6 +1,6 @@
 /**
  * Antigravity Holiday Frost — Git/GitHub Update Checker & Fast-Forward Updater (antigravity/updater.mjs)
- * Zero external dependencies. Safe read-only check + fast-forward pull with dirty-tree protection.
+ * Zero external dependencies. Safe read-only check + local fast-forward with dirty-tree protection.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -199,14 +199,17 @@ export async function applyUpdate(repoRoot = REPO_ROOT) {
   const diffRes = await runGit(['diff', '--name-only', `HEAD..${REMOTE_REF}`], { cwd: repoRoot });
   const changedFiles = diffRes.ok ? diffRes.stdout.split(/\r?\n/).filter(Boolean) : [];
 
-  const pullRes = await runGit(['pull', '--ff-only', 'origin', 'main'], { cwd: repoRoot, timeoutMs: 20000 });
-  if (!pullRes.ok) {
+  // The check above has just fetched, so this is purely local. It has no time limit on purpose:
+  // on Windows a timeout only ends git's wrapper process, the real git.exe would finish the update
+  // after we reported a failure, and stopping git half-way through a checkout is worse than waiting.
+  const mergeRes = await runGit(['merge', '--ff-only', REMOTE_REF], { cwd: repoRoot, timeoutMs: 0 });
+  if (!mergeRes.ok) {
     return {
       ...pre,
       ok: false,
       applied: false,
       needsDaemonRestart: false,
-      message: pullRes.stderr || 'git pull --ff-only 失敗'
+      message: mergeRes.stderr || 'git merge --ff-only 失敗'
     };
   }
 
