@@ -1464,9 +1464,14 @@
       const deckY = this._deck.y;
       const speedMul = this._fallSpeed;
       const swayMul = this._windSway;
+      // dtSec === 0 is a static redraw. By default it paints the ridge only (the parked picture). With
+      // options.keepParticles the flakes and puffs are repainted exactly where the last step left them, so
+      // a redraw between two animation ticks does not blank them; with a zero dt nothing moves or lands.
+      const stepping = dtSec > 0;
+      const drawParticles = stepping || Boolean(options.keepParticles);
 
-      if (dtSec > 0) {
-        if (ridgeStyle !== 'none') {
+      if (drawParticles) {
+        if (stepping && ridgeStyle !== 'none') {
           const settleRate = Math.min(1, dtSec * 4.0);
           let modified = false;
           for (let i = inset; i < len - inset; i++) {
@@ -1527,7 +1532,7 @@
             }
           }
 
-          if (fl.y > this._canvasH + 4) {
+          if (stepping && fl.y > this._canvasH + 4) {
             this._spawnFlake(fl, true);
           }
 
@@ -1569,7 +1574,7 @@
         }
       }
 
-      if (dtSec > 0 && this._puffs.length > 0) {
+      if (drawParticles && this._puffs.length > 0) {
         if (!gradient) {
           ctx.fillStyle = `rgb(${palette.puffRgb})`;
         }
@@ -1980,7 +1985,9 @@
       const vis = getVisuals(performance.now() / 1000);
       snowSim.stepAndDraw(snowCtx, 0, 0, vis.palette, vis.particleShape, {
         ridgeStyle: vis.ridgeStyle,
-        gradient: vis.gradient
+        gradient: vis.gradient,
+        // While the loop is running, a redraw between two ticks must not wipe the falling flakes.
+        keepParticles: isAnimatingAllowed()
       });
     }
 

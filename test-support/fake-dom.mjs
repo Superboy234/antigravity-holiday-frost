@@ -876,6 +876,27 @@ export function installFakeDom({
     doc.hidden = Boolean(value);
     doc.dispatchEvent({ type: 'visibilitychange' });
   };
+  env.setReducedMotion = (value) => {
+    env.reducedMotion = Boolean(value);
+    const mq = matchMedia('(prefers-reduced-motion: reduce)');
+    mq.matches = env.reducedMotion;
+    mq.dispatchEvent({ type: 'change', matches: mq.matches, media: mq.media });
+  };
+  /**
+   * Replace the text of an input the way one keystroke does in a browser: the DOM changes, 'input' fires,
+   * MutationObservers watching the node are notified, then 'keyup' fires.
+   */
+  env.typeInto = (input, text) => {
+    if ('value' in input && input.tagName === 'TEXTAREA') input.value = text;
+    else input.textContent = text;
+    input.dispatchEvent({ type: 'input', bubbles: true });
+    for (const obs of env.observers) {
+      if (obs.kind === 'mutation' && obs.connected && obs.targets.some((t) => t.target === input)) {
+        obs.callback([{ type: 'characterData', target: input, addedNodes: [], removedNodes: [] }], obs);
+      }
+    }
+    input.dispatchEvent({ type: 'keyup', bubbles: true });
+  };
 
   // ---- globals ---------------------------------------------------------------
   const globals = {
