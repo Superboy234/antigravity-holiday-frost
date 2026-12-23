@@ -446,6 +446,26 @@ test('a host push that arrives while a local change is waiting to be saved does 
   assert.equal(runtime.getConfig().enabled, false);
 });
 
+test('a change that is waiting to be saved is sent before the page goes away', (t) => {
+  const env = setupDom(t);
+  const composer = env.createComposer();
+  const saves = [];
+  const runtime = injectRuntime({ onSave: (json) => saves.push(JSON.parse(json)) });
+
+  toggleFromQuickMenu(env, composer); // saved at once: enabled = false
+  toggleFromQuickMenu(env, composer); // pending: enabled = true
+  assert.equal(saves.at(-1).enabled, false);
+  env.window.dispatchEvent({ type: 'pagehide' });
+  assert.equal(saves.at(-1).enabled, true);
+
+  const sent = saves.length;
+  env.window.dispatchEvent({ type: 'pagehide' });
+  env.advance(1000);
+  assert.equal(saves.length, sent, 'nothing is sent twice');
+  runtime.destroy();
+  assert.equal(env.window.listenerCount(), 0);
+});
+
 test('the ridge follows the frame when the theme changes under an attached composer, once its transition has ended', (t) => {
   const env = setupDom(t);
   const root = env.document.documentElement;

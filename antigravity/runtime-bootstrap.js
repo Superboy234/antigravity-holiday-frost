@@ -1042,6 +1042,9 @@ ${alignNativeSnowOnCodex}
     saveTimer = window.setTimeout(onSlot, SAVE_INTERVAL_MS);
   }
 
+  // A reload or a closed window would otherwise drop a change that is still waiting for its slot
+  window.addEventListener('pagehide', flushPendingSave);
+
   function persistConfig(nextPartial, pushToHost = true, rerenderControls = true) {
     // A push from the host may predate a local change that is still waiting for its save slot; the local
     // change is newer, so it stays on top.
@@ -2761,6 +2764,7 @@ ${alignNativeSnowOnCodex}
     destroy() {
       if (disposed) return;
       flushPendingSave();
+      window.removeEventListener('pagehide', flushPendingSave);
       disposed = true;
       for (const [, entry] of pendingActions.entries()) {
         window.clearTimeout(entry.timer);
