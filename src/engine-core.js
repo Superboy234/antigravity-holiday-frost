@@ -1679,6 +1679,7 @@
   // Frost grow/melt redraw gate (see stepFrost). 9.5 ms keeps every frame on displays up to ~105 Hz.
   const FROST_MIN_DRAW_INTERVAL_MS = 9.5;
   const FROST_MIN_DRAW_DELTA = 0.002;
+  const LIVE_GRADIENT_INTERVAL_MS = 100;
 
   function attachHolidayFrost({
     outerEl,
@@ -1943,9 +1944,11 @@
       // (so 120/144/240 Hz panels do not repaint a multi-second fade faster than ~60-80 fps) and only
       // once the growth has moved by FROST_MIN_DRAW_DELTA (0.002 = a quarter pixel of reach and half an
       // 8-bit alpha step, which trims the long sub-perceptual tail of the exponential approach). The
-      // settling frame (!melting) is always painted, exactly on target.
+      // settling frame (!melting) is always painted, exactly on target. A moving gradient changes colour
+      // on its own and keeps the cadence it has at rest.
       if (
         !melting ||
+        (isLiveGradientActive() && ts - frostLastDrawTs >= LIVE_GRADIENT_INTERVAL_MS) ||
         (ts - frostLastDrawTs >= FROST_MIN_DRAW_INTERVAL_MS &&
           Math.abs(currentGrowth - frostDrawnGrowth) >= FROST_MIN_DRAW_DELTA)
       ) {
@@ -1963,7 +1966,7 @@
             if (isAnimatingAllowed() && config.enabled && config.frostEnabled && !frostRaf) {
               frostRaf = window.requestAnimationFrame(stepFrost);
             }
-          }, 100);
+          }, LIVE_GRADIENT_INTERVAL_MS);
         }
       } else {
         frostLastTs = 0;
@@ -2395,7 +2398,10 @@
     };
     document.addEventListener('visibilitychange', onVisibilityChange);
 
-    const onContextRestored = () => refreshAll(true);
+    const onContextRestored = () => {
+      frostDrawnKey = ''; // the bitmap is blank, even if the layer is off right now and not repainted below
+      refreshAll(true);
+    };
     frostCanvas.addEventListener('contextrestored', onContextRestored);
     snowCanvas.addEventListener('contextrestored', onContextRestored);
 
@@ -2453,6 +2459,7 @@
       stopFrostLoop();
       stopSnowLoop();
       snowSim.clearPuffs();
+      if (config.enabled && config.frostEnabled && settleFrostIfUnfocused()) drawFrostFrame();
       drawStaticSnow();
       onPointerLeave();
     };

@@ -63,7 +63,8 @@ test('attach renders both layers and destroy releases every listener, observer, 
 });
 
 test('window blur parks both loops and focus resumes them', (t) => {
-  const { env } = setup(t);
+  // A moving gradient keeps the frost loop alive after the grow-in, so both loops have work to resume.
+  const { env } = setup(t, { config: { customColorEnabled: true, colorMode: 'gradient', gradientShiftSpeed: 1 } });
   env.runFrames(30);
   assert.ok(env.pending().raf + env.pending().timeouts > 0, 'loops run while the window is focused');
 

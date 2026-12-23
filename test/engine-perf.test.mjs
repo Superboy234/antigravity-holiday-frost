@@ -492,3 +492,53 @@ test('a submit is recognised even when typing and clearing land in one frame', (
     env.runFrames(3);
   }), 5, 'plain typing is still a small puff');
 });
+
+test('frost comes back after a lost canvas context even if the layer was off at the time', (t) => {
+  const { env, ctrl, frostCanvas, frost } = setup(t);
+  env.runFrames(600);
+  ctrl.updateConfig({ frostEnabled: false });
+  frostCanvas.dispatchEvent({ type: 'contextrestored' }); // the bitmap is blank now
+  const before = frost.fillRect;
+  ctrl.updateConfig({ frostEnabled: true });
+  assert.ok(frost.fillRect > before + 500, 'the frost is painted again');
+});
+
+test('a live gradient keeps its 10 fps colour cadence through the tail of a grow-in', (t) => {
+  const times = [];
+  const proto = CORE.FrostCrystalRenderer.prototype;
+  const original = proto.render;
+  t.after(() => {
+    proto.render = original;
+  });
+  const inner = setup(t, { config: { customColorEnabled: true, colorMode: 'gradient', gradientShiftSpeed: 1 } });
+  proto.render = function (...args) {
+    times.push(inner.env.now);
+    return original.apply(this, args);
+  };
+  inner.env.runFrames(900);
+  const gaps = times.slice(1).map((at, i) => at - times[i]);
+  assert.ok(Math.max(...gaps) <= 120, `longest gap between colour updates ${Math.max(...gaps).toFixed(0)} ms`);
+});
+
+test('losing focus half-way through a melt settles the frost instead of freezing it', (t) => {
+  const growths = [];
+  const proto = CORE.FrostCrystalRenderer.prototype;
+  const original = proto.render;
+  t.after(() => {
+    proto.render = original;
+  });
+  proto.render = function (opts) {
+    growths.push(opts.growth);
+    return original.call(this, opts);
+  };
+  const { env, composer } = setup(t);
+  env.runFrames(600);
+  env.typeInto(composer.input, 'x'.repeat(40));
+  env.runFrames(240);
+  env.typeInto(composer.input, '');
+  env.runFrames(20);
+  assert.ok(growths.at(-1) < 0.9, 'still growing back');
+  env.setFocused(false);
+  assert.equal(growths.at(-1), 1, 'the unfocused window shows the settled picture');
+  assert.deepEqual(env.pending(), IDLE);
+});
