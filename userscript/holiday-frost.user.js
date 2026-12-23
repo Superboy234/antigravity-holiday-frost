@@ -57,6 +57,11 @@
     }
   }
 
+  // Antigravity's collapsed floating pill reuses the composer classes for a button that opens the composer.
+  // It has no editor of its own and the official effect never decorates it (same rule as the in-app runtime).
+  const NON_COMPOSER_SELECTOR =
+    '.agy-floating-composer-pill, [data-testid="aux-pane-floating-composer"][data-mode="collapsed"]';
+
   function findWebComposers() {
     const candidates = [
       // Antigravity Web / Electron
@@ -73,6 +78,7 @@
     for (const spec of candidates) {
       const cards = document.querySelectorAll(spec.card);
       for (const card of cards) {
+        if (card.closest(NON_COMPOSER_SELECTOR)) continue;
         const input = card.querySelector(spec.input) || document.querySelector(spec.input);
         if (!input) continue;
         const outer = card.closest(spec.outer) || card.parentElement || card;

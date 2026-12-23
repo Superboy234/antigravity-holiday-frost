@@ -153,3 +153,20 @@ export function createSiteComposer(env, site) {
   env.document.body.appendChild(composer.root);
   return composer;
 }
+
+/**
+ * Antigravity's collapsed floating composer pill, attached to <body>: a `.surface-composer` whose card only
+ * holds the button that expands it (shape taken from audit finding engine-lifecycle-5, app 2.43.0).
+ */
+export function createCollapsedPill(env) {
+  const outer = env.document.createElement('div');
+  outer.className = 'agy-floating-composer-pill surface-composer';
+  outer.setAttribute('data-testid', 'aux-pane-floating-composer');
+  outer.setAttribute('data-mode', 'collapsed');
+  const card = env.document.createElement('div');
+  card.className = 'surface-composer-card';
+  card.appendChild(env.document.createElement('button'));
+  outer.appendChild(card);
+  env.document.body.appendChild(outer);
+  return { outer, card };
+}

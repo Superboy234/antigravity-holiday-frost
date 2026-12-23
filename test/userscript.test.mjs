@@ -12,7 +12,8 @@ import {
   spyOnAttach,
   remountEditor,
   setNativeOverlay,
-  createSiteComposer
+  createSiteComposer,
+  createCollapsedPill
 } from '../test-support/userscript-harness.mjs';
 import '../src/engine-core.js';
 
@@ -418,4 +419,30 @@ test('ChatGPT-, Claude- and Gemini-shaped composers are decorated once and follo
       assert.equal(floatingButtons(env).length, 0);
     });
   }
+});
+
+test("Antigravity's collapsed floating composer pill is not decorated", (t) => {
+  const env = setup(t);
+  const main = env.createComposer();
+  const pill = createCollapsedPill(env);
+
+  runUserscript(env);
+  env.settle(SYNC_SETTLE_MS);
+  assert.deepEqual(layerState(main), VISIBLE);
+  assert.deepEqual(layerState(pill), NONE, 'the pill is a button that opens the composer, not a chat input');
+
+  // Only the collapsed form is skipped: a floating composer that shows its editor is a chat input.
+  const floating = env.createComposer();
+  floating.outer.setAttribute('data-testid', 'aux-pane-floating-composer');
+  floating.outer.setAttribute('data-mode', 'expanded');
+  env.settle(SYNC_SETTLE_MS);
+  assert.deepEqual(layerState(floating), VISIBLE);
+  floating.outer.remove();
+
+  // Inside the official window the main composer shows the native effect: nothing is left to decorate.
+  setNativeOverlay(env, main, true);
+  env.settle(SYNC_SETTLE_MS);
+  assert.deepEqual(layerState(main), NONE);
+  assert.deepEqual(layerState(pill), NONE);
+  assert.equal(floatingButtons(env).length, 0, 'and with nothing decorated there is no button either');
 });
