@@ -139,35 +139,73 @@ export function discoverCandidatePorts({ channel = 'auto', explicitPort = null }
   return ports;
 }
 
+// A real /json/list is a few hundred bytes per target; anything near this size is not a DevTools endpoint
+const MAX_TARGET_LIST_CHARS = 2 * 1024 * 1024;
+
+/**
+ * GET http://127.0.0.1:<port>/json/list. Always settles, with [] on any failure:
+ *   - `timeoutMs` is the socket idle timeout (connect / no bytes flowing);
+ *   - the whole exchange is capped at 3 x timeoutMs, for a peer that keeps trickling bytes;
+ *   - a response cut after the headers ('aborted' / 'close' without 'end') counts as a failure
+ *     instead of leaving the promise pending, which used to wedge the bridge's target poll for good.
+ */
 export function fetchJsonTargets(port, timeoutMs = 600) {
   return new Promise((resolve) => {
-    const req = http.get(
-      { host: '127.0.0.1', port, path: '/json/list', timeout: timeoutMs },
-      (res) => {
+    let settled = false;
+    let req = null;
+    let deadline = null;
+    const finish = (targets) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(deadline);
+      resolve(targets);
+    };
+    const fail = () => {
+      if (settled) return;
+      finish([]);
+      try {
+        req?.destroy();
+      } catch {}
+    };
+
+    // Not unref'ed on purpose: a one-shot caller (--once, status) must stay alive until this settles
+    deadline = setTimeout(fail, Math.max(1, timeoutMs) * 3);
+
+    try {
+      req = http.get({ host: '127.0.0.1', port, path: '/json/list', timeout: timeoutMs }, (res) => {
         if (res.statusCode !== 200) {
           res.resume();
-          resolve([]);
+          finish([]);
           return;
         }
         let body = '';
+        res.setEncoding('utf8');
         res.on('data', (chunk) => {
           body += chunk;
+          if (body.length > MAX_TARGET_LIST_CHARS) fail();
         });
         res.on('end', () => {
+          if (!res.complete) {
+            fail();
+            return;
+          }
           try {
             const parsed = JSON.parse(body);
-            resolve(Array.isArray(parsed) ? parsed : []);
+            finish(Array.isArray(parsed) ? parsed : []);
           } catch {
-            resolve([]);
+            finish([]);
           }
         });
-      }
-    );
-    req.on('error', () => resolve([]));
-    req.on('timeout', () => {
-      req.destroy();
-      resolve([]);
-    });
+        res.on('aborted', fail);
+        res.on('error', fail);
+        res.on('close', fail);
+      });
+      req.on('error', fail);
+      req.on('timeout', fail);
+      req.on('close', fail);
+    } catch {
+      fail();
+    }
   });
 }
 
