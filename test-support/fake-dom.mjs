@@ -594,6 +594,7 @@ class FakeElement extends FakeEventTarget {
     return { ...r, right: r.left + r.width, bottom: r.top + r.height };
   }
   focus() {
+    if (this.disabled) return; // browsers ignore focus() on a disabled control
     this._env.document.activeElement = this;
   }
   click() {

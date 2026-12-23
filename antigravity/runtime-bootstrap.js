@@ -2431,6 +2431,8 @@ ${alignNativeSnowOnCodex}
     return pane && pane.tagName === 'DIV' && !(sidebar && pane.contains(sidebar)) ? pane : null;
   }
 
+  const NAV_ITEM_TEST_ID = 'settings-nav-item-';
+
   /** Does this sidebar event make the app show another page? Search results are <li role="option">. */
   function isSidebarNavigation(ev, sidebar) {
     const searchInput = sidebar.querySelector('input[data-settings-search]');
@@ -2443,8 +2445,16 @@ ${alignNativeSnowOnCodex}
       );
     }
     const item = ev.target.closest('button, a, [role="option"]');
+    if (!item) return false;
+    const testId = item.getAttribute('data-testid') || '';
+    if (testId && !testId.startsWith(NAV_ITEM_TEST_ID)) return false; // e.g. "upload debug bundle"
+    // "Show more" / "Show less" sits directly in the group; native and plugin entries are wrapped.
+    const isBare = !testId && !item.id && item.tagName === 'BUTTON';
+    if (isBare && [...item.parentElement.children].some((n) => n !== item && n.querySelector(`[data-testid^="${NAV_ITEM_TEST_ID}"]`))) {
+      return false;
+    }
     // The button next to the search input only clears the query.
-    return Boolean(item) && item.id !== SETTINGS_NAV_BTN_ID && !searchInput?.parentElement.contains(item);
+    return item.id !== SETTINGS_NAV_BTN_ID && !searchInput?.parentElement.contains(item);
   }
 
   function bindSettingsDialog(dlg) {

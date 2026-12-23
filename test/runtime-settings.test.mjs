@@ -325,19 +325,29 @@ test('a config push from the host keeps focus inside the panel and never pulls i
 });
 
 test('a button that is disabled while its action runs gets focus back when it is enabled again', async (t) => {
-  for (const movedAway of [false, true]) {
-    await t.test(movedAway ? 'unless the user moved on' : 'when focus was not moved meanwhile', async (st) => {
+  const cases = {
+    'when focus was not moved meanwhile': null,
+    'unless the user moved on to another control of the panel': (env) => buttonByText(env, '導出 JSON'),
+    'unless the user moved on to something outside the panel': (env) => {
+      const editor = el(env.document, 'textarea');
+      env.document.body.appendChild(editor);
+      return editor;
+    }
+  };
+  for (const [name, findOther] of Object.entries(cases)) {
+    await t.test(name, async (st) => {
       const requests = [];
       const { env, runtime } = bootSettings(st, { runtime: { onAction: (json) => requests.push(JSON.parse(json)) } });
       openPluginTab(env);
       activateWithKeyboard(buttonByText(env, '檢查更新'));
       assert.equal(buttonByText(env, '檢查中…').disabled, true);
-      const exportButton = buttonByText(env, '導出 JSON');
-      if (movedAway) exportButton.focus();
+      const other = findOther?.(env);
+      other?.focus();
 
       runtime.onHostActionResult({ reqId: requests[0].reqId, result: { ok: true, message: 'ok' } });
       await new Promise((resolve) => setImmediate(resolve));
-      assertSameNode(env.document.activeElement, buttonByText(env, movedAway ? '導出 JSON' : '檢查更新'));
+      const expected = other?.isConnected === false ? buttonByText(env, '導出 JSON') : other;
+      assertSameNode(env.document.activeElement, expected || buttonByText(env, '檢查更新'));
     });
   }
 });
@@ -527,4 +537,25 @@ test('preview: Enter that confirms an input method candidate does not send', (t)
   assert.equal(input.value, 'ㄋㄧˇ你好');
   pressKey(input, 'Enter');
   assert.equal(input.value, '');
+});
+
+test('sidebar buttons that do not change the page leave the panel open', (t) => {
+  const { env, ui } = bootSettings(t);
+  openPluginTab(env);
+  // App 2.43.0: "Show more" under the project list, and the upload button beside "Provide Feedback".
+  const showMore = el(env.document, 'button', { type: 'button', text: 'Show more' });
+  ui.navGroup.appendChild(showMore);
+  const upload = el(env.document, 'button', { type: 'button', 'data-testid': 'settings-upload-debug-bundle-button' });
+  ui.feedback.appendChild(el(env.document, 'div', {}, upload));
+  for (const button of [showMore, upload]) {
+    button.click();
+    env.settle(DOM_SYNC_DEBOUNCE_MS);
+    assert.equal(ui.dialog.getAttribute('data-ag-hf-settings-open'), '1', button.textContent || 'upload');
+  }
+
+  // An entry of another plugin, wrapped like the native ones, still takes over.
+  const other = el(env.document, 'button', { type: 'button', text: 'Other plugin' });
+  ui.navGroup.appendChild(el(env.document, 'div', {}, other));
+  other.click();
+  assert.notEqual(ui.dialog.getAttribute('data-ag-hf-settings-open'), '1');
 });
