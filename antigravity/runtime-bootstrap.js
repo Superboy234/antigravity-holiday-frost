@@ -118,7 +118,7 @@
   let domReadyListener = null;
   let dlgAttrObserver = null;
   let ridgeGapCache = new WeakMap();
-  let lastDetectedCtxPct = null;
+  const contextPctByOuter = new WeakMap(); // composer -> last percentage read, or null
 
   let settingsTabOpen = Boolean(prevUiState?.settingsTabOpen);
   let expandedTargetId = prevUiState?.expandedTargetId ?? null;
@@ -1114,7 +1114,7 @@ ${alignNativeSnowOnCodex}
       if (m) {
         const pct = Number(m[1]);
         if (Number.isFinite(pct) && pct >= 0 && pct <= 100) {
-          lastDetectedCtxPct = pct;
+          contextPctByOuter.set(outerEl, pct);
           return pct / 100;
         }
       }
@@ -1125,11 +1125,20 @@ ${alignNativeSnowOnCodex}
     for (const scope of scopes) {
       const pct = readContextPercent(scope, outerEl);
       if (pct !== null) {
-        lastDetectedCtxPct = pct;
+        contextPctByOuter.set(outerEl, pct);
         return pct / 100;
       }
     }
-    lastDetectedCtxPct = null;
+    contextPctByOuter.set(outerEl, null);
+    return null;
+  }
+
+  /** The percentage to report: the first composer that shows one. */
+  function detectedContextPct() {
+    for (const outerEl of attachedMap.keys()) {
+      const pct = contextPctByOuter.get(outerEl) ?? null;
+      if (pct !== null) return pct;
+    }
     return null;
   }
 
@@ -1899,7 +1908,7 @@ ${alignNativeSnowOnCodex}
       addSwitchRow(
         list,
         '跟隨對話上下文 (Ctx %)',
-        lastDetectedCtxPct !== null ? `目前偵測 Ctx ${lastDetectedCtxPct}%` : '未偵測到時使用基準厚度',
+        detectedContextPct() !== null ? `目前偵測 Ctx ${detectedContextPct()}%` : '未偵測到時使用基準厚度',
         'followContextUsage'
       );
       addSelectRow(
@@ -2544,7 +2553,7 @@ ${alignNativeSnowOnCodex}
         cornerStyle: config.cornerStyle,
         particleShape: config.particleShape,
         fallSpeed: config.fallSpeed,
-        detectedCtxPct: lastDetectedCtxPct,
+        detectedCtxPct: detectedContextPct(),
         hotReloadCount: buildMeta.hotReloadCount || 0,
         commit: buildMeta.commit || null,
         expandedTargetId,

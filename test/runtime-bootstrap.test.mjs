@@ -487,3 +487,13 @@ test('a hot reload keeps a change that was still waiting to be saved', (t) => {
   assert.equal(file.enabled, true, 'the old runtime flushed the change to the host');
   assert.equal(reloaded.getConfig().enabled, true, 'and the new one starts from it');
 });
+
+test('a composer without a usage ring does not hide the percentage read from another one', (t) => {
+  const env = setupDom(t);
+  addComposerFooter(env, env.createComposer(), 'Context window 62% full');
+  addComposerFooter(env, env.createComposer(), null);
+  const runtime = injectRuntime();
+  assert.equal(runtime.getStats().detectedCtxPct, 62);
+  env.advance(CONTEXT_POLL_MS);
+  assert.equal(runtime.getStats().detectedCtxPct, 62);
+});
