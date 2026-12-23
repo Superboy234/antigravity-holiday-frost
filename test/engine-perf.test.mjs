@@ -578,3 +578,25 @@ test('a forced refresh while the composer has no box is made up for when the box
   setBox(600, 110);
   assert.ok(Number(frostCanvas.style.opacity) < 0.1, `opacity ${frostCanvas.style.opacity}`);
 });
+
+test('frost keeps melting when the box is back before anyone could notice it was gone', (t) => {
+  const { env, composer, frost } = setup(t);
+  env.runFrames(600);
+  const wrap = composer.card.querySelector('[data-ag-hf-role="frost"]');
+  const setBox = (w, h) => {
+    for (const el of [composer.card, wrap]) {
+      el.clientWidth = w;
+      el.clientHeight = h;
+    }
+  };
+  setBox(600, 110);
+  env.activeObservers('resize')[0].trigger([]);
+  setBox(0, 0);
+  env.setHidden(true);
+  env.setHidden(false); // forced refresh without a box ...
+  setBox(600, 110); // ... which returns at the same size, so no resize callback follows
+  const before = frost.fillRect;
+  env.typeInto(composer.input, 'x'.repeat(60));
+  env.runFrames(120);
+  assert.ok(frost.fillRect > before + 500, 'the melt is painted');
+});

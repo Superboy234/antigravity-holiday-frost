@@ -1825,6 +1825,7 @@
     let cachedVisualsKey = '';
     // Signature of the picture currently on the frost canvas ('' = unknown or just reallocated).
     let frostDrawnKey = '';
+    let frostRefreshOwed = false; // a forced layout was asked for while the card had no box
     let lastPuffAt = 0;
     let hoverRaf = 0;
     let pointerX = -1;
@@ -2030,7 +2031,7 @@
       if (w <= 0 || h <= 0) {
         // No box right now (an ancestor is hidden). Make sure a forced refresh happens once it is back,
         // even if it comes back at the same size.
-        if (force) frostCtx = null;
+        if (force) frostRefreshOwed = true;
         return;
       }
       const cs = window.getComputedStyle(cardEl);
@@ -2041,6 +2042,7 @@
       const dpr = getDevicePixelRatio();
       if (
         !force &&
+        !frostRefreshOwed &&
         frostCtx &&
         w === frostW &&
         h === frostH &&
@@ -2059,6 +2061,7 @@
       trRadius = tr;
       blRadius = bl;
       brRadius = br;
+      frostRefreshOwed = false;
       frostW = w;
       frostH = h;
       frostDpr = dpr;
