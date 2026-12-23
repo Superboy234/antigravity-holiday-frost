@@ -128,7 +128,7 @@ export class CdpTargetSession {
     this._closed = false;
     this._domainsEnabled = false;
     this._bindingsAdded = false;
-    this._revoked = false;
+    this.revoked = false;
     this._documentSeq = 0; // counts main-frame navigations
     // True only while the current main-frame document has passed the host check
     this.hostVerified = false;
@@ -276,7 +276,7 @@ export class CdpTargetSession {
 
   /** The current main-frame document is the Antigravity UI: it may be served and may receive config. */
   get trusted() {
-    return this.hostVerified && !this._revoked && !this._closed && isAllowedTargetUrl(this.url);
+    return this.hostVerified && !this.revoked && !this._closed && isAllowedTargetUrl(this.url);
   }
 
   /**
@@ -286,7 +286,7 @@ export class CdpTargetSession {
    * main-frame navigation. Rejects with CdpForeignPageError when the page is something else.
    */
   async prepare() {
-    if (this._revoked) throw new Error('CDP session revoked');
+    if (this.revoked) throw new Error('CDP session revoked');
     if (!this._domainsEnabled) {
       await this.send('Runtime.enable');
       await this.send('Page.enable');
@@ -353,7 +353,7 @@ export class CdpTargetSession {
 
   /** Stop serving this page at once, take the bindings back, then close. Never rejects. */
   async revoke() {
-    this._revoked = true;
+    this.revoked = true;
     this.hostVerified = false;
     if (this._bindingsAdded) {
       await Promise.allSettled(BINDING_NAMES.map((name) => this.send('Runtime.removeBinding', { name }, 1500)));
@@ -433,18 +433,10 @@ export function createCdpBridge({
   let hotReloadCount = 0;
   let cachedBuildMeta = null;
   const sessions = new Map();
-  const injectStates = new WeakMap(); // session -> { chain, failures, skipPolls }
-  const foreignPages = new Map(); // target id -> { url, failures, skipPolls }: pages that failed the host check
+  const injectChains = new WeakMap(); // session -> its latest injection; the next one waits for it
+  const backoffs = new Map(); // target id -> { url, failures, skipPolls }, only while it keeps failing
+  let lastError = null; // { message, at } of the latest failure; kept after a recovery
   const watchers = [];
-
-  function injectStateOf(sess) {
-    let st = injectStates.get(sess);
-    if (!st) {
-      st = { chain: Promise.resolve(), failures: 0, skipPolls: 0 };
-      injectStates.set(sess, st);
-    }
-    return st;
-  }
 
   function isInjectable(sess) {
     return isEligibleAntigravityTarget({ type: 'page', url: sess.url, webSocketDebuggerUrl: sess.wsUrl });
@@ -458,19 +450,31 @@ export function createCdpBridge({
     void sess.revoke();
   }
 
-  /** Remembered per URL and with a growing gap, never for good: the app's UI may simply not be there yet. */
-  function noteForeignPage(targetId, url) {
-    const known = foreignPages.get(targetId);
+  /**
+   * Remember that this target could not be served: `lastError` for the status, and a growing number of
+   * polls to skip. Kept per URL and never for good. A page that is not the Antigravity UI is an expected
+   * answer (the app may simply not be there yet), so it only backs off.
+   */
+  function noteFailure({ targetId, url }, err) {
+    const known = backoffs.get(targetId);
     const failures = known && known.url === url ? known.failures + 1 : 1;
-    foreignPages.set(targetId, { url, failures, skipPolls: backoffPolls(failures) });
-    if (failures === 1) {
-      logger?.(`[holiday-frost] Leaving target ${targetId} alone: it is not the Antigravity UI.`);
+    backoffs.set(targetId, { url, failures, skipPolls: backoffPolls(failures) });
+    if (err instanceof CdpForeignPageError) {
+      if (failures === 1) logger?.(`[holiday-frost] Leaving target ${targetId} alone: it is not the Antigravity UI.`);
+      return;
     }
+    if (failures === 1) logger?.(`[holiday-frost] ${err?.message || err} (target ${targetId}); will retry.`);
+    recordError(err);
   }
 
-  function isForeignPageDue(target) {
-    const known = foreignPages.get(target.id);
-    if (!known || known.url !== target.url || known.skipPolls <= 0) return true;
+  function recordError(err) {
+    lastError = { message: String(err?.message || err || 'Unknown error').slice(0, 300), at: new Date().toISOString() };
+  }
+
+  /** False while this target still has polls to sit out; each call counts as one poll. */
+  function isDue({ id, url }) {
+    const known = backoffs.get(id);
+    if (!known || known.url !== url || known.skipPolls <= 0) return true;
     known.skipPolls -= 1;
     return false;
   }
@@ -480,52 +484,38 @@ export function createCdpBridge({
    * config and build meta that are current then, and injections into the same window are serialised,
    * so whichever runs last is never older than the one before it.
    *
-   * Resolves true when the runtime booted and false when the bundle threw inside the page or the page is
-   * not the Antigravity UI (the session is dropped then); rejects on transport errors (socket closed,
-   * CDP timeout). `meta` is only passed by hot reloads: every other
-   * boot drops lastReloadReason so a fresh document does not replay a "hot reloaded" notice.
+   * Resolves true when the runtime booted, else false; never rejects. Every failure (the bundle threw,
+   * CDP timeout, connection lost) goes through noteFailure(). The session is kept while its connection is
+   * open, so DOM-ready or the next due poll can still repair the window; only a page that turns out not to
+   * be the Antigravity UI is let go. `meta` is only passed by hot reloads: every other boot drops
+   * lastReloadReason so a fresh document does not replay a "hot reloaded" notice.
    */
   function injectSession(sess, { meta = null } = {}) {
-    const st = injectStateOf(sess);
+    const isCurrent = () => !stopped && sessions.get(sess.targetId) === sess;
     const run = async () => {
-      if (stopped) return false;
-      const listedUrl = sess.url;
+      if (!isCurrent()) return false;
+      const url = sess.url;
       try {
         await sess.prepare();
-      } catch (err) {
-        if (!(err instanceof CdpForeignPageError)) throw err;
-        noteForeignPage(sess.targetId, listedUrl);
-        dropSession(sess);
-        return false;
-      }
-      foreignPages.delete(sess.targetId);
-      if (stopped) return false;
-      let bootMeta = meta;
-      if (!bootMeta) {
-        const { lastReloadReason: _dropped, ...rest } = cachedBuildMeta || (await refreshBuildMeta());
-        bootMeta = rest;
-      }
-      const bundle = buildInjectedBundle(currentConfig, bootMeta);
-      try {
-        await sess.inject(bundle);
-      } catch (err) {
-        if (!(err instanceof CdpInjectionError)) throw err;
-        st.failures += 1;
-        st.skipPolls = backoffPolls(st.failures);
-        if (st.failures === 1) {
-          logger?.(`[holiday-frost] ${err.message} (target ${sess.targetId}); will retry.`);
+        if (!isCurrent()) return false;
+        let bootMeta = meta;
+        if (!bootMeta) {
+          const { lastReloadReason: _dropped, ...rest } = cachedBuildMeta || (await refreshBuildMeta());
+          bootMeta = rest;
         }
+        await sess.inject(buildInjectedBundle(currentConfig, bootMeta));
+      } catch (err) {
+        // Dropped on purpose meanwhile (navigated away, bridge stopped): not a failure
+        if (stopped || sess.revoked) return false;
+        noteFailure({ targetId: sess.targetId, url }, err);
+        if (err instanceof CdpForeignPageError) dropSession(sess);
         return false;
       }
-      st.failures = 0;
-      st.skipPolls = 0;
+      backoffs.delete(sess.targetId);
       return true;
     };
-    const result = st.chain.then(run);
-    st.chain = result.then(
-      () => {},
-      () => {}
-    );
+    const result = (injectChains.get(sess) || Promise.resolve()).then(run);
+    injectChains.set(sess, result);
     return result;
   }
 
@@ -553,12 +543,9 @@ export function createCdpBridge({
   function handleDomReady(targetId) {
     const sess = sessions.get(targetId);
     if (stopped || !sess || !isInjectable(sess)) return;
-    injectSession(sess).then(
-      (booted) => {
-        if (booted) logger?.(`[holiday-frost] Re-injected target ${targetId} after a page load.`);
-      },
-      () => {}
-    );
+    void injectSession(sess).then((booted) => {
+      if (booted) logger?.(`[holiday-frost] Re-injected target ${targetId} after a page load.`);
+    });
   }
 
   async function probeRuntime(sess) {
@@ -582,12 +569,7 @@ export function createCdpBridge({
     for (const target of targets) {
       const sess = sessions.get(target.id);
       if (!sess) continue;
-      const st = injectStateOf(sess);
-      if (st.skipPolls > 0) {
-        st.skipPolls -= 1;
-        continue;
-      }
-      due.push(sess);
+      if (isDue(target)) due.push(sess);
     }
     if (due.length === 0) return 0;
     const verdicts = await Promise.all(due.map(probeRuntime));
@@ -595,9 +577,7 @@ export function createCdpBridge({
     for (let i = 0; i < due.length; i++) {
       if (stopped) break;
       if (verdicts[i] !== 'missing') continue;
-      try {
-        if (await injectSession(due[i])) repaired++;
-      } catch {}
+      if (await injectSession(due[i])) repaired++;
     }
     if (repaired > 0) {
       logger?.(`[holiday-frost] Restored the overlay in ${repaired} window(s).`);
@@ -674,9 +654,7 @@ export function createCdpBridge({
     for (const sess of [...sessions.values()]) {
       if (stopped) break;
       if (!isInjectable(sess)) continue;
-      try {
-        if (await injectSession(sess, { meta })) updated++;
-      } catch {}
+      if (await injectSession(sess, { meta })) updated++;
     }
     if (updated > 0) {
       logger?.(`[holiday-frost] Hot-reloaded ${updated} target(s) (${reason}, #${hotReloadCount}).`);
@@ -804,9 +782,9 @@ export function createCdpBridge({
       const endpointOf = new Map(
         endpoints.flatMap((endpoint) => endpoint.targets.map((target) => [target.id, endpoint]))
       );
-      const newTargets = probe.targets.filter((target) => !sessions.has(target.id) && isForeignPageDue(target));
-      for (const id of [...foreignPages.keys()]) {
-        if (!probe.targets.some((target) => target.id === id)) foreignPages.delete(id);
+      const newTargets = probe.targets.filter((target) => !sessions.has(target.id) && isDue(target));
+      for (const id of [...backoffs.keys()]) {
+        if (!probe.targets.some((target) => target.id === id)) backoffs.delete(id);
       }
       for (const target of newTargets) {
         if (stopped) break;
@@ -831,24 +809,26 @@ export function createCdpBridge({
         session.portTrust = endpointOf.get(target.id)?.trust ?? null;
         try {
           await session.connect();
-          if (stopped) {
-            session.close();
-            break;
-          }
-          // Registered before the first boot so a DOM-ready event that lands meanwhile is not lost.
-          // A boot that throws in the page keeps the session: DOM-ready or the next poll retries it.
-          sessions.set(target.id, session);
-          if (await injectSession(session)) injectedNow++;
-        } catch {
-          if (sessions.get(target.id) === session) sessions.delete(target.id);
+        } catch (err) {
           session.close();
+          if (!stopped) noteFailure(session, err);
+          continue;
         }
+        if (stopped) {
+          session.close();
+          break;
+        }
+        // Registered before the first boot so a DOM-ready event that lands meanwhile is not lost
+        sessions.set(target.id, session);
+        if (await injectSession(session)) injectedNow++;
       }
       if (sessions.size > 0) {
         idleRetryDelayMs = idleRetryMinMs;
       }
       return injectedNow;
-    } catch {
+    } catch (err) {
+      recordError(err);
+      logger?.(`[holiday-frost] Target sync failed: ${lastError.message}`);
       return 0;
     } finally {
       syncing = false;
@@ -995,6 +975,7 @@ export function createCdpBridge({
       source: activeSource,
       connectedTargets: sessions.size,
       hotReloadCount,
+      lastError,
       watchMode: fallbackConfigTimer ? 'poll-fallback' : watchers.length > 0 ? 'fs.watch' : 'stopped'
     };
   }

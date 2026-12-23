@@ -53,6 +53,9 @@ class FakePage {
     this.sockets = new Set();
     this.runtime = null; // { config, meta } once a bundle booted in the current document
     this.bundleFailuresLeft = 0; // next N bundle evaluations throw inside the page
+    this.refuseConnections = false;
+    this.connections = 0;
+    this.cdpError = null; // (msg) => error message for a command the browser refuses
   }
 
   get target() {
@@ -113,7 +116,8 @@ class FakePage {
 
   _receive(socket, msg) {
     this.sent.push(msg);
-    const reply = JSON.stringify({ id: msg.id, result: this._execute(msg) });
+    const refused = this.cdpError?.(msg);
+    const reply = JSON.stringify(refused ? { id: msg.id, error: { message: refused } } : { id: msg.id, result: this._execute(msg) });
     if (this.replyDelayMs > 0) setTimeout(() => socket._deliver(reply), this.replyDelayMs);
     else setImmediate(() => socket._deliver(reply));
   }
@@ -129,7 +133,8 @@ function createFakeWebSocket(pages) {
       this._page = byUrl.get(url) || null;
       setImmediate(() => {
         if (this.readyState !== 0) return;
-        if (!this._page) {
+        if (this._page) this._page.connections += 1;
+        if (!this._page || this._page.refuseConnections) {
           this.readyState = 3;
           this._fire('error', new Error('fake: no such target'));
           this._fire('close', {});
@@ -537,4 +542,72 @@ test('applyUpdate is refused when the port came from the default-port fallback, 
     assert.equal(pulls, allowed ? 1 : 0, trust);
     assert.equal(actionResults(page)[0].result.ok, allowed, trust);
   }
+});
+
+// --- failed injections are recorded and back off -------------------------------------------------------
+
+test('connection failures are recorded and retried with a growing gap', async (t) => {
+  const page = new FakePage('A');
+  page.refuseConnections = true;
+  const { bridge } = setupBridge(t, [page]);
+  assert.equal(bridge.getStatus().lastError, null);
+
+  for (let cycle = 0; cycle < 8; cycle++) await bridge.syncTargets();
+  assert.equal(page.connections, 4, 'polls 1, 2, 4 and 8');
+  assert.equal(bridge.getStatus().connectedTargets, 0);
+  const { lastError } = bridge.getStatus();
+  assert.match(lastError.message, /no such target/);
+  assert.equal(new Date(lastError.at).toISOString(), lastError.at);
+
+  page.refuseConnections = false;
+  for (let cycle = 0; cycle < 8; cycle++) await bridge.syncTargets();
+  assert.ok(page.runtime, 'attached once the gap is over');
+  assert.deepEqual(bridge.getStatus().lastError, lastError, 'the last error stays readable after the recovery');
+});
+
+test('a command the browser refuses is recorded, backs off and is repaired on the kept session', async (t) => {
+  const page = new FakePage('A');
+  page.cdpError = (msg) => (isBundle(msg) ? 'Internal error' : null);
+  const { bridge, state } = setupBridge(t, [page]);
+
+  for (let cycle = 0; cycle < 8; cycle++) await bridge.syncTargets();
+  assert.equal(page.sent.filter(isBundle).length, 4, 'polls 1, 2, 4 and 8');
+  assert.equal(page.connections, 1, 'the open connection is reused');
+  assert.equal(bridge.getStatus().lastError.message, 'Internal error');
+  assert.equal(state.logs.filter((line) => line.includes('Internal error')).length, 1, 'logged once per streak');
+
+  page.cdpError = null;
+  page.reload();
+  await waitFor(() => page.runtime !== null, 'the next document is injected at once');
+});
+
+test('a throwing bundle, a failing hot reload and a failing discovery all show up as lastError', async (t) => {
+  const page = new FakePage('A');
+  let probeFails = false;
+  const { bridge } = setupBridge(t, [page], {
+    probe: async () => {
+      if (probeFails) throw new Error('probe exploded');
+      return { port: 1, trust: 'app', targets: [page.target] };
+    }
+  });
+  await bridge.syncTargets();
+  page.bundleFailuresLeft = 1;
+  assert.equal(await bridge.hotReloadAll('manual'), 0);
+  assert.match(bridge.getStatus().lastError.message, /Bundle threw in the page: TypeError/);
+
+  probeFails = true;
+  assert.equal(await bridge.syncTargets(), 0);
+  assert.equal(bridge.getStatus().lastError.message, 'probe exploded');
+});
+
+test('a page that is not the app, and a window that navigates away mid-injection, are not errors', async (t) => {
+  const dev = new FakePage('dev', { isApp: false });
+  const tab = new FakePage('tab', { replyDelayMs: 10 });
+  const { bridge } = setupBridge(t, [dev, tab]);
+  const sync = bridge.syncTargets();
+  await waitFor(() => tab.sent.length > 0, 'injection into the tab started');
+  tab.reload('https://example.com/');
+  await sync;
+  assert.equal(bridge.getStatus().lastError, null);
+  assert.equal(tab.bundles.length, 0);
 });
