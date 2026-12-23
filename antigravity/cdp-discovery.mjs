@@ -285,7 +285,12 @@ export function isEligibleAntigravityTarget(target) {
 }
 
 /**
- * First candidate port with eligible pages: { port, source, trust, appVersion, targets }.
+ * Probe every candidate port in parallel.
+ *
+ * `endpoints` lists each port that answered as [{ port, source, trust, appVersion, targets }], also with
+ * no eligible page: "listed, but this page is not there" is evidence, "not reachable" is not. `targets`
+ * is the union over all endpoints; port / source / trust / appVersion describe the first endpoint that has
+ * an eligible page (null when there is none).
  * `fetchVersion` and `fetchList` (null = not reachable) are test seams.
  */
 export async function probeActiveTargets({
@@ -293,14 +298,23 @@ export async function probeActiveTargets({
   fetchList = fetchTargetList,
   ...options
 } = {}) {
-  for (const cand of discoverCandidatePorts(options)) {
-    const appVersion = parseAntigravityVersion(await fetchVersion(cand.port));
-    // A port file outlives the app, and its port may belong to another program by now
-    if (!appVersion && cand.trust !== 'explicit') continue;
-    const targets = ((await fetchList(cand.port)) || []).filter(isEligibleAntigravityTarget);
-    if (targets.length > 0) {
-      return { port: cand.port, source: cand.source, trust: cand.trust, appVersion, targets };
-    }
-  }
-  return { port: null, source: null, trust: null, appVersion: null, targets: [] };
+  const probed = await Promise.all(
+    discoverCandidatePorts(options).map(async (cand) => {
+      const appVersion = parseAntigravityVersion(await fetchVersion(cand.port));
+      // A port file outlives the app, and its port may belong to another program by now
+      if (!appVersion && cand.trust !== 'explicit') return null;
+      const list = await fetchList(cand.port);
+      return list ? { ...cand, appVersion, targets: list.filter(isEligibleAntigravityTarget) } : null;
+    })
+  );
+  const endpoints = probed.filter(Boolean);
+  const first = endpoints.find((endpoint) => endpoint.targets.length > 0);
+  return {
+    port: first?.port ?? null,
+    source: first?.source ?? null,
+    trust: first?.trust ?? null,
+    appVersion: first?.appVersion ?? null,
+    targets: endpoints.flatMap((endpoint) => endpoint.targets),
+    endpoints
+  };
 }

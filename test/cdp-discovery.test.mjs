@@ -285,7 +285,8 @@ test('a port file that now points at another program is refused without reading 
     source: null,
     trust: null,
     appVersion: null,
-    targets: []
+    targets: [],
+    endpoints: []
   });
   assert.deepEqual(contacted, [50001]);
 });
@@ -293,13 +294,14 @@ test('a port file that now points at another program is refused without reading 
 test('the port file of the running app is used, with the app version from /json/version', async (t) => {
   const { options, writePortFile } = setupDiscovery(t, { 50001: { ua: APP_UA, targets: [PAGE] } });
   writePortFile('insiders', 50001);
-  assert.deepEqual(await probeActiveTargets(options), {
+  const endpoint = {
     port: 50001,
     source: 'DevToolsActivePort(insiders)',
     trust: 'app',
     appVersion: '2.43.0',
     targets: [PAGE]
-  });
+  };
+  assert.deepEqual(await probeActiveTargets(options), { ...endpoint, endpoints: [endpoint] });
 });
 
 test('an explicit port is the only one tried and needs no identity', async (t) => {
@@ -330,4 +332,30 @@ test('fetchJsonVersion reads an object and answers null otherwise', async (t) =>
   assert.deepEqual(await settlesWithin(fetchJsonVersion(good), 3000, 'version'), { 'User-Agent': APP_UA });
   const list = await startScriptedServer(t, (socket) => socket.end(httpReply('[]')));
   assert.equal(await settlesWithin(fetchJsonVersion(list), 3000, 'array reply'), null);
+});
+
+// --- cdp-7: every live port counts, not only the first -------------------------------------------------
+
+test('stable and Insiders running side by side are both discovered', async (t) => {
+  const insidersPage = { ...PAGE, id: 'T2', webSocketDebuggerUrl: 'ws://127.0.0.1:2/devtools/page/T2' };
+  const { options, writePortFile } = setupDiscovery(t, {
+    50001: { ua: APP_UA, targets: [PAGE, { ...PAGE, id: 'T3', url: 'https://example.com/' }] },
+    50002: { ua: APP_UA.replace('2.43.0', '2.44.0'), targets: [insidersPage] }
+  });
+  writePortFile('stable', 50001);
+  writePortFile('insiders', 50002);
+
+  const probe = await probeActiveTargets(options);
+  assert.deepEqual(probe.targets.map((target) => target.id), ['T1', 'T2']);
+  assert.deepEqual([probe.port, probe.source, probe.appVersion], [50001, 'DevToolsActivePort(stable)', '2.43.0']);
+  assert.deepEqual(probe.endpoints.map((endpoint) => [endpoint.port, endpoint.targets.length]), [[50001, 1], [50002, 1]]);
+});
+
+test('an endpoint that answers with no eligible page is reported, an unreachable one is not', async (t) => {
+  const { options, writePortFile } = setupDiscovery(t, { 50001: { ua: APP_UA, targets: [] } });
+  writePortFile('stable', 50001);
+  writePortFile('insiders', 50002);
+  const probe = await probeActiveTargets(options);
+  assert.equal(probe.port, null);
+  assert.deepEqual(probe.endpoints.map((endpoint) => endpoint.port), [50001]);
 });

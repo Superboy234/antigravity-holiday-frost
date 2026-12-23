@@ -768,6 +768,9 @@ export function createCdpBridge({
       if (stopped) return injectedNow;
 
       // Lazy bundle build: source files are only read & assembled when a window really needs the bundle
+      const trustOf = new Map(
+        (probe.endpoints || [probe]).flatMap((endpoint) => endpoint.targets.map((target) => [target.id, endpoint.trust]))
+      );
       const newTargets = probe.targets.filter((target) => !sessions.has(target.id) && isForeignPageDue(target));
       for (const id of [...foreignPages.keys()]) {
         if (!probe.targets.some((target) => target.id === id)) foreignPages.delete(id);
@@ -789,7 +792,7 @@ export function createCdpBridge({
             }
           }
         });
-        session.portTrust = probe.trust || null;
+        session.portTrust = trustOf.get(target.id) || null;
         try {
           await session.connect();
           if (stopped) {
