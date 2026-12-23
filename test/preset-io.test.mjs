@@ -130,6 +130,65 @@ for (const codec of CODECS) {
   });
 }
 
+// Per-machine accessibility / scope preferences. A preset is a shared "look": it must never switch off
+// someone's reduced-motion protection, and the settings tab has no control to put two of these back.
+const PERSONAL_KEYS = ['respectReducedMotion', 'targetScope', 'surfaceMode'];
+
+for (const codec of CODECS) {
+  test(`[${codec.name}] a shared preset cannot override accessibility / scope preferences`, () => {
+    const hostile = { theme: 'aurora-ice', respectReducedMotion: false, targetScope: 'primary', surfaceMode: 'light' };
+    const wrapped = JSON.stringify({ $schema: PRESET_SCHEMA_ID, formatVersion: 1, settings: hostile });
+    const rawBackup = JSON.stringify(hostile);
+
+    for (const text of [wrapped, rawBackup]) {
+      const res = codec.importFn(text, { respectReducedMotion: true, targetScope: 'all', surfaceMode: 'auto' });
+      assert.equal(res.ok, true, 'presets from older versions that still carry these keys must keep importing');
+      assert.equal(res.config.theme, 'aurora-ice');
+      assert.equal(res.acceptedCount, 1);
+      assert.equal(res.config.respectReducedMotion, true, 'reduced-motion protection must survive an import');
+      assert.equal(res.config.targetScope, 'all');
+      assert.equal(res.config.surfaceMode, 'auto');
+      for (const key of PERSONAL_KEYS) {
+        assert.ok(res.ignoredKeys.includes(key), `${key} should be reported as ignored`);
+      }
+    }
+
+    // The importer's own choice is kept in the other direction too.
+    const kept = codec.importFn(
+      JSON.stringify({ theme: 'aurora-ice', respectReducedMotion: true, targetScope: 'all', surfaceMode: 'auto' }),
+      { respectReducedMotion: false, targetScope: 'primary', surfaceMode: 'dark' }
+    );
+    assert.equal(kept.ok, true);
+    assert.equal(kept.config.respectReducedMotion, false);
+    assert.equal(kept.config.targetScope, 'primary');
+    assert.equal(kept.config.surfaceMode, 'dark');
+
+    // Junk in a key that is no longer read does not block the rest of the preset ...
+    const junk = codec.importFn('{"theme":"aurora-ice","surfaceMode":"neon","respectReducedMotion":"no","targetScope":7}');
+    assert.equal(junk.ok, true);
+    assert.equal(junk.config.theme, 'aurora-ice');
+    // ... and a preset holding nothing but these keys has nothing to import.
+    assert.equal(codec.importFn('{"respectReducedMotion":false,"targetScope":"primary","surfaceMode":"light"}').ok, false);
+  });
+
+  test(`[${codec.name}] exported presets do not carry accessibility / scope preferences`, () => {
+    const settings = JSON.parse(
+      codec.exportFn({ theme: 'aurora-ice', respectReducedMotion: false, targetScope: 'primary', surfaceMode: 'light' })
+    ).settings;
+    for (const key of PERSONAL_KEYS) {
+      assert.equal(Object.hasOwn(settings, key), false, `export must not contain ${key}`);
+    }
+    assert.equal(settings.theme, 'aurora-ice');
+    assert.equal(Object.keys(settings).length, 29);
+
+    // What is exported is exactly what an import takes back.
+    const back = codec.importFn(codec.exportFn({ theme: 'aurora-ice', fallSpeed: 1.7 }));
+    assert.equal(back.ok, true);
+    assert.deepEqual(back.ignoredKeys, []);
+    assert.equal(back.acceptedCount, 29);
+  });
+}
+
 test('Node and browser preset importers return identical configs for the same preset text', () => {
   // The renderer keeps what the browser codec returns while the daemon persists what the Node side normalises,
   // so any difference here means the picture on screen drifts from the file on disk until the next restart.

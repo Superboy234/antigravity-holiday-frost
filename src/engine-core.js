@@ -2608,10 +2608,13 @@
   const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
   const STRICT_HEX_RE = /^#[0-9A-Fa-f]{6}$/;
 
+  // Closed allowlist of what a preset may carry. The per-machine accessibility / scope preferences
+  // (respectReducedMotion, targetScope, surfaceMode) are deliberately absent: a shared preset must not
+  // override them. Older presets still contain them; on import they land in ignoredKeys.
+  // Keep this list identical to IMPORTABLE_SETTING_KEYS in preset-io.mjs.
   const IMPORTABLE_KEYS = Object.freeze([
     'enabled',
     'theme',
-    'surfaceMode',
     'frostEnabled',
     'snowEnabled',
     'frostIntensity',
@@ -2623,8 +2626,6 @@
     'typingPuffs',
     'submitBurst',
     'showDismissButton',
-    'respectReducedMotion',
-    'targetScope',
     'nativeBehavior',
     'customColorEnabled',
     'colorMode',
@@ -2652,15 +2653,12 @@
     'typingPuffs',
     'submitBurst',
     'showDismissButton',
-    'respectReducedMotion',
     'customColorEnabled'
   ]);
   const PRESET_COLOR_KEYS = new Set(['primaryColor', 'secondaryColor', 'accentColor']);
   const PRESET_ENUMS = Object.freeze({
     theme: Object.keys(THEMES),
-    surfaceMode: ['auto', 'dark', 'light'],
     nativeBehavior: ['yield', 'replace', 'coexist'],
-    targetScope: ['primary', 'all'],
     colorMode: ['solid', 'gradient'],
     gradientType: VALID_GRADIENT_TYPES,
     cornerStyle: VALID_CORNER_STYLES,

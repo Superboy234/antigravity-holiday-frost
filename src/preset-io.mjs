@@ -13,9 +13,7 @@
 import {
   DEFAULT_CONFIG,
   VALID_THEMES,
-  VALID_SURFACE_MODES,
   VALID_NATIVE_BEHAVIORS,
-  VALID_TARGET_SCOPES,
   VALID_COLOR_MODES,
   VALID_GRADIENT_TYPES,
   VALID_CORNER_STYLES,
@@ -36,12 +34,15 @@ const STRICT_HEX_RE = /^#[0-9A-Fa-f]{6}$/;
 
 /**
  * Closed allowlist of exportable/importable visual & interaction keys.
- * Deliberately excludes runtime-control keys like `injectSettingsPanel` or `version`.
+ * Deliberately excludes runtime-control keys like `injectSettingsPanel` or `version`, and the
+ * per-machine accessibility / scope preferences `respectReducedMotion`, `targetScope` and
+ * `surfaceMode`: a shared preset must not override those. Presets written by older versions still
+ * carry them; on import they are reported in `ignoredKeys` like any other unknown key.
+ * Keep this list identical to IMPORTABLE_KEYS in engine-core.js.
  */
 export const IMPORTABLE_SETTING_KEYS = Object.freeze([
   'enabled',
   'theme',
-  'surfaceMode',
   'frostEnabled',
   'snowEnabled',
   'frostIntensity',
@@ -53,8 +54,6 @@ export const IMPORTABLE_SETTING_KEYS = Object.freeze([
   'typingPuffs',
   'submitBurst',
   'showDismissButton',
-  'respectReducedMotion',
-  'targetScope',
   'nativeBehavior',
   'customColorEnabled',
   'colorMode',
@@ -77,9 +76,7 @@ const IMPORTABLE_SET = new Set(IMPORTABLE_SETTING_KEYS);
 
 const ENUM_VALIDATORS = Object.freeze({
   theme: VALID_THEMES,
-  surfaceMode: VALID_SURFACE_MODES,
   nativeBehavior: VALID_NATIVE_BEHAVIORS,
-  targetScope: VALID_TARGET_SCOPES,
   colorMode: VALID_COLOR_MODES,
   gradientType: VALID_GRADIENT_TYPES,
   cornerStyle: VALID_CORNER_STYLES,
@@ -109,7 +106,6 @@ const BOOL_KEYS = new Set([
   'typingPuffs',
   'submitBurst',
   'showDismissButton',
-  'respectReducedMotion',
   'customColorEnabled'
 ]);
 
