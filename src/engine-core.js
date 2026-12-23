@@ -1770,7 +1770,8 @@
 
     const ridgeHit = document.createElement('div');
     ridgeHit.setAttribute('data-ag-hf-role', 'ridge-hit');
-    ridgeHit.title = '節慶點綴 — 右鍵開啟快捷選單';
+    ridgeHit.title =
+      typeof onOpenSettings === 'function' ? '節慶點綴 — 右鍵開啟快捷選單' : '節慶點綴 — 右鍵隱藏特效';
     ridgeHit.style.cssText =
       'position:absolute;left:16px;right:16px;height:10px;top:-4px;pointer-events:auto;background:transparent;';
     snowWrap.appendChild(ridgeHit);

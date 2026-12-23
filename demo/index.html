@@ -278,6 +278,7 @@
           btn.textContent = t.labelZh;
           btn.addEventListener('click', () => {
             cfg.theme = t.id;
+            cfg.cornerStyle = t.cornerStyle || 'frost-ferns';
             cfg.enabled = true;
             document.getElementById('chkEnabled').checked = true;
             ctrl.updateConfig(cfg);
@@ -289,6 +290,7 @@
 
       inputEl.addEventListener('input', updateTelemetry);
       inputEl.addEventListener('keydown', (e) => {
+        if (e.isComposing || e.keyCode === 229) return; // this Enter confirms an input method candidate
         if (e.key === 'Enter' && !e.shiftKey) {
           e.preventDefault();
           if (inputEl.value.trim().length < 2) {
