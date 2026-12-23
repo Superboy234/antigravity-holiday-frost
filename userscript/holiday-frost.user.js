@@ -69,7 +69,7 @@
       // ChatGPT
       { card: 'form [data-type="unified-composer"]', outer: 'form [data-type="unified-composer"]', input: '#prompt-textarea' },
       // Claude
-      { card: 'fieldset [data-testid="chat-input-ssr"], fieldset', outer: 'fieldset', input: '.ProseMirror[contenteditable="true"]' },
+      { card: 'fieldset', outer: 'fieldset', input: '.ProseMirror[contenteditable="true"]' },
       // Gemini Web
       { card: '.input-area-container', outer: '.input-area-container', input: 'rich-textarea [contenteditable="true"]' }
     ];

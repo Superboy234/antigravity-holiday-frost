@@ -472,3 +472,24 @@ test('a container that matches a composer selector but holds no editor is not de
   env.settle(SYNC_SETTLE_MS);
   assert.deepEqual(layerState({ outer: unrelated, card: unrelated }), VISIBLE);
 });
+
+test("Claude's chat-input-ssr node inside the fieldset does not get a second controller", async (t) => {
+  for (const holdsEditor of [true, false]) {
+    await t.test(holdsEditor ? 'node wraps the editor' : 'node sits next to the editor', (st) => {
+      const env = setup(st);
+      const composer = createSiteComposer(env, 'claude');
+      const ssr = env.document.createElement('div');
+      ssr.setAttribute('data-testid', 'chat-input-ssr');
+      composer.card.appendChild(ssr);
+      if (holdsEditor) ssr.appendChild(composer.input);
+
+      const spy = spyOnAttach();
+      runUserscript(env, { core: spy.core });
+      env.settle(SYNC_SETTLE_MS);
+      assert.equal(spy.calls.length, 1, 'one composer, one controller');
+      assert.equal(spy.calls[0].options.cardEl, composer.card);
+      assert.equal(spy.calls[0].options.inputEl, composer.input);
+      assert.deepEqual(layerState(composer), VISIBLE, 'one frost and one snow layer');
+    });
+  }
+});
