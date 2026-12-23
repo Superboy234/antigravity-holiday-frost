@@ -1186,6 +1186,14 @@ ${alignNativeSnowOnCodex}
       const existing = attachedMap.get(outer);
       if (existing) {
         if (existing.cardEl === card && existing.inputEl === input) {
+          // The native overlay can mount or unmount long after this composer was attached (the official
+          // date gate closes on Jan 2 while the window stays open, the user toggles the native switch,
+          // a feature flag resolves late). Re-evaluate the yield decision on every DOM sync instead of
+          // freezing the one taken at attach time.
+          const effective = effectiveConfigForOuter(outer);
+          if (existing.controller.getConfig().enabled !== effective.enabled) {
+            existing.controller.updateConfig(effective);
+          }
           if (forceThemeRefresh) {
             existing.controller.refreshTheme();
           }

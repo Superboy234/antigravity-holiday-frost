@@ -100,3 +100,36 @@ test('boot config from the host wins over localStorage, and a config push is app
   assert.equal(saves.length, 0, 'host-originated updates are not written back to the host');
   assert.equal(JSON.parse(globalThis.localStorage.getItem('ag_holiday_frost_config_v1')).frostEnabled, true);
 });
+
+test("yield mode takes over when the native overlay unmounts (Jan 2 rollover) and steps aside when it re-mounts", (t) => {
+  const env = setupDom(t);
+  const composer = env.createComposer();
+  setNativeOverlay(env, composer, true);
+
+  const runtime = injectRuntime();
+  assert.deepEqual(pluginLayers(composer), { attached: true, snowVisible: false, frostVisible: false });
+  assert.deepEqual(env.pending(), { raf: 0, timeouts: 0, intervals: 1 }, 'a yielding controller is idle');
+
+  // The host re-renders the same composer without its seasonal overlays: this is what happens on the first
+  // render after Jan 2 00:00 local, when the native date gate closes while the window stays open.
+  setNativeOverlay(env, composer, false);
+  env.settle(DOM_SYNC_DEBOUNCE_MS);
+  assert.deepEqual(
+    pluginLayers(composer),
+    { attached: true, snowVisible: true, frostVisible: true },
+    'plugin takes over once the native overlay is gone'
+  );
+  assert.ok(env.pending().raf > 0, 'and starts animating');
+  assert.equal(runtime.getConfig().nativeBehavior, 'yield', 'the saved preference itself is untouched');
+  assert.equal(runtime.getConfig().enabled, true);
+
+  // Native overlay mounts later (feature flag resolves late, user re-enables it, voice mode ends).
+  setNativeOverlay(env, composer, true);
+  env.settle(DOM_SYNC_DEBOUNCE_MS);
+  assert.deepEqual(
+    pluginLayers(composer),
+    { attached: true, snowVisible: false, frostVisible: false },
+    'plugin yields again instead of stacking a second layer on top of the native one'
+  );
+  assert.deepEqual(env.pending(), { raf: 0, timeouts: 0, intervals: 1 }, 'and goes back to idle');
+});
