@@ -743,6 +743,27 @@ function isDaemonPresent() {
   return describeAutostart() !== 'not registered' || Boolean(readRunningDaemonPid());
 }
 
+/** The "CDP endpoint" part of the status output: first line is the value, further lines are a hint. */
+export function describeCdpEndpoint(probe) {
+  if (probe && probe.port) {
+    return [`127.0.0.1:${probe.port} (${probe.source}, ${probe.targets.length} page target(s))`];
+  }
+  // The installer never opens the port itself: Antigravity only listens when it is launched with the switch.
+  return [
+    'not detected',
+    'Antigravity opens its DevTools port only when it is started with',
+    '--remote-debugging-port=9222 (9223 for Insiders). Quit Antigravity, start it with',
+    'that switch, and the background daemon attaches on its next retry (a few seconds).',
+    'Note: while that port is open, any program on this machine can control the app.'
+  ];
+}
+
+/** One status entry: "Label           : first line", continuation lines aligned under the value. */
+export function formatStatusEntry(label, lines) {
+  const [first = '', ...rest] = Array.isArray(lines) ? lines : [lines];
+  return [`${String(label).padEnd(16)}: ${first}`, ...rest.map((line) => `${' '.repeat(18)}${line}`)].join('\n');
+}
+
 async function printStatus({ trustedDaemonPid = null } = {}) {
   const cfgPath = resolveConfigPath();
   const cfg = readConfig(cfgPath);
@@ -755,9 +776,7 @@ async function printStatus({ trustedDaemonPid = null } = {}) {
   console.log(`Config file     : ${cfgPath} (${fs.existsSync(cfgPath) ? 'exists' : 'using defaults'})`);
   console.log(`Enabled / Theme : ${cfg.enabled ? 'ON' : 'OFF'} / ${cfg.theme} (native=${cfg.nativeBehavior})`);
   console.log(`Daemon service  : ${describeDaemonState(daemon)} · autostart: ${serviceInfo}`);
-  console.log(
-    `CDP endpoint    : ${probe.port ? `127.0.0.1:${probe.port} (${probe.source}, ${probe.targets.length} page target(s))` : 'not detected'}`
-  );
+  console.log(formatStatusEntry('CDP endpoint', describeCdpEndpoint(probe)));
   console.log(`Left-bar Studio : ${sidecarInstalled ? 'installed (optional)' : 'none (Settings-only mode)'}`);
 }
 

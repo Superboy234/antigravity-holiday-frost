@@ -593,6 +593,30 @@ test('the Sidecar is never installed into the checkout itself', (t) => {
   assert.deepEqual(listTree(otherPlugin), ['plugin.json']);
 });
 
+test('status tells the user how to open the debugging port when no CDP endpoint is found', () => {
+  const found = installer.describeCdpEndpoint({ port: 9222, source: 'default(stable)', targets: [{}, {}] });
+  assert.deepEqual(found, ['127.0.0.1:9222 (default(stable), 2 page target(s))']);
+  assert.equal(
+    installer.formatStatusEntry('CDP endpoint', found),
+    'CDP endpoint    : 127.0.0.1:9222 (default(stable), 2 page target(s))'
+  );
+
+  const missing = installer.describeCdpEndpoint({ port: null, source: null, targets: [] });
+  assert.equal(missing[0], 'not detected');
+  const hint = missing.slice(1).join(' ');
+  assert.match(hint, /--remote-debugging-port=9222/, 'the hint must name the switch that opens the port');
+  assert.match(hint, /9223/, 'the Insiders default port should be mentioned');
+  assert.match(hint, /Antigravity/);
+
+  const printed = installer.formatStatusEntry('CDP endpoint', missing).split('\n');
+  assert.equal(printed[0], 'CDP endpoint    : not detected');
+  assert.ok(printed.length > 1);
+  for (const line of printed.slice(1)) {
+    assert.match(line, /^ {18}\S/, 'hint lines are aligned under the value');
+    assert.ok(line.length <= 100, `hint line is too long for a terminal: ${line.length}`);
+  }
+});
+
 test('the installed sidecar has no dangling relative import', (t) => {
   const pluginDir = path.join(makeTempDir(t, 'graph'), 'antigravity-holiday-frost');
   installer.installSidecarTo(pluginDir);
