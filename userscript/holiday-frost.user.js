@@ -74,8 +74,24 @@
     return found;
   }
 
+  // nativeBehavior 'yield' (the default): a composer that is currently showing Antigravity's own Seasonal
+  // Touches overlays is left to them, untouched, so the two effects never stack. This is re-evaluated on
+  // every rescan: once the native effect is gone (its official window ended, or it was switched off) the
+  // composer is decorated here, and it is released again if the native effect comes back.
+  const NATIVE_OVERLAY_SELECTOR = '[data-testid="holiday-frost-overlay"],[data-testid="holiday-snow-overlay"]';
+
+  function yieldsToNative(outer) {
+    if (cfg.nativeBehavior !== 'yield') return false;
+    const overlays = outer.querySelectorAll(NATIVE_OVERLAY_SELECTOR);
+    for (let i = 0; i < overlays.length; i++) {
+      const style = window.getComputedStyle(overlays[i]);
+      if (style.display !== 'none' && style.visibility !== 'hidden') return true;
+    }
+    return false;
+  }
+
   function sync() {
-    const targets = findWebComposers();
+    const targets = findWebComposers().filter((t) => !yieldsToNative(t.outer));
     const activeCards = new Set(targets.map((t) => t.card));
 
     for (const [card, entry] of attached.entries()) {

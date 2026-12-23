@@ -10,7 +10,8 @@ import {
   layerState,
   countRescans,
   spyOnAttach,
-  remountEditor
+  remountEditor,
+  setNativeOverlay
 } from '../test-support/userscript-harness.mjs';
 import '../src/engine-core.js';
 
@@ -247,4 +248,79 @@ test('a card that moves into another container takes its snow layer along', (t) 
 
   assert.equal(composer.outer.querySelectorAll('[data-ag-hf-role="snow"]').length, 0, 'nothing is left in the old container');
   assert.deepEqual(layerState({ outer: shell, card: composer.card }), VISIBLE);
+});
+
+test("nativeBehavior 'yield' leaves a composer to the native effect and takes over once that is gone", (t) => {
+  const env = setup(t);
+  assert.equal(CORE.DEFAULT_CONFIG.nativeBehavior, 'yield', 'yield is the default');
+  const composer = env.createComposer();
+  setNativeOverlay(env, composer, true);
+
+  runUserscript(env);
+  env.settle(SYNC_SETTLE_MS);
+  assert.deepEqual(layerState(composer), NONE, 'must not stack a second frost/snow layer on the native one');
+  assert.equal(composer.outer.style.position, '', 'a yielded composer is not restyled either');
+  assert.equal(composer.card.style.zIndex, '');
+  assert.equal(floatingButtons(env).length, 0, 'no button while there is nothing for it to control');
+
+  // The native effect ends (after its official window, or switched off): its overlays unmount.
+  setNativeOverlay(env, composer, false);
+  env.settle(SYNC_SETTLE_MS);
+  assert.deepEqual(layerState(composer), VISIBLE, 'the userscript takes over at the next rescan');
+  assert.equal(floatingButtons(env).length, 1);
+
+  // ... and if it comes back, the userscript steps aside again.
+  setNativeOverlay(env, composer, true);
+  env.settle(SYNC_SETTLE_MS);
+  assert.deepEqual(layerState(composer), NONE);
+  assert.equal(composer.outer.style.position, '');
+  assert.equal(floatingButtons(env).length, 0);
+});
+
+test('button actions on other composers never un-yield a composer that shows the native effect', (t) => {
+  const env = setup(t);
+  const native = env.createComposer();
+  setNativeOverlay(env, native, true);
+  const plain = env.createComposer();
+
+  runUserscript(env);
+  env.settle(SYNC_SETTLE_MS);
+  assert.deepEqual(layerState(native), NONE);
+  assert.deepEqual(layerState(plain), VISIBLE, 'a composer the native effect does not decorate is still decorated');
+  const [fab] = floatingButtons(env);
+  assert.ok(fab);
+
+  fab.dispatchEvent({ type: 'click', shiftKey: false }); // next theme
+  fab.dispatchEvent({ type: 'click', shiftKey: true }); // off
+  fab.dispatchEvent({ type: 'click', shiftKey: true }); // on
+  env.settle(SYNC_SETTLE_MS);
+  assert.deepEqual(layerState(native), NONE);
+  assert.deepEqual(layerState(plain), VISIBLE);
+  assert.equal(storedConfig().theme, THEME_IDS[1]);
+  assert.equal(storedConfig().enabled, true);
+  assert.equal(storedConfig().nativeBehavior, 'yield');
+});
+
+test("only a visible native overlay is yielded to, and only when nativeBehavior is 'yield'", async (t) => {
+  for (const nativeBehavior of ['replace', 'coexist']) {
+    await t.test(`stored nativeBehavior '${nativeBehavior}' decorates next to the native overlay`, (st) => {
+      const env = setup(st, { stored: { nativeBehavior } });
+      const composer = env.createComposer();
+      setNativeOverlay(env, composer, true);
+      runUserscript(env);
+      env.settle(SYNC_SETTLE_MS);
+      assert.deepEqual(layerState(composer), VISIBLE);
+    });
+  }
+
+  for (const [prop, value] of [['display', 'none'], ['visibility', 'hidden']]) {
+    await t.test(`native overlay nodes hidden with ${prop}:${value} are not yielded to`, (st) => {
+      const env = setup(st);
+      const composer = env.createComposer();
+      for (const node of setNativeOverlay(env, composer, true)) node.style[prop] = value;
+      runUserscript(env);
+      env.settle(SYNC_SETTLE_MS);
+      assert.deepEqual(layerState(composer), VISIBLE);
+    });
+  }
 });
