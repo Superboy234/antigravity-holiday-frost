@@ -109,6 +109,7 @@
   let contextTimer = null;
   let domObserver = null;
   let attrObserver = null;
+  let domReadyListener = null;
   let dlgAttrObserver = null;
   let ridgeGapCache = new WeakMap();
   let lastDetectedCtxPct = null;
@@ -181,9 +182,13 @@
   function ensureStyleTag() {
     let style = document.getElementById(STYLE_ID);
     if (!style) {
+      // At document start (new-document script) there is no <head> or <html> yet; startDomWatch() calls
+      // this again once the parser has produced them.
+      const styleHost = document.head || document.documentElement;
+      if (!styleHost) return;
       style = document.createElement('style');
       style.id = STYLE_ID;
-      (document.head || document.documentElement).appendChild(style);
+      styleHost.appendChild(style);
     }
 
     const hideNative =
@@ -2323,11 +2328,14 @@ ${alignNativeSnowOnCodex}
     }, 120);
   }
 
-  ensureStyleTag();
-  syncComposers(true);
-  syncSettingsNavItem();
+  function startDomWatch() {
+    if (disposed) return;
+    ensureStyleTag();
+    syncComposers(true);
+    syncSettingsNavItem();
 
-  if (typeof MutationObserver === 'function' && document.body) {
+    if (domObserver || typeof MutationObserver !== 'function' || !document.body) return;
+
     // 1. Structural childList observer (attributes OFF -> zero overhead during AI text/class streaming)
     domObserver = new MutationObserver(scheduleDomSync);
     domObserver.observe(document.body, {
@@ -2347,6 +2355,20 @@ ${alignNativeSnowOnCodex}
       attributes: true,
       attributeFilter: ['class', 'data-theme', 'data-agy-theme', 'data-ag-preset']
     });
+  }
+
+  if (document.body || document.readyState !== 'loading') {
+    startDomWatch();
+  } else {
+    // Injected at document start (Page.addScriptToEvaluateOnNewDocument after a window reload, or an
+    // evaluate that lands while the page is still loading): there is no <html>, <head> or <body> yet.
+    // Booting now would throw or leave the runtime without observers, so wait for the parser.
+    domReadyListener = () => {
+      document.removeEventListener('DOMContentLoaded', domReadyListener);
+      domReadyListener = null;
+      startDomWatch();
+    };
+    document.addEventListener('DOMContentLoaded', domReadyListener);
   }
 
   contextTimer = window.setInterval(() => {
@@ -2435,6 +2457,10 @@ ${alignNativeSnowOnCodex}
       if (contextTimer !== null) {
         window.clearInterval(contextTimer);
         contextTimer = null;
+      }
+      if (domReadyListener) {
+        document.removeEventListener('DOMContentLoaded', domReadyListener);
+        domReadyListener = null;
       }
       if (domObserver) {
         domObserver.disconnect();

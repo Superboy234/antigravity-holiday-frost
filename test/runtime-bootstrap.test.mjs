@@ -133,3 +133,42 @@ test("yield mode takes over when the native overlay unmounts (Jan 2 rollover) an
   );
   assert.deepEqual(env.pending(), { raf: 0, timeouts: 0, intervals: 1 }, 'and goes back to idle');
 });
+
+test('bundle injected at document start (no <html>/<body> yet) boots once the DOM is ready', (t) => {
+  const env = setupDom(t, { documentReady: false });
+  assert.equal(env.document.body, null);
+  assert.equal(env.document.documentElement, null);
+
+  // Page.addScriptToEvaluateOnNewDocument runs the bundle before the parser has produced any element.
+  const runtime = injectRuntime();
+  assert.ok(runtime, 'the runtime global is installed even though there is no DOM yet');
+  assert.equal(runtime.getStats().attachedCount, 0);
+
+  env.finishDocumentLoad();
+  assert.ok(env.document.getElementById('ag-hf-runtime-style'), 'stylesheet is mounted once <head> exists');
+  assert.equal(env.activeObservers('mutation').length, 2, 'DOM + theme observers are installed after DOMContentLoaded');
+
+  const composer = env.createComposer();
+  env.settle(DOM_SYNC_DEBOUNCE_MS);
+  assert.equal(runtime.getStats().attachedCount, 1, 'composers rendered after load are decorated');
+  assert.deepEqual(pluginLayers(composer), { attached: true, snowVisible: true, frostVisible: true });
+
+  runtime.destroy();
+  assert.equal(env.liveListeners(), 0);
+  assert.equal(env.activeObservers().length, 0);
+});
+
+test('a runtime destroyed before DOMContentLoaded never boots afterwards', (t) => {
+  const env = setupDom(t, { documentReady: false });
+  const runtime = injectRuntime();
+  assert.ok(runtime);
+  runtime.destroy();
+  assert.equal(env.liveListeners(), 0, 'the pending DOMContentLoaded listener is removed');
+
+  env.finishDocumentLoad();
+  env.createComposer();
+  env.settle(DOM_SYNC_DEBOUNCE_MS);
+  assert.equal(env.document.querySelectorAll('[data-ag-hf-role]').length, 0);
+  assert.equal(env.activeObservers().length, 0);
+  assert.deepEqual(env.pending(), IDLE);
+});

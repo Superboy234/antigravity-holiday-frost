@@ -459,9 +459,10 @@ class FakeElement extends FakeEventTarget {
     return this.parentNode && this.parentNode.nodeType === 1 ? this.parentNode : null;
   }
   get isConnected() {
+    const root = this._env.document.documentElement;
     let node = this;
     while (node) {
-      if (node === this._env.document.documentElement) return true;
+      if (root && node === root) return true;
       node = node.parentNode;
     }
     return false;
@@ -592,6 +593,10 @@ class FakeObserver {
     env.observers.push(this);
   }
   observe(target, options = {}) {
+    if (!target || typeof target !== 'object') {
+      // Browsers throw here; so do we, so that observing a not-yet-parsed <body> is caught by tests.
+      throw new TypeError(`Failed to execute 'observe': parameter 1 is not of type 'Node' (${this.kind} observer)`);
+    }
     this.targets.push({ target, options });
     this.connected = true;
   }
@@ -623,7 +628,8 @@ export function installFakeDom({
   hidden = false,
   reducedMotion = false,
   withPath2D = false,
-  autoMutationRecords = false
+  autoMutationRecords = false,
+  documentReady = true
 } = {}) {
   const env = {
     counters: {
@@ -721,10 +727,11 @@ export function installFakeDom({
     createElementNS: (ns, tag) => new FakeElement(env, tag, ns),
     createTextNode: (text) => new FakeText(text),
     getElementById(id) {
+      if (!doc.documentElement) return null;
       return doc.documentElement._descendants().find((el) => el.id === id) || null;
     },
-    querySelector: (sel) => doc.documentElement.querySelector(sel),
-    querySelectorAll: (sel) => doc.documentElement.querySelectorAll(sel)
+    querySelector: (sel) => (doc.documentElement ? doc.documentElement.querySelector(sel) : null),
+    querySelectorAll: (sel) => (doc.documentElement ? doc.documentElement.querySelectorAll(sel) : [])
   });
   Object.defineProperty(doc, 'visibilityState', { get: () => (doc.hidden ? 'hidden' : 'visible') });
 
@@ -733,13 +740,28 @@ export function installFakeDom({
   env.window = win;
   env.document = doc;
 
-  doc.documentElement = new FakeElement(env, 'html');
-  doc.head = new FakeElement(env, 'head');
-  doc.body = new FakeElement(env, 'body');
-  doc.documentElement.childNodes.push(doc.head, doc.body);
-  doc.head.parentNode = doc.documentElement;
-  doc.body.parentNode = doc.documentElement;
+  doc.documentElement = null;
+  doc.head = null;
+  doc.body = null;
+  doc.readyState = 'loading';
   win.document = doc;
+
+  /**
+   * Create <html>/<head>/<body> and fire DOMContentLoaded. With `documentReady: false` the document starts
+   * out the way a CDP new-document script sees it (no elements at all) until this is called.
+   */
+  env.finishDocumentLoad = () => {
+    if (doc.documentElement) return;
+    doc.documentElement = new FakeElement(env, 'html');
+    doc.head = new FakeElement(env, 'head');
+    doc.body = new FakeElement(env, 'body');
+    doc.documentElement.childNodes.push(doc.head, doc.body);
+    doc.head.parentNode = doc.documentElement;
+    doc.body.parentNode = doc.documentElement;
+    doc.readyState = 'interactive';
+    doc.dispatchEvent({ type: 'DOMContentLoaded' });
+    doc.readyState = 'complete';
+  };
 
   // ---- mutation plumbing (opt-in automatic records) --------------------------
   env._notifyChildList = (parent, added, removed) => {
@@ -927,6 +949,8 @@ export function installFakeDom({
    * Build a composer-shaped subtree (`outer > card > input`) attached to <body>, mirroring the structure the
    * plugin targets in the host app.
    */
+  if (documentReady) env.finishDocumentLoad();
+
   env.createComposer = ({ width = 600, height = 110, contentEditable = true, classes = true } = {}) => {
     const outer = doc.createElement('div');
     const card = doc.createElement('div');
