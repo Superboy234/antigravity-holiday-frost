@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DOM_SYNC_DEBOUNCE_MS,
+  accessibleDescription,
+  accessibleName,
   activateWithKeyboard,
   assertSameNode,
   bootSettings,
@@ -338,4 +340,77 @@ test('a button that is disabled while its action runs gets focus back when it is
       assertSameNode(env.document.activeElement, buttonByText(env, movedAway ? '導出 JSON' : '檢查更新'));
     });
   }
+});
+
+// ---------------------------------------------------------------------------------------------------
+// Names, states and visible focus for assistive technology and keyboard users
+// ---------------------------------------------------------------------------------------------------
+
+test('every control in the panel has an accessible name taken from its visible label', (t) => {
+  const { env } = bootSettings(t, { runtime: { bootConfig: { colorMode: 'gradient', customColorEnabled: true } } });
+  openDrawerOfActiveTheme(env);
+  for (const tab of ['RGB / 漸層', '樣式 / 速度', '互動 / 共存']) {
+    buttonByText(env, tab).click();
+    const controls = [
+      ...pane(env).querySelectorAll('input'),
+      ...pane(env).querySelectorAll('select'),
+      ...pane(env).querySelectorAll('button')
+    ].filter((c) => c.type !== 'file'); // display:none, opened through its button
+    const unnamed = controls.filter((c) => !accessibleName(env, c)).map((c) => `${c.tagName} ${c.type} ${c.className}`);
+    assert.deepEqual(unnamed, [], `unnamed controls on tab ${tab}`);
+
+    for (const row of pane(env).querySelectorAll('.ag-hf-drawer .ag-hf-row')) {
+      const label = row.querySelector('.ag-hf-label').textContent;
+      for (const c of [...row.querySelectorAll('input'), ...row.querySelectorAll('select')]) {
+        assert.ok(accessibleName(env, c).startsWith(label), `${label}: ${accessibleName(env, c)}`);
+        assert.equal(accessibleDescription(env, c), row.querySelector('.ag-hf-desc')?.textContent || '', label);
+      }
+    }
+  }
+  const ids = pane(env).querySelectorAll('[id]').map((node) => node.id);
+  assert.equal(new Set(ids).size, ids.length, 'ids are unique');
+});
+
+test('switches, segmented buttons, theme cards and sliders expose their state', (t) => {
+  const { env } = bootSettings(t);
+  openDrawerOfActiveTheme(env);
+  for (const box of pane(env).querySelectorAll('.ag-hf-switch input')) assert.equal(box.getAttribute('role'), 'switch');
+
+  const segments = pane(env).querySelectorAll('.ag-hf-seg');
+  assert.equal(segments.length, 2);
+  for (const seg of segments) {
+    assert.equal(seg.getAttribute('role'), 'group');
+    assert.ok(accessibleName(env, seg));
+  }
+  const stateful = [...pane(env).querySelectorAll('.ag-hf-seg button'), ...pane(env).querySelectorAll('.ag-hf-target-card')];
+  for (const button of stateful) assert.equal(button.getAttribute('aria-pressed'), button.getAttribute('data-active'));
+  assert.equal(segments[0].querySelectorAll('[aria-pressed="true"]').length, 1);
+
+  buttonByText(env, '樣式 / 速度').click();
+  const row = rowByLabel(env, '角落濃郁度');
+  const slider = row.querySelector('input');
+  const shown = () => row.querySelector('.ag-hf-val-pill').textContent;
+  assert.equal(slider.getAttribute('aria-valuetext'), shown());
+  slider.value = '0.5';
+  slider.dispatchEvent({ type: 'input', bubbles: true });
+  assert.equal(shown(), '50%');
+  assert.equal(slider.getAttribute('aria-valuetext'), '50%');
+});
+
+test('the nav entry is aria-current while the panel is open', (t) => {
+  const { env, ui } = bootSettings(t);
+  assert.equal(navButton(env).getAttribute('aria-current'), null);
+  openPluginTab(env);
+  assert.equal(navButton(env).getAttribute('aria-current'), 'page');
+  injectRuntime(); // hot reload: a new entry is created while the panel is open
+  env.settle(DOM_SYNC_DEBOUNCE_MS);
+  assert.equal(navButton(env).getAttribute('aria-current'), 'page');
+  ui.nav.Appearance.click();
+  assert.equal(navButton(env).getAttribute('aria-current'), null);
+});
+
+test('keyboard focus on a switch is drawn on its track, since the checkbox itself has no size', (t) => {
+  const { env } = bootSettings(t);
+  const css = env.document.getElementById('ag-hf-runtime-style').textContent;
+  assert.match(css, /\.ag-hf-switch input:focus-visible \+ \.ag-hf-track \{\s*outline: 2px solid/);
 });

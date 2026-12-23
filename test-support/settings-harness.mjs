@@ -307,3 +307,23 @@ export function chooseOption(select, value) {
   select.value = value;
   select.dispatchEvent({ type: 'change', bubbles: true });
 }
+
+/** Accessible name: aria-labelledby, then aria-label, then the element's own text. */
+export function accessibleName(env, control) {
+  const byId = textOfIds(env, control.getAttribute('aria-labelledby'));
+  return byId || (control.getAttribute('aria-label') || '').trim() || control.textContent.trim();
+}
+
+/** Accessible description (aria-describedby), or '' when there is none. */
+export function accessibleDescription(env, control) {
+  return textOfIds(env, control.getAttribute('aria-describedby'));
+}
+
+function textOfIds(env, ids) {
+  return (ids || '')
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((id) => env.document.getElementById(id)?.textContent || '')
+    .join(' ')
+    .trim();
+}

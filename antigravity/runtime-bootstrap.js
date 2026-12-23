@@ -911,6 +911,11 @@ ${alignNativeSnowOnCodex}
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
   transition: transform 150ms ease;
 }
+/* The checkbox has no box of its own, so the app's focus ring cannot show on it. */
+#${SETTINGS_PANE_ID} .ag-hf-switch input:focus-visible + .ag-hf-track {
+  outline: 2px solid var(--nux-focus-ring, var(--primary, #60a5fa));
+  outline-offset: 2px;
+}
 #${SETTINGS_PANE_ID} .ag-hf-switch input:checked + .ag-hf-track {
   background: var(--primary, #3b82f6);
 }
@@ -1406,8 +1411,15 @@ ${alignNativeSnowOnCodex}
   // ============================================================================
   // Native Antigravity-Styled Settings UI
   // ============================================================================
+  function syncNavEntryState() {
+    const btn = document.getElementById(SETTINGS_NAV_BTN_ID);
+    if (settingsTabOpen) btn?.setAttribute('aria-current', 'page');
+    else btn?.removeAttribute('aria-current');
+  }
+
   function setSettingsTabOpen(open) {
     settingsTabOpen = Boolean(open);
+    syncNavEntryState();
     if (!settingsTabOpen) {
       destroyPreviewController();
     }
@@ -1477,11 +1489,13 @@ ${alignNativeSnowOnCodex}
     target?.focus({ preventScroll: true });
   }
 
-  function makeToggleSwitch(checked, onChange, key) {
+  function makeToggleSwitch(checked, onChange, key, name, descId = null) {
     const label = document.createElement('label');
     label.className = 'ag-hf-switch';
     const input = document.createElement('input');
     input.type = 'checkbox';
+    input.setAttribute('role', 'switch');
+    nameControl(input, name, descId);
     input.checked = Boolean(checked);
     setControlKey(input, key);
     input.addEventListener('change', () => onChange(input.checked));
@@ -1523,7 +1537,8 @@ ${alignNativeSnowOnCodex}
       (val) => {
         persistConfig({ enabled: val }, true, true);
       },
-      'enabled'
+      'enabled',
+      '啟用節慶點綴'
     );
     masterSwitch.setAttribute('data-ag-hf-master-switch', '1');
     head.append(headLeft, masterSwitch);
@@ -1591,6 +1606,7 @@ ${alignNativeSnowOnCodex}
     const input = document.createElement('input');
     input.type = 'text';
     input.className = 'ag-hf-preview-input';
+    nameControl(input, '預覽輸入框');
     input.placeholder = '向智能體提問，輸入文字試看角落體溫融霜，按 Enter 體驗雪爆…';
 
     const bar = document.createElement('div');
@@ -1601,6 +1617,7 @@ ${alignNativeSnowOnCodex}
     sendBtn.type = 'button';
     sendBtn.className = 'ag-hf-preview-send';
     sendBtn.title = '送出測試雪爆';
+    nameControl(sendBtn, sendBtn.title);
     sendBtn.textContent = '↑';
 
     const fireSend = () => {
@@ -1641,47 +1658,50 @@ ${alignNativeSnowOnCodex}
     shell.appendChild(controlsHostEl);
   }
 
-  function addSwitchRow(listEl, label, desc, key, extraOnTrue = null) {
-    const row = document.createElement('div');
-    row.className = 'ag-hf-row';
+  /** Label and optional description of a row; the control refers to them through nameControl(). */
+  function makeRowText(label, desc, key) {
     const left = document.createElement('div');
     const l = document.createElement('div');
     l.className = 'ag-hf-label';
     l.textContent = label;
     left.appendChild(l);
+    let descId = null;
     if (desc) {
       const d = document.createElement('div');
       d.className = 'ag-hf-desc';
+      d.id = descId = `ag-hf-desc-${key}`;
       d.textContent = desc;
       left.appendChild(d);
     }
-    row.append(
-      left,
-      makeToggleSwitch(
-        config[key],
-        (val) => {
-          persistConfig({ [key]: val, ...(val && extraOnTrue ? extraOnTrue : {}) }, true, true);
-        },
-        key
-      )
+    return { left, descId };
+  }
+
+  function nameControl(control, label, descId = null) {
+    control.setAttribute('aria-label', label);
+    if (descId) control.setAttribute('aria-describedby', descId);
+  }
+
+  function addSwitchRow(listEl, label, desc, key, extraOnTrue = null) {
+    const row = document.createElement('div');
+    row.className = 'ag-hf-row';
+    const { left, descId } = makeRowText(label, desc, key);
+    const toggle = makeToggleSwitch(
+      config[key],
+      (val) => {
+        persistConfig({ [key]: val, ...(val && extraOnTrue ? extraOnTrue : {}) }, true, true);
+      },
+      key,
+      label,
+      descId
     );
+    row.append(left, toggle);
     listEl.appendChild(row);
   }
 
   function addLiveRangeRow(listEl, label, desc, key, min, max, step, fmt, autoReplace = true) {
     const row = document.createElement('div');
     row.className = 'ag-hf-row';
-    const left = document.createElement('div');
-    const l = document.createElement('div');
-    l.className = 'ag-hf-label';
-    l.textContent = label;
-    left.appendChild(l);
-    if (desc) {
-      const d = document.createElement('div');
-      d.className = 'ag-hf-desc';
-      d.textContent = desc;
-      left.appendChild(d);
-    }
+    const { left, descId } = makeRowText(label, desc, key);
 
     const ctl = document.createElement('div');
     ctl.className = 'ag-hf-range-ctl';
@@ -1696,10 +1716,13 @@ ${alignNativeSnowOnCodex}
     const valPill = document.createElement('span');
     valPill.className = 'ag-hf-val-pill';
     valPill.textContent = fmt(config[key]);
+    nameControl(input, label, descId);
+    input.setAttribute('aria-valuetext', valPill.textContent);
 
     input.addEventListener('input', () => {
       const val = Number(input.value);
       valPill.textContent = fmt(val);
+      input.setAttribute('aria-valuetext', valPill.textContent);
       const patch = { [key]: val };
       if (autoReplace && config.nativeBehavior === 'yield') patch.nativeBehavior = 'replace';
       persistConfig(patch, true, false);
@@ -1712,20 +1735,11 @@ ${alignNativeSnowOnCodex}
   function addSelectRow(listEl, label, desc, key, options, onAfter = null) {
     const row = document.createElement('div');
     row.className = 'ag-hf-row';
-    const left = document.createElement('div');
-    const l = document.createElement('div');
-    l.className = 'ag-hf-label';
-    l.textContent = label;
-    left.appendChild(l);
-    if (desc) {
-      const d = document.createElement('div');
-      d.className = 'ag-hf-desc';
-      d.textContent = desc;
-      left.appendChild(d);
-    }
+    const { left, descId } = makeRowText(label, desc, key);
 
     const sel = document.createElement('select');
     setControlKey(sel, key);
+    nameControl(sel, label, descId);
     options.forEach(([val, txt]) => {
       const opt = document.createElement('option');
       opt.value = val;
@@ -1750,6 +1764,7 @@ ${alignNativeSnowOnCodex}
     l.textContent = label;
     const d = document.createElement('div');
     d.className = 'ag-hf-desc ag-hf-mono';
+    d.id = `ag-hf-desc-${key}`;
     const fmtRgb = (hex) => {
       const [r, g, b] = CORE.hexToRgb(hex);
       return `${desc} · RGB(${r}, ${g}, ${b})`;
@@ -1763,6 +1778,7 @@ ${alignNativeSnowOnCodex}
     picker.type = 'color';
     picker.value = config[key];
     setControlKey(picker, `${key}:picker`);
+    nameControl(picker, label, d.id);
 
     const hexInput = document.createElement('input');
     hexInput.type = 'text';
@@ -1770,6 +1786,7 @@ ${alignNativeSnowOnCodex}
     hexInput.value = config[key];
     hexInput.maxLength = 7;
     setControlKey(hexInput, `${key}:hex`);
+    nameControl(hexInput, `${label} HEX`, d.id);
 
     const applyColor = (rawHex) => {
       const norm = CORE.normalizeHexColor(rawHex, config[key]);
@@ -1805,6 +1822,8 @@ ${alignNativeSnowOnCodex}
 
     const seg = document.createElement('div');
     seg.className = 'ag-hf-seg';
+    seg.setAttribute('role', 'group');
+    nameControl(seg, '自訂項目');
     [
       ['color', 'RGB / 漸層'],
       ['style', '樣式 / 速度'],
@@ -1814,6 +1833,7 @@ ${alignNativeSnowOnCodex}
       b.type = 'button';
       b.textContent = label;
       b.setAttribute('data-active', String(activeDrawerTab === tabId));
+      b.setAttribute('aria-pressed', String(activeDrawerTab === tabId));
       setControlKey(b, `tab:${tabId}`);
       b.addEventListener('click', () => {
         activeDrawerTab = tabId;
@@ -1874,6 +1894,8 @@ ${alignNativeSnowOnCodex}
 
       const modeSeg = document.createElement('div');
       modeSeg.className = 'ag-hf-seg';
+      modeSeg.setAttribute('role', 'group');
+      nameControl(modeSeg, '色彩模式');
       [
         ['solid', '單色 RGB'],
         ['gradient', '漸層 Gradient']
@@ -1882,6 +1904,7 @@ ${alignNativeSnowOnCodex}
         b.type = 'button';
         b.textContent = txt;
         b.setAttribute('data-active', String(config.colorMode === val));
+        b.setAttribute('aria-pressed', String(config.colorMode === val));
         setControlKey(b, `mode:${val}`);
         b.addEventListener('click', () => {
           persistConfig({
@@ -1986,6 +2009,7 @@ ${alignNativeSnowOnCodex}
     btn.className = 'ag-hf-target-card';
     setControlKey(btn, `theme:${themeObj.id}`);
     btn.setAttribute('data-active', String(isActive));
+    btn.setAttribute('aria-pressed', String(isActive));
     btn.setAttribute('aria-expanded', String(isExpanded));
 
     const left = document.createElement('div');
@@ -2022,6 +2046,7 @@ ${alignNativeSnowOnCodex}
     right.className = 'ag-hf-target-right';
     const chev = document.createElement('span');
     chev.className = 'ag-hf-chev';
+    chev.setAttribute('aria-hidden', 'true');
     chev.setAttribute('data-open', String(isExpanded));
     chev.textContent = '›';
     right.appendChild(chev);
@@ -2182,6 +2207,7 @@ ${alignNativeSnowOnCodex}
     countPill.textContent = `${customThemes.length}`;
     const discChev = document.createElement('span');
     discChev.className = 'ag-hf-chev';
+    discChev.setAttribute('aria-hidden', 'true');
     discChev.setAttribute('data-open', String(customSectionOpen));
     discChev.textContent = '›';
     discBtn.append(discLabel, countPill, discChev);
@@ -2466,6 +2492,7 @@ ${alignNativeSnowOnCodex}
 
     if (navWrap.parentElement !== firstNavGroup) {
       firstNavGroup.appendChild(navWrap);
+      syncNavEntryState();
     }
   }
 
