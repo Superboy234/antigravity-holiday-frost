@@ -171,7 +171,10 @@ export async function checkForUpdates(repoRoot = REPO_ROOT) {
 
   let status = 'up_to_date';
   let message = `已是最新版本 (${local.commit || local.version})`;
-  if (behindCount > 0) {
+  if (behindCount > 0 && aheadCount > 0) {
+    status = 'diverged';
+    message = `本機與遠端已分歧（領先 ${aheadCount}、落後 ${behindCount} 個提交），無法自動更新，請手動合併`;
+  } else if (behindCount > 0) {
     status = 'update_available';
     message = `發現新版本：落後 ${behindCount} 個提交 (${remoteCommit})`;
   } else if (aheadCount > 0) {
@@ -190,7 +193,7 @@ export async function checkForUpdates(repoRoot = REPO_ROOT) {
     behindCount,
     aheadCount,
     dirty: local.dirty,
-    canAutoUpdate: behindCount > 0 && !local.dirty,
+    canAutoUpdate: status === 'update_available' && !local.dirty,
     message
   };
 }

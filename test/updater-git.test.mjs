@@ -358,3 +358,26 @@ test('git gives up on a stalled HTTP transfer before the fetch time limit; user 
     delete process.env.GIT_HTTP_LOW_SPEED_TIME;
   }
 });
+
+test('a checkout that has both local and new remote commits is reported as diverged', needsGit, async () => {
+  const dir = cloneAt('v2');
+  write(dir, 'local.txt', 'x\n');
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '--quiet', '-m', 'local work');
+  const before = head(dir);
+
+  const check = await checkForUpdates(dir);
+  assert.equal(check.ok, true, check.message);
+  assert.equal(check.status, 'diverged');
+  assert.equal(check.aheadCount, 1);
+  assert.equal(check.behindCount, 1);
+  assert.equal(check.canAutoUpdate, false, 'a fast-forward is impossible here');
+  assert.match(check.message, /分歧/);
+
+  const res = await applyUpdate(dir);
+  assert.equal(res.applied, false);
+  assert.equal(res.needsDaemonRestart, false);
+  assert.equal(res.status, 'diverged');
+  assert.equal(res.message, check.message, 'an explanation, not raw git hints');
+  assert.equal(head(dir), before);
+});
