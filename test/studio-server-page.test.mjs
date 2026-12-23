@@ -332,6 +332,38 @@ test('a view that regains focus shows settings changed elsewhere and posts nothi
   assert.equal(readConfig(page.cfgPath).frostEnabled, true);
 });
 
+test('a theme button pressed while the page re-renders is still the one in the grid', async (t) => {
+  const page = await bootPage(t);
+  const before = [...page.themeButtons()];
+  const held = before.find((btn) => btn.innerHTML.includes('Sakura Drift'));
+  // A browser sends click only when mousedown and mouseup hit the same node (or a common ancestor), so a
+  // button replaced in between never gets it.
+  const assertSameButtons = (when) => {
+    assert.equal(page.themeButtons().length, before.length, `number of theme buttons ${when}`);
+    before.forEach((btn, i) => assert.ok(page.themeButtons()[i] === btn, `theme button ${i} was replaced ${when}`));
+  };
+
+  // Pressing the mouse in an unfocused view fires focus first; the refresh lands before the release.
+  writeConfig({ theme: 'aurora-ice' }, page.cfgPath);
+  page.window.fire('focus');
+  await page.settle();
+  assertSameButtons('by a focus refresh');
+  const active = () => page.themeButtons().filter((btn) => btn.getAttribute('data-active') === 'true');
+  assert.equal(active().length, 1);
+  assert.ok(active()[0].innerHTML.includes('Aurora Borealis'), 'the highlight must still follow the refresh');
+
+  // The same press can straddle the response of an earlier edit.
+  page.getEl('optSnowDensity').fire('input', { target: { value: '1.5' } });
+  await page.flush();
+  assertSameButtons('by a save response');
+
+  held.fire('click');
+  await page.flush();
+  assert.equal(page.posts.length, 2, 'one click is one save');
+  assert.equal(readConfig(page.cfgPath).theme, 'sakura-drift');
+  assert.deepEqual(active(), [held]);
+});
+
 test('a value the server refuses is reported and the control returns to what is stored', async (t) => {
   const stored = CORE.normalizeConfig({ ...CORE.DEFAULT_CONFIG, theme: 'aurora-ice' });
   const page = await bootPage(t, {

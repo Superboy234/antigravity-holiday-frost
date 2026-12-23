@@ -583,14 +583,14 @@ function renderStudioHtml({ csrfToken, isSidebar }) {
         updateField({ ...CORE.DEFAULT_CONFIG });
       });
 
-      function renderControls() {
+      const themeButtons = [];
+
+      function createThemeButtons() {
         const grid = document.getElementById('themeGrid');
-        grid.innerHTML = '';
         THEMES.forEach((t) => {
           const btn = document.createElement('button');
           btn.type = 'button';
           btn.className = 'theme-btn';
-          btn.setAttribute('data-active', String(cfg.theme === t.id));
           btn.innerHTML = '<strong>' + t.labelZh + '</strong><span>' + t.label + '</span>';
           btn.addEventListener('click', () => {
             const patch = { theme: t.id, enabled: true };
@@ -600,7 +600,16 @@ function renderStudioHtml({ csrfToken, isSidebar }) {
             updateField(patch);
           });
           grid.appendChild(btn);
+          themeButtons.push(btn);
         });
+      }
+
+      function renderControls() {
+        // The buttons are created once and only updated afterwards. A render can fall between mouse down
+        // and mouse up (pressing in an unfocused view triggers the focus refresh), and the browser sends
+        // no click to a button that was replaced in between.
+        if (themeButtons.length === 0) createThemeButtons();
+        THEMES.forEach((t, i) => themeButtons[i].setAttribute('data-active', String(cfg.theme === t.id)));
 
         document.getElementById('optEnabled').checked = cfg.enabled;
         document.getElementById('optFrost').checked = cfg.frostEnabled;
