@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { Worker } from 'node:worker_threads';
 import { DEFAULT_CONFIG } from '../src/config.mjs';
 import { readConfig, readConfigDetailed, writeConfig } from '../src/config-store.mjs';
 
@@ -115,3 +116,157 @@ test('readConfig keeps its contract: a normalised config for every kind of file,
   assert.equal(cfg.fallSpeed, 1.7);
   assert.deepEqual(readConfigDetailed(cfgPath), { config: cfg, status: 'ok', error: null });
 });
+
+// ---------------------------------------------------------------------------------------------------------
+// Saving while something else holds the file.
+// On Windows a rename onto a file that any other process has open fails with EPERM (sometimes EBUSY / EACCES)
+// for as long as that handle lives: the daemon or the Studio re-reading the config, antivirus, an indexer.
+// ---------------------------------------------------------------------------------------------------------
+
+function fsError(code, syscall = 'rename') {
+  return Object.assign(new Error(`${code}: simulated failure, ${syscall}`), { code, syscall });
+}
+
+/** Replace fs.renameSync: `shouldFail(callNumber)` decides per call; returns a counter object. */
+function mockRename(t, shouldFail) {
+  const realRename = fs.renameSync;
+  const counter = { calls: 0 };
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    counter.calls += 1;
+    const failure = shouldFail(counter.calls);
+    if (failure) throw failure;
+    return realRename(from, to);
+  });
+  return counter;
+}
+
+test('writeConfig rides out a short lock on the config file and leaves no temp file', (t) => {
+  const { dir, cfgPath } = makeTempConfig(t);
+  writeConfig({ theme: 'sakura-drift' }, cfgPath);
+
+  for (const [code, theme] of [['EPERM', 'aurora-ice'], ['EBUSY', 'halloween-mist'], ['EACCES', 'solstice-gold']]) {
+    const counter = mockRename(t, (call) => (call <= 2 ? fsError(code) : null));
+    const saved = writeConfig({ theme }, cfgPath);
+    t.mock.restoreAll();
+    assert.equal(saved.theme, theme);
+    assert.equal(counter.calls, 3, `${code}: two failed attempts, then the save goes through`);
+    assert.equal(readConfig(cfgPath).theme, theme);
+    assert.deepEqual(fs.readdirSync(dir), ['holiday-frost.json']);
+  }
+});
+
+test('writeConfig gives up after a short while, keeps the old config and removes its temp file', (t) => {
+  const { dir, cfgPath } = makeTempConfig(t);
+  writeConfig({ theme: 'sakura-drift' }, cfgPath);
+  const before = fs.readFileSync(cfgPath);
+
+  const counter = mockRename(t, () => fsError('EPERM'));
+  const startedAt = performance.now();
+  assert.throws(() => writeConfig({ theme: 'aurora-ice' }, cfgPath), { code: 'EPERM' });
+  const elapsed = performance.now() - startedAt;
+  t.mock.restoreAll();
+
+  assert.ok(counter.calls >= 2, `expected several attempts, saw ${counter.calls}`);
+  // The call is synchronous and blocks its caller's event loop, so the wait has to stay small (budget: 250 ms).
+  assert.ok(elapsed < 1000, `gave up after ${Math.round(elapsed)} ms`);
+  assert.deepEqual(fs.readFileSync(cfgPath), before, 'the previous config is still in place');
+  assert.deepEqual(fs.readdirSync(dir), ['holiday-frost.json'], 'no orphan .tmp file');
+});
+
+test('writeConfig does not wait again on every save while a lock persists, and waits again after a successful save', (t) => {
+  const { dir, cfgPath } = makeTempConfig(t);
+  writeConfig({ theme: 'sakura-drift' }, cfgPath);
+
+  // First save against a long-lived lock (read-only file, a program keeping the file open): full wait.
+  const first = mockRename(t, () => fsError('EPERM'));
+  assert.throws(() => writeConfig({ snowDensity: 1.1 }, cfgPath), { code: 'EPERM' });
+  t.mock.restoreAll();
+  assert.ok(first.calls >= 2);
+
+  // The saves that follow (a slider drag sends dozens per second) fail fast: one attempt each.
+  for (let i = 0; i < 3; i++) {
+    const next = mockRename(t, () => fsError('EPERM'));
+    assert.throws(() => writeConfig({ snowDensity: 1.2 }, cfgPath), { code: 'EPERM' });
+    t.mock.restoreAll();
+    assert.equal(next.calls, 1, 'no second wait while the lock is known to persist');
+  }
+
+  // One attempt is still made each time, so the first save after the lock is gone succeeds ...
+  assert.equal(writeConfig({ snowDensity: 1.3 }, cfgPath).snowDensity, 1.3);
+  // ... and from then on a short lock is ridden out again.
+  const later = mockRename(t, (call) => (call === 1 ? fsError('EBUSY') : null));
+  assert.equal(writeConfig({ snowDensity: 1.4 }, cfgPath).snowDensity, 1.4);
+  t.mock.restoreAll();
+  assert.equal(later.calls, 2);
+  assert.equal(readConfig(cfgPath).snowDensity, 1.4);
+  assert.deepEqual(fs.readdirSync(dir), ['holiday-frost.json']);
+});
+
+test('writeConfig does not retry errors that are not locks, and never leaves a temp file behind', (t) => {
+  const { dir, cfgPath } = makeTempConfig(t);
+  writeConfig({ theme: 'sakura-drift' }, cfgPath);
+
+  // Rename fails for good (I/O error): one attempt, error passed on with its code.
+  const counter = mockRename(t, () => fsError('EIO'));
+  assert.throws(() => writeConfig({ theme: 'aurora-ice' }, cfgPath), { code: 'EIO' });
+  t.mock.restoreAll();
+  assert.equal(counter.calls, 1);
+  assert.deepEqual(fs.readdirSync(dir), ['holiday-frost.json']);
+
+  // The temp file itself cannot be written completely (disk full).
+  const realWrite = fs.writeFileSync;
+  t.mock.method(fs, 'writeFileSync', (file, ...rest) => {
+    if (String(file).endsWith('.tmp')) {
+      realWrite(file, '{"theme":', 'utf8');
+      throw fsError('ENOSPC', 'write');
+    }
+    return realWrite(file, ...rest);
+  });
+  assert.throws(() => writeConfig({ theme: 'aurora-ice' }, cfgPath), { code: 'ENOSPC' });
+  t.mock.restoreAll();
+  assert.deepEqual(fs.readdirSync(dir), ['holiday-frost.json']);
+  assert.equal(readConfig(cfgPath).theme, 'sakura-drift');
+});
+
+test('writeConfig fails cleanly when the config path is a directory', (t) => {
+  const { dir, cfgPath } = makeTempConfig(t);
+  fs.mkdirSync(cfgPath);
+  assert.throws(
+    () => writeConfig({ snowDensity: 1.2 }, cfgPath),
+    (err) => err instanceof Error && typeof err.code === 'string'
+  );
+  assert.deepEqual(fs.readdirSync(dir), ['holiday-frost.json'], 'no orphan .tmp file next to the directory');
+  assert.equal(fs.statSync(cfgPath).isDirectory(), true);
+});
+
+test(
+  'writeConfig survives a reader briefly holding the config file open (real Windows handle)',
+  { skip: process.platform !== 'win32' && 'renaming onto an open file only fails on Windows' },
+  async (t) => {
+    const { dir, cfgPath } = makeTempConfig(t);
+    writeConfig({}, cfgPath);
+
+    // The worker stands in for the daemon / antivirus: it opens the file, signals, holds it for 40 ms, lets go.
+    const flag = new Int32Array(new SharedArrayBuffer(4));
+    const worker = new Worker(
+      `const fs = require('node:fs');
+       const { workerData } = require('node:worker_threads');
+       const fd = fs.openSync(workerData.cfgPath, 'r');
+       Atomics.store(workerData.flag, 0, 1);
+       Atomics.notify(workerData.flag, 0);
+       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 40);
+       fs.closeSync(fd);`,
+      { eval: true, workerData: { cfgPath, flag } }
+    );
+    try {
+      Atomics.wait(flag, 0, 0, 5000); // block until the worker holds the handle
+      assert.equal(Atomics.load(flag, 0), 1, 'worker never opened the config file');
+      const saved = writeConfig({ snowDensity: 1.2 }, cfgPath); // synchronous: has to ride out the lock
+      assert.equal(saved.snowDensity, 1.2);
+      assert.equal(readConfig(cfgPath).snowDensity, 1.2);
+      assert.deepEqual(fs.readdirSync(dir), ['holiday-frost.json']);
+    } finally {
+      await worker.terminate();
+    }
+  }
+);

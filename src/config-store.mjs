@@ -69,14 +69,65 @@ export function readConfig(configPath = resolveConfigPath()) {
   return loadConfigFile(configPath).config;
 }
 
+// On Windows a rename onto the config file fails with EPERM (sometimes EBUSY / EACCES) for as long as any
+// other process has that file open: the daemon or the Studio re-reading it, antivirus, a search indexer.
+// Such handles usually live for milliseconds, so the save waits and tries again. writeConfig is synchronous
+// and blocks its caller's event loop while it waits, hence the small budget; and when a save has used up
+// the whole budget (read-only file, a program keeping the file open) the saves that follow do not wait
+// again until the cool-down is over or a save succeeds: a slider drag sends dozens of saves per second.
+const LOCK_ERROR_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+const LOCK_RETRY_BUDGET_MS = 250;
+const LOCK_RETRY_STEP_MS = 15; // waits grow by this much: 15, 30, 45 ... ms
+const LOCK_COOLDOWN_MS = 2000;
+const lockCooldownUntil = new Map(); // configPath -> performance.now() until which saves do not wait
+const sleepCell = new Int32Array(new SharedArrayBuffer(4));
+
+function isLockError(err) {
+  return LOCK_ERROR_CODES.has(err?.code);
+}
+
+/** Run `operation`; while it fails with a lock error and `deadline` (performance.now() based) is ahead, wait and repeat. */
+function retryWhileLocked(operation, deadline) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return operation();
+    } catch (err) {
+      const remaining = deadline - performance.now();
+      if (!isLockError(err) || remaining <= 0) throw err;
+      Atomics.wait(sleepCell, 0, 0, Math.min(remaining, LOCK_RETRY_STEP_MS * attempt));
+    }
+  }
+}
+
+function removeQuietly(filePath) {
+  try {
+    fs.rmSync(filePath, { force: true });
+  } catch {}
+}
+
+/**
+ * Merge `partialOrFull` onto the stored config and save the result atomically (temp file + rename).
+ * Returns the normalised config that was written. Throws the underlying fs error (with its `code`) when the
+ * file could not be replaced; in that case the previous file is left as it was and no temp file remains.
+ */
 export function writeConfig(partialOrFull, configPath = resolveConfigPath()) {
   const current = readConfig(configPath);
   const merged = normalizeConfig({ ...current, ...(partialOrFull || {}) });
-  const dir = path.dirname(configPath);
-  fs.mkdirSync(dir, { recursive: true });
+  fs.mkdirSync(path.dirname(configPath), { recursive: true });
+
+  const startedAt = performance.now();
+  const coolingDown = startedAt < (lockCooldownUntil.get(configPath) ?? 0);
+  const deadline = coolingDown ? startedAt : startedAt + LOCK_RETRY_BUDGET_MS;
   const tmpPath = `${configPath}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(merged, null, 2) + '\n', 'utf8');
-  fs.renameSync(tmpPath, configPath);
+  try {
+    fs.writeFileSync(tmpPath, JSON.stringify(merged, null, 2) + '\n', 'utf8');
+    retryWhileLocked(() => fs.renameSync(tmpPath, configPath), deadline);
+  } catch (err) {
+    removeQuietly(tmpPath);
+    if (isLockError(err)) lockCooldownUntil.set(configPath, performance.now() + LOCK_COOLDOWN_MS);
+    throw err;
+  }
+  lockCooldownUntil.delete(configPath);
   return merged;
 }
 
