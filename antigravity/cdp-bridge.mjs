@@ -38,6 +38,21 @@ export function getSourceBundleSignature() {
   return parts.join('|');
 }
 
+/**
+ * True when the config file exists but cannot be read as a JSON object right now (hand edit with a typo,
+ * half-written, locked). readConfig() answers defaults then, which must not be mistaken for the user's
+ * settings. A missing file is not unreadable: deleting it is the way to go back to defaults.
+ */
+export function isConfigFileUnreadable(configPath) {
+  try {
+    const raw = fs.readFileSync(configPath, 'utf8');
+    const value = JSON.parse(raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw);
+    return !value || typeof value !== 'object' || Array.isArray(value);
+  } catch (err) {
+    return err?.code !== 'ENOENT';
+  }
+}
+
 export function buildInjectedBundle(configObj, meta = {}) {
   const engineSrc = fs.readFileSync(ENGINE_PATH, 'utf8');
   const bootstrapSrc = fs.readFileSync(BOOTSTRAP_PATH, 'utf8');
@@ -689,9 +704,20 @@ export function createCdpBridge({
     }
   }
 
-  async function runHotReloadPass(reason) {
-    currentConfig = readConfig(configPath);
+  /** Load the config file into currentConfig; an unreadable one keeps the last good settings. */
+  function reloadConfig() {
     lastConfigSig = getConfigMtimeSignature(configPath);
+    if (isConfigFileUnreadable(configPath)) {
+      recordError(new Error(`Config file is not valid JSON, keeping the last good settings: ${path.basename(configPath)}`));
+      logger?.(`[holiday-frost] ${lastError.message}`);
+      return false;
+    }
+    currentConfig = readConfig(configPath);
+    return true;
+  }
+
+  async function runHotReloadPass(reason) {
+    reloadConfig();
     lastSourceSig = getSourceBundleSignature();
     hotReloadCount += 1;
     hotReloadedAt = new Date().toISOString();
@@ -718,7 +744,9 @@ export function createCdpBridge({
       if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
       safeObj[k] = partialCfg[k];
     }
-    const saved = writeConfig(safeObj, configPath);
+    // writeConfig() merges onto the file; when that is unreadable, merge onto the last good settings
+    const base = isConfigFileUnreadable(configPath) ? currentConfig : null;
+    const saved = writeConfig(base ? { ...base, ...safeObj } : safeObj, configPath);
     void broadcastConfig(saved, sourceTargetId);
   }
 
@@ -892,11 +920,8 @@ export function createCdpBridge({
 
   function checkConfigChange() {
     if (stopped) return;
-    const nextSig = getConfigMtimeSignature(configPath);
-    if (nextSig !== lastConfigSig) {
-      lastConfigSig = nextSig;
-      const fresh = readConfig(configPath);
-      void broadcastConfig(fresh);
+    if (getConfigMtimeSignature(configPath) !== lastConfigSig && reloadConfig()) {
+      void broadcastConfig(currentConfig);
     }
   }
 

@@ -709,3 +709,39 @@ test('the status is published on transitions only, from start to stop', async (t
   await sleep(10);
   assert.equal(seen.length, afterStop, 'silent after stop');
 });
+
+// --- cdp-5: a broken config file is not "back to defaults" ----------------------------------------------
+
+test('an unreadable config file keeps the last good settings through hot reload, page load and save', async (t) => {
+  const page = new FakePage('A');
+  const good = { snowDensity: 0.9, customColorEnabled: true, theme: 'aurora-ice' };
+  const { bridge, configPath } = setupBridge(t, [page], { config: good });
+  await bridge.syncTargets();
+
+  const text = fs.readFileSync(configPath, 'utf8');
+  fs.writeFileSync(configPath, text.slice(0, text.length / 2), 'utf8'); // hand edit without the closing brace
+  await bridge.hotReloadAll('manual');
+  assert.equal(page.runtime.config.snowDensity, 0.9);
+  assert.match(bridge.getStatus().lastError.message, /not valid JSON/);
+
+  page.bindingCalled('__agHolidayFrostSaveConfig', { enabled: false });
+  const saved = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+  assert.deepEqual([saved.enabled, saved.snowDensity, saved.customColorEnabled, saved.theme], [false, 0.9, true, 'aurora-ice']);
+
+  fs.unlinkSync(configPath); // deleting the file still resets
+  await bridge.hotReloadAll('manual');
+  assert.notEqual(page.runtime.config.theme, 'aurora-ice');
+});
+
+test('the config watcher does not push defaults while the file is unreadable', async (t) => {
+  const page = new FakePage('A');
+  const { bridge, configPath } = setupBridge(t, [page], { config: { snowDensity: 0.9 } });
+  bridge.start();
+  await waitFor(() => page.runtime !== null, 'attached');
+
+  fs.writeFileSync(configPath, '{"snowDensity": 0.4,', 'utf8');
+  await waitFor(() => /not valid JSON/.test(bridge.getStatus().lastError?.message), 'the watcher noticed the file', 6000);
+  assert.equal(page.sent.filter(isConfigSync).length, 0);
+  fs.writeFileSync(configPath, '{"snowDensity": 0.4}', 'utf8');
+  await waitFor(() => page.runtime.config.snowDensity === 0.4, 'the repaired file is applied', 6000);
+});
