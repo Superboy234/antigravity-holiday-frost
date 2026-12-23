@@ -198,6 +198,145 @@ test('launcher paths that Windows Script Host would expand are detected', () => 
   assert.equal(installer.winPathHasEnvExpansion('C:\\Program Files\\nodejs\\node.exe'), false);
 });
 
+/**
+ * Strict reader for the XML subset a property list uses (declaration, doctype, elements, text, the five
+ * predefined entities). Throws on anything that is not well-formed, like launchd's own parser would.
+ */
+function parseStrictXml(xml) {
+  const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+  const root = { name: '#document', children: [], text: '' };
+  const stack = [];
+  let current = root;
+  let i = 0;
+  const fail = (message) => {
+    throw new Error(`XML is not well-formed at offset ${i}: ${message}`);
+  };
+  const decodeText = (raw) =>
+    raw.replace(/&([^;&<]*)(;?)/g, (whole, name, semicolon) => {
+      if (!semicolon || !Object.hasOwn(ENTITIES, name)) fail(`bare or unknown entity "${whole}"`);
+      return ENTITIES[name];
+    });
+
+  while (i < xml.length) {
+    if (xml.startsWith('<?', i) || xml.startsWith('<!', i)) {
+      const end = xml.indexOf('>', i);
+      if (end < 0) fail('unterminated declaration');
+      i = end + 1;
+    } else if (xml[i] === '<') {
+      const end = xml.indexOf('>', i);
+      if (end < 0) fail('unterminated tag');
+      const body = xml.slice(i + 1, end);
+      if (body.includes('<')) fail(`"<" inside tag "${body}"`);
+      if (body.startsWith('/')) {
+        const name = body.slice(1).trim();
+        if (current === root || current.name !== name) fail(`</${name}> does not close <${current.name}>`);
+        current = stack.pop();
+      } else {
+        const selfClosing = body.endsWith('/');
+        const name = (selfClosing ? body.slice(0, -1) : body).trim().split(/\s+/)[0];
+        if (!/^[A-Za-z_][\w.-]*$/.test(name)) fail(`"${name}" is not an element name`);
+        const node = { name, children: [], text: '' };
+        current.children.push(node);
+        if (!selfClosing) {
+          stack.push(current);
+          current = node;
+        }
+      }
+      i = end + 1;
+    } else {
+      const next = xml.indexOf('<', i);
+      const raw = xml.slice(i, next < 0 ? xml.length : next);
+      current.text += decodeText(raw);
+      i += raw.length;
+    }
+  }
+  if (current !== root) fail(`<${current.name}> is never closed`);
+  return root;
+}
+
+/** ProgramArguments of a LaunchAgent plist, or an exception when the plist is not well-formed XML. */
+function readPlistProgramArguments(plist) {
+  const dict = parseStrictXml(plist).children.find((node) => node.name === 'plist').children[0];
+  const keyIndex = dict.children.findIndex((node) => node.name === 'key' && node.text === 'ProgramArguments');
+  return dict.children[keyIndex + 1].children.map((node) => node.text);
+}
+
+/**
+ * argv that systemd would run for an ExecStart= line: words split on unquoted whitespace, C-style escapes
+ * inside double quotes, "%%" for a literal percent sign (any other "%x" is a specifier) and, for arguments
+ * only, "$$" for a literal dollar sign ("${NAME}" is an environment substitution). The executable path is
+ * not subject to environment substitution, so a "$" in it is literal.
+ */
+function readSystemdExecStart(unit) {
+  const line = unit.split('\n').find((l) => l.startsWith('ExecStart='));
+  const text = line.slice('ExecStart='.length);
+  const words = [];
+  let i = 0;
+  while (i < text.length) {
+    if (/\s/.test(text[i])) {
+      i++;
+      continue;
+    }
+    let word = '';
+    while (i < text.length && !/\s/.test(text[i])) {
+      if (text[i] === '"') {
+        i++;
+        while (i < text.length && text[i] !== '"') {
+          if (text[i] === '\\') {
+            if (text[i + 1] !== '\\' && text[i + 1] !== '"') throw new Error(`unsupported escape \\${text[i + 1]}`);
+            i++;
+          }
+          word += text[i++];
+        }
+        if (text[i] !== '"') throw new Error('unterminated quote in ExecStart');
+        i++;
+      } else {
+        word += text[i++];
+      }
+    }
+    words.push(word);
+  }
+  return words.map((word, index) => {
+    const withSpecifiers = word.replace(/%(.?)/g, (whole, next) => (next === '%' ? '%' : `<specifier ${whole}>`));
+    if (index === 0) return withSpecifiers;
+    return withSpecifiers.replace(/\$(\$|\{[^}]*\})?/g, (whole, next) =>
+      next === '$' ? '$' : next ? `<environment ${whole}>` : '$'
+    );
+  });
+}
+
+const AWKWARD_PATHS = [
+  ['/opt/n&m/bin/node', '/Users/a/AGY reverse&Plugin <x>/antigravity/cdp-daemon.mjs'],
+  ['/opt/R&amp;D/node', '/Users/a/a>b "q" \'s\'/antigravity/cdp-daemon.mjs'],
+  ['/home/u/100%/n$de/bin/node', '/home/u/50% ${HOME} $$ %h back\\slash "q"/antigravity/cdp-daemon.mjs']
+];
+
+test('the LaunchAgent plist stays well-formed XML for any path and round-trips it exactly', () => {
+  const plain = installer.buildMacPlist('/usr/local/bin/node', '/Users/a/hf/antigravity/cdp-daemon.mjs');
+  assert.ok(plain.includes('<key>Label</key><string>com.antigravity.holiday-frost</string>'));
+  assert.ok(plain.includes('    <string>/usr/local/bin/node</string>\n    <string>/Users/a/hf/antigravity/cdp-daemon.mjs</string>\n'));
+  assert.deepEqual(readPlistProgramArguments(plain), [
+    '/usr/local/bin/node',
+    '/Users/a/hf/antigravity/cdp-daemon.mjs',
+    '--quiet'
+  ]);
+
+  for (const [nodeExe, script] of AWKWARD_PATHS) {
+    assert.deepEqual(readPlistProgramArguments(installer.buildMacPlist(nodeExe, script)), [nodeExe, script, '--quiet']);
+  }
+  assert.equal(installer.escapeXmlText('a&b<c>d&amp;'), 'a&amp;b&lt;c&gt;d&amp;amp;');
+});
+
+test('the systemd unit passes any path to the daemon unchanged', () => {
+  const plain = installer.buildLinuxUnit('/usr/bin/node', '/home/u/hf/antigravity/cdp-daemon.mjs');
+  assert.ok(plain.includes('\nExecStart="/usr/bin/node" "/home/u/hf/antigravity/cdp-daemon.mjs" --quiet\n'));
+  assert.ok(plain.includes('\nRestart=always\n') && plain.includes('\nWantedBy=default.target\n'));
+
+  for (const [nodeExe, script] of AWKWARD_PATHS) {
+    assert.deepEqual(readSystemdExecStart(installer.buildLinuxUnit(nodeExe, script)), [nodeExe, script, '--quiet']);
+  }
+});
+
 test('the installed sidecar has no dangling relative import', (t) => {
   const pluginDir = path.join(makeTempDir(t, 'graph'), 'antigravity-holiday-frost');
   installer.installSidecarTo(pluginDir);

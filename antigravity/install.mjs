@@ -142,6 +142,57 @@ export function winPathHasEnvExpansion(value) {
   return /%[^%\\/:]+%/.test(String(value));
 }
 
+/** Character data of a plist <string>: `&`, `<` and `>` must be written as entities or the plist is rejected. */
+export function escapeXmlText(value) {
+  return String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+export function buildMacPlist(nodeExePath = process.execPath, scriptPath = DAEMON_SCRIPT) {
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>${MAC_LABEL}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>${escapeXmlText(nodeExePath)}</string>
+    <string>${escapeXmlText(scriptPath)}</string>
+    <string>--quiet</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+</dict>
+</plist>
+`;
+}
+
+/**
+ * One double-quoted word of a systemd ExecStart= line. Inside the quotes systemd applies C-style escapes
+ * (so `\` and `"` are escaped), expands `%x` specifiers (a literal percent sign is `%%`) and, in arguments,
+ * substitutes `${NAME}` (a literal dollar sign is `$$`). The executable path itself is not subject to
+ * environment substitution, so its dollar signs stay single.
+ */
+export function quoteSystemdExecWord(value, { isExecutable = false } = {}) {
+  let word = String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/%/g, '%%');
+  if (!isExecutable) word = word.replace(/\$/g, () => '$$');
+  return `"${word}"`;
+}
+
+export function buildLinuxUnit(nodeExePath = process.execPath, scriptPath = DAEMON_SCRIPT) {
+  return `[Unit]
+Description=Antigravity Holiday Frost CDP Daemon
+After=default.target
+
+[Service]
+ExecStart=${quoteSystemdExecWord(nodeExePath, { isExecutable: true })} ${quoteSystemdExecWord(scriptPath)} --quiet
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target
+`;
+}
+
 function launchWinDaemonDetached(vbsPath) {
   // Prefer WMI Win32_Process.Create so the daemon breaks away cleanly from parent Job Objects
   const escaped = vbsPath.replace(/'/g, "''");
@@ -209,23 +260,7 @@ async function installAndStartDaemonService() {
   if (process.platform === 'darwin') {
     const plistPath = getMacLaunchAgentPath();
     fs.mkdirSync(path.dirname(plistPath), { recursive: true });
-    const plist = `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key><string>${MAC_LABEL}</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>${process.execPath}</string>
-    <string>${DAEMON_SCRIPT}</string>
-    <string>--quiet</string>
-  </array>
-  <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><true/>
-</dict>
-</plist>
-`;
-    fs.writeFileSync(plistPath, plist, 'utf8');
+    fs.writeFileSync(plistPath, buildMacPlist(), 'utf8');
     const uid = typeof process.getuid === 'function' ? process.getuid() : 501;
     spawnSync('launchctl', ['bootstrap', `gui/${uid}`, plistPath], { stdio: 'ignore', timeout: 6000 });
     await waitForDaemonPid(2500);
@@ -236,19 +271,7 @@ async function installAndStartDaemonService() {
   // Linux systemd --user service
   const unitPath = getLinuxUnitPath();
   fs.mkdirSync(path.dirname(unitPath), { recursive: true });
-  const unit = `[Unit]
-Description=Antigravity Holiday Frost CDP Daemon
-After=default.target
-
-[Service]
-ExecStart="${process.execPath}" "${DAEMON_SCRIPT}" --quiet
-Restart=always
-RestartSec=3
-
-[Install]
-WantedBy=default.target
-`;
-  fs.writeFileSync(unitPath, unit, 'utf8');
+  fs.writeFileSync(unitPath, buildLinuxUnit(), 'utf8');
   spawnSync('systemctl', ['--user', 'daemon-reload'], { stdio: 'ignore', timeout: 5000 });
   const en = spawnSync('systemctl', ['--user', 'enable', '--now', LINUX_UNIT], { stdio: 'ignore', timeout: 5000 });
   if (en.status !== 0) {
