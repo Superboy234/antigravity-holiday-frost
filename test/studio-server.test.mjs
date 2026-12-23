@@ -468,12 +468,14 @@ test('suppressed failures are counted in the next log line', async (t) => {
   const { port } = await startStudio(t, {
     configPath: path.join(blocker, 'holiday-frost.json'),
     logError: (line) => logged.push(line),
-    errorLogIntervalMs: 40
+    errorLogIntervalMs: 5000
   });
 
+  // Only the clock is faked: on a busy machine three real requests can outlast any short interval.
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   for (let i = 0; i < 3; i++) await postConfig(port, { snowDensity: 1.2 });
   assert.equal(logged.length, 1);
-  await new Promise((resolve) => setTimeout(resolve, 80));
+  t.mock.timers.tick(5000);
   await postConfig(port, { snowDensity: 1.2 });
   assert.equal(logged.length, 2);
   assert.match(logged[1], /2 more since the last report/);
