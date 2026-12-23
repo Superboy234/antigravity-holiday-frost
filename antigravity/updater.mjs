@@ -14,12 +14,24 @@ const GITHUB_REPO = 'Superboy234/antigravity-holiday-frost';
 const REMOTE_REF = 'refs/remotes/origin/main';
 const REMOTE_FETCH_REFSPEC = `+refs/heads/main:${REMOTE_REF}`;
 
+/** Environment for every git call; read per call so that later changes to process.env still count. */
+function gitEnv() {
+  return {
+    ...process.env,
+    // Never ask for anything: the daemon has no terminal, and a login window from a hidden process
+    // would appear out of nowhere. Credentials that are already stored keep working.
+    GIT_TERMINAL_PROMPT: '0',
+    GIT_ASKPASS: '',
+    GCM_INTERACTIVE: 'never'
+  };
+}
+
 function runGit(args, { cwd = REPO_ROOT, timeoutMs = 12000 } = {}) {
   return new Promise((resolve) => {
     execFile(
       'git',
       args,
-      { cwd, timeout: timeoutMs, windowsHide: true, maxBuffer: 256 * 1024 },
+      { cwd, env: gitEnv(), timeout: timeoutMs, windowsHide: true, maxBuffer: 256 * 1024 },
       (err, stdout, stderr) => {
         resolve({
           ok: !err,

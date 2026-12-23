@@ -7,6 +7,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -20,6 +21,8 @@ const WORK = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-hf-updater-'));
 // real repository, and a global config can add hooks, signing, URL rewrites or credential helpers.
 for (const key of Object.keys(process.env)) {
   if (/^GIT_/i.test(key) || /^SSH_ASKPASS$/i.test(key)) delete process.env[key];
+  // Tests that start a server on 127.0.0.1 must reach it directly.
+  if (/^(?:https?|all|no)_proxy$/i.test(key)) delete process.env[key];
 }
 const GLOBAL_GITCONFIG = path.join(WORK, 'gitconfig');
 fs.writeFileSync(
@@ -302,4 +305,31 @@ test('applyUpdate needs only one contact with the remote', needsGit, async () =>
   assert.equal(head(dir), fx.shas.v3);
   assert.ok(res.changedFiles.includes('antigravity/cdp-bridge.mjs'));
   assert.equal(res.needsDaemonRestart, true, 'a module the daemon has loaded changed');
+});
+
+test('git never asks for credentials: a remote that wants a login is a plain error', needsGit, async () => {
+  // The daemon has no window and no terminal, so a prompt would hang it or pop up out of nowhere.
+  const server = http.createServer((_req, res) => {
+    res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="test"' });
+    res.end();
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const asked = path.join(WORK, 'askpass-was-called');
+  const askpass = path.join(WORK, 'askpass.sh');
+  fs.writeFileSync(askpass, `#!/bin/sh\n: > ${shQuote(asked)}\necho nobody\n`, 'utf8');
+  fs.chmodSync(askpass, 0o755);
+  process.env.GIT_ASKPASS = askpass.replace(/\\/g, '/');
+  try {
+    const dir = cloneAt('v1');
+    git(dir, 'remote', 'set-url', 'origin', `http://127.0.0.1:${server.address().port}/private.git`);
+    const res = await checkForUpdates(dir);
+    assert.equal(res.ok, false);
+    assert.equal(res.status, 'error');
+    assert.equal(fs.existsSync(asked), false, 'git opened the askpass helper');
+    assert.match(res.message, /terminal prompts disabled/);
+  } finally {
+    delete process.env.GIT_ASKPASS;
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  }
 });
