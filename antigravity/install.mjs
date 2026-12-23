@@ -274,39 +274,67 @@ function copyDirRecursive(src, dst) {
   }
 }
 
-function installOptionalSidecar() {
-  const srcSidecar = path.join(REPO_ROOT, 'sidecar');
-  const dstPlugin = SIDECAR_PLUGIN_DIR;
+/**
+ * Everything the installed Sidecar Studio needs at runtime: `from` is relative to the repo root, `to` is
+ * relative to the plugin directory (a directory entry is copied recursively, minus *.template files).
+ * It is data so that test/install.test.mjs can install into a temp directory and walk the import graph of
+ * the copy: when a copied module gains a relative import, that test fails until the file is listed here.
+ */
+export const SIDECAR_COPY_MANIFEST = Object.freeze(
+  [
+    { from: 'sidecar/plugin.json', to: 'plugin.json' },
+    { from: 'sidecar/assets', to: 'assets' },
+    { from: 'sidecar/studio-server.mjs', to: 'sidecar/studio-server.mjs' },
+    { from: 'src/config.mjs', to: 'src/config.mjs' },
+    { from: 'src/config-store.mjs', to: 'src/config-store.mjs' },
+    { from: 'src/engine-core.js', to: 'src/engine-core.js' },
+    { from: 'antigravity/cdp-discovery.mjs', to: 'antigravity/cdp-discovery.mjs' },
+    { from: 'antigravity/cdp-bridge.mjs', to: 'antigravity/cdp-bridge.mjs' },
+    { from: 'antigravity/updater.mjs', to: 'antigravity/updater.mjs' },
+    { from: 'antigravity/runtime-bootstrap.js', to: 'antigravity/runtime-bootstrap.js' }
+  ].map((entry) => Object.freeze(entry))
+);
 
+export const SIDECAR_JSON_TEMPLATE = 'sidecar/sidecars/studio/sidecar.json.template';
+export const SIDECAR_JSON_OUTPUT = 'sidecars/studio/sidecar.json';
+export const SIDECAR_SERVER_ENTRY = 'sidecar/studio-server.mjs';
+
+/**
+ * Copy the Sidecar Studio into `pluginDir` and write its sidecar.json. The destination is decided by the
+ * caller alone (no default), so tests can target a temp directory and never the real plugins folder.
+ */
+export function installSidecarTo(pluginDir, { repoRoot = REPO_ROOT, nodeExe = process.execPath } = {}) {
+  if (typeof pluginDir !== 'string' || !pluginDir.trim()) {
+    throw new TypeError('installSidecarTo: a destination plugin directory is required');
+  }
+  const dstPlugin = path.resolve(pluginDir);
   fs.mkdirSync(dstPlugin, { recursive: true });
-  fs.copyFileSync(path.join(srcSidecar, 'plugin.json'), path.join(dstPlugin, 'plugin.json'));
-  copyDirRecursive(path.join(srcSidecar, 'assets'), path.join(dstPlugin, 'assets'));
 
-  const dstServerDir = path.join(dstPlugin, 'sidecar');
-  fs.mkdirSync(dstServerDir, { recursive: true });
-  fs.copyFileSync(path.join(srcSidecar, 'studio-server.mjs'), path.join(dstServerDir, 'studio-server.mjs'));
-
-  const dstSrc = path.join(dstPlugin, 'src');
-  fs.mkdirSync(dstSrc, { recursive: true });
-  for (const file of ['config.mjs', 'config-store.mjs', 'engine-core.js']) {
-    fs.copyFileSync(path.join(REPO_ROOT, 'src', file), path.join(dstSrc, file));
-  }
-  const dstAg = path.join(dstPlugin, 'antigravity');
-  fs.mkdirSync(dstAg, { recursive: true });
-  for (const file of ['cdp-discovery.mjs', 'cdp-bridge.mjs', 'runtime-bootstrap.js']) {
-    fs.copyFileSync(path.join(REPO_ROOT, 'antigravity', file), path.join(dstAg, file));
+  for (const { from, to } of SIDECAR_COPY_MANIFEST) {
+    const src = path.join(repoRoot, from);
+    const dst = path.join(dstPlugin, to);
+    if (fs.statSync(src).isDirectory()) {
+      copyDirRecursive(src, dst);
+    } else {
+      fs.mkdirSync(path.dirname(dst), { recursive: true });
+      fs.copyFileSync(src, dst);
+    }
   }
 
-  const templatePath = path.join(srcSidecar, 'sidecars', 'studio', 'sidecar.json.template');
-  const outSidecarJson = path.join(dstPlugin, 'sidecars', 'studio', 'sidecar.json');
-  fs.mkdirSync(path.dirname(outSidecarJson), { recursive: true });
+  const sidecarJsonPath = path.join(dstPlugin, SIDECAR_JSON_OUTPUT);
+  fs.mkdirSync(path.dirname(sidecarJsonPath), { recursive: true });
 
-  const tpl = JSON.parse(fs.readFileSync(templatePath, 'utf8'));
-  tpl.command = process.execPath;
-  tpl.args = [path.join(dstServerDir, 'studio-server.mjs')];
-  fs.writeFileSync(outSidecarJson, JSON.stringify(tpl, null, 2) + '\n', 'utf8');
+  const tpl = JSON.parse(fs.readFileSync(path.join(repoRoot, SIDECAR_JSON_TEMPLATE), 'utf8'));
+  tpl.command = nodeExe;
+  tpl.args = [path.join(dstPlugin, SIDECAR_SERVER_ENTRY)];
+  fs.writeFileSync(sidecarJsonPath, JSON.stringify(tpl, null, 2) + '\n', 'utf8');
 
-  console.log(`[holiday-frost] Installed optional Sidecar Studio panel -> ${dstPlugin}`);
+  return { pluginDir: dstPlugin, sidecarJsonPath, sidecarJson: tpl };
+}
+
+function installOptionalSidecar() {
+  const { pluginDir } = installSidecarTo(SIDECAR_PLUGIN_DIR);
+  console.log(`[holiday-frost] Installed optional Sidecar Studio panel -> ${pluginDir}`);
 }
 
 async function removeSidecarPlugin() {
@@ -414,7 +442,33 @@ async function main() {
   process.exit(1);
 }
 
-main().catch((err) => {
-  console.error(`[holiday-frost] Error: ${err.message}`);
-  process.exit(1);
-});
+function realpathOrNull(target) {
+  // The native variant returns the on-disk case and resolves junctions; the JS one is the fallback for
+  // volumes where the native call is unsupported (some RAM disks).
+  for (const realpath of [fs.realpathSync.native, fs.realpathSync]) {
+    try {
+      return realpath(target);
+    } catch {}
+  }
+  return null;
+}
+
+/**
+ * True only when this file is the script Node was started with. Both sides go through realpath, so a
+ * checkout reached through a symlink or junction (or typed in another case on Windows) still counts,
+ * while a missing or unresolvable argv[1] (import from a test, `node -e`, REPL) never does.
+ */
+export function isEntrypoint(argv1 = process.argv[1], selfPath = __filename) {
+  if (typeof argv1 !== 'string' || !argv1) return false;
+  const invoked = realpathOrNull(argv1);
+  const self = realpathOrNull(selfPath);
+  if (!invoked || !self) return false;
+  return process.platform === 'win32' ? invoked.toLowerCase() === self.toLowerCase() : invoked === self;
+}
+
+if (isEntrypoint()) {
+  main().catch((err) => {
+    console.error(`[holiday-frost] Error: ${err.message}`);
+    process.exit(1);
+  });
+}
