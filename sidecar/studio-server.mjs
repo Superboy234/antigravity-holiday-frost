@@ -714,6 +714,7 @@ export function createStudioServer({
   configPath = resolveConfigPath(),
   authToken = '',
   enableCdp = false,
+  cdpBridge: providedBridge = null,
   logError = (line) => console.error(line),
   errorLogIntervalMs = ERROR_LOG_INTERVAL_MS
 } = {}) {
@@ -735,10 +736,9 @@ export function createStudioServer({
     } catch {}
   };
   const engineSrc = fs.readFileSync(ENGINE_CORE_PATH, 'utf8');
-  const cdpBridge = enableCdp ? createCdpBridge({ configPath }) : null;
-  if (cdpBridge) {
-    cdpBridge.start();
-  }
+  // `cdpBridge` lets a caller hand in the bridge object (tests use a stand-in); otherwise the real one
+  // is built only when enableCdp is set.
+  const cdpBridge = providedBridge || (enableCdp ? createCdpBridge({ configPath }) : null);
 
   const server = http.createServer(async (req, res) => {
     const method = (req.method || 'GET').toUpperCase();
@@ -855,6 +855,11 @@ export function createStudioServer({
     }
   });
 
+  // The bridge attaches to the running app, so it starts only once the port is really ours: a process
+  // that cannot bind (EADDRINUSE) ends without ever having touched the app.
+  if (cdpBridge) {
+    server.once('listening', () => cdpBridge.start());
+  }
   server.on('close', () => {
     cdpBridge?.stop();
   });
@@ -862,32 +867,107 @@ export function createStudioServer({
   return { server, token, cdpBridge };
 }
 
-function resolvePortFromEnvOrArgs(argv = process.argv.slice(2)) {
-  const envPort = (process.env.ANTIGRAVITY_SIDECAR_WEB_PORT || '').trim();
-  if (envPort) {
-    const parsed = Number.parseInt(envPort, 10);
-    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+function parsePort(raw, min) {
+  const text = String(raw ?? '').trim();
+  if (!/^\d{1,5}$/.test(text)) return null;
+  const port = Number(text);
+  return port >= min && port <= 65535 ? port : null;
+}
+
+/**
+ * Which port the entrypoint listens on, as a pure function of argv and the environment:
+ *   1. ANTIGRAVITY_SIDECAR_WEB_PORT (1-65535): the port Antigravity allocated and will look at.
+ *   2. `--port <n>` or `--port=<n>` (0-65535; 0 lets the OS pick a free one).
+ *   3. 8791.
+ * Nothing unusable is skipped silently: a bad environment value falls through with a `warning`, and
+ * a bad --port is an `error` (with `port: null`) instead of a quiet start on 8791.
+ */
+export function resolveStudioPort({ argv = [], env = {} } = {}) {
+  const result = { port: DEFAULT_STANDALONE_PORT, source: 'default', warning: null, error: null };
+
+  const envRaw = String(env.ANTIGRAVITY_SIDECAR_WEB_PORT ?? '').trim();
+  if (envRaw) {
+    const envPort = parsePort(envRaw, 1);
+    if (envPort !== null) return { ...result, port: envPort, source: 'env' };
+    result.warning = `ignoring ANTIGRAVITY_SIDECAR_WEB_PORT=${JSON.stringify(envRaw)}: not a port number (1-65535)`;
   }
+
   for (let i = 0; i < argv.length; i++) {
-    if (argv[i] === '--port' && argv[i + 1]) {
-      const parsed = Number.parseInt(argv[i + 1], 10);
-      if (Number.isFinite(parsed) && parsed > 0) return parsed;
+    const arg = String(argv[i]);
+    let raw;
+    if (arg === '--port') raw = argv[i + 1] ?? '';
+    else if (arg.startsWith('--port=')) raw = arg.slice('--port='.length);
+    else continue;
+    const flagPort = parsePort(raw, 0);
+    if (flagPort === null) {
+      return {
+        ...result,
+        port: null,
+        source: 'flag',
+        error: `invalid --port value ${JSON.stringify(String(raw))}: expected a number from 0 to 65535`
+      };
     }
+    return { ...result, port: flagPort, source: 'flag' };
   }
-  return DEFAULT_STANDALONE_PORT;
+  return result;
+}
+
+/** One line for stderr when the server cannot listen (instead of an uncaught-exception stack trace). */
+export function describeListenError(err, port) {
+  const where = `${LOOPBACK_HOST}:${port}`;
+  const code = err && err.code;
+  if (code === 'EADDRINUSE') {
+    return `cannot listen on ${where}: the port is already in use (EADDRINUSE). Another Studio may be running; choose a different port with --port <n>.`;
+  }
+  if (code === 'EACCES') {
+    return `cannot listen on ${where}: permission denied (EACCES). Choose a different port with --port <n>.`;
+  }
+  const reason = String((err && (err.code || err.message)) || err).split(/\r?\n/)[0];
+  return `cannot listen on ${where}: ${reason}`;
+}
+
+/**
+ * Stops the server now. server.close() alone waits for every open request, and a request that never
+ * completes holds it for up to requestTimeout (300 s): Ctrl+C would appear to hang. All connections are
+ * dropped instead. Resolves once the server has closed, also when it was never listening.
+ */
+export function closeStudioServer(server) {
+  return new Promise((resolve) => {
+    if (!server.listening) {
+      resolve();
+      return;
+    }
+    server.close(() => resolve());
+    server.closeAllConnections?.();
+  });
 }
 
 const isEntrypoint = process.argv[1] && path.resolve(process.argv[1]) === __filename;
 if (isEntrypoint) {
   const argv = process.argv.slice(2);
-  const port = resolvePortFromEnvOrArgs(argv);
+  // stdout stays quiet (see the header); problems go to stderr.
+  const { port, warning, error } = resolveStudioPort({ argv, env: process.env });
+  if (warning) console.error(`[sidecar] ${warning}`);
+  if (error) {
+    console.error(`[sidecar] ${error}`);
+    process.exit(2);
+  }
   const envToken = (process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN || '').trim();
   const enableCdp = argv.includes('--with-cdp') || process.env.AG_HOLIDAY_FROST_WITH_CDP === '1';
-  const { server, cdpBridge } = createStudioServer({ authToken: envToken, enableCdp });
+  const { server } = createStudioServer({ authToken: envToken, enableCdp });
+  let shuttingDown = false;
   const shutdown = () => {
-    cdpBridge?.stop();
-    server.close(() => process.exit(0));
+    if (shuttingDown) process.exit(0); // a second Ctrl+C never waits
+    shuttingDown = true;
+    setTimeout(() => process.exit(0), 2000).unref(); // last resort if closing stalls
+    closeStudioServer(server).then(() => process.exit(0)); // 'close' also stops the CDP bridge
   };
+  // A failed bind (port taken, not permitted) is one clear line and a non-zero exit, so that
+  // restart_policy "on-failure" still applies; the bridge has not been started at this point.
+  server.on('error', (err) => {
+    console.error(`[sidecar] ${describeListenError(err, port)}`);
+    process.exit(1);
+  });
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
   process.on('unhandledRejection', () => {});
