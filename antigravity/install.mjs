@@ -113,11 +113,33 @@ function stopDaemonProcesses() {
   } catch {}
 }
 
-function buildWinVbsContent() {
-  // Pure ASCII without UTF-8 BOM so wscript.exe parses cleanly under any Windows ANSI codepage
-  const nodeExe = process.execPath.replace(/"/g, '""');
-  const script = DAEMON_SCRIPT.replace(/"/g, '""');
+export function buildWinVbsContent(nodeExePath = process.execPath, scriptPath = DAEMON_SCRIPT) {
+  // Inside a VBScript string literal a double quote is written twice.
+  const nodeExe = String(nodeExePath).replace(/"/g, '""');
+  const script = String(scriptPath).replace(/"/g, '""');
   return `Set WshShell = CreateObject("WScript.Shell")\r\nWshShell.Run """${nodeExe}"" ""${script}"" --quiet", 0, False\r\n`;
+}
+
+/**
+ * Launcher bytes that Windows Script Host decodes the same way on every machine: UTF-16LE with a BOM.
+ * A BOM-less file is read in the system ANSI code page, which turns the UTF-8 bytes of a non-ASCII path
+ * (user name, clone folder, Node directory) into a different path; `wscript //B` then fails without a
+ * message and the daemon never starts. UTF-8 with a BOM is not an option: wscript rejects it outright.
+ */
+export function encodeWinVbs(content) {
+  return Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(String(content), 'utf16le')]);
+}
+
+export function writeWinVbsLauncher(vbsPath, content) {
+  fs.writeFileSync(vbsPath, encodeWinVbs(content));
+}
+
+/**
+ * WshShell.Run expands %NAME% sequences and offers no way to escape them, so a launcher path that contains
+ * one cannot be started reliably whatever the file encoding.
+ */
+export function winPathHasEnvExpansion(value) {
+  return /%[^%\\/:]+%/.test(String(value));
 }
 
 function launchWinDaemonDetached(vbsPath) {
@@ -144,7 +166,15 @@ async function installAndStartDaemonService() {
 
   if (process.platform === 'win32') {
     const vbsContent = buildWinVbsContent();
-    fs.writeFileSync(WIN_VBS_PATH, vbsContent, 'utf8');
+    writeWinVbsLauncher(WIN_VBS_PATH, vbsContent);
+    for (const pinned of [process.execPath, DAEMON_SCRIPT]) {
+      if (winPathHasEnvExpansion(pinned)) {
+        console.warn(
+          `[holiday-frost] Warning: "${pinned}" contains a %NAME% sequence that Windows Script Host expands; ` +
+            'the daemon may not start from this location. Move it to a path without percent signs and re-run install.'
+        );
+      }
+    }
 
     // Clean up any legacy Startup folder shortcut to prevent duplicate launches
     const startupVbs = getWindowsStartupVbsPath();
@@ -164,7 +194,7 @@ async function installAndStartDaemonService() {
       console.log(`[holiday-frost] Registered Windows auto-start (HKCU Run): ${WIN_TASK_NAME}`);
     } else {
       fs.mkdirSync(path.dirname(startupVbs), { recursive: true });
-      fs.writeFileSync(startupVbs, vbsContent, 'utf8');
+      writeWinVbsLauncher(startupVbs, vbsContent);
       console.log(`[holiday-frost] Registered Windows Startup launcher: ${startupVbs}`);
     }
 

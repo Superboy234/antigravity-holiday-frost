@@ -154,6 +154,50 @@ test('--sidecar-only enables the Studio bridge only when no background daemon ex
   assert.equal(installer.shouldSidecarManageCdp({ sidecarOnly: false, daemonPresent: true }), false);
 });
 
+/**
+ * How Windows Script Host turns launcher bytes into script text: an FF FE byte-order mark selects UTF-16LE,
+ * anything else is read in the system ANSI code page (never UTF-8). latin1 stands in for "some ANSI code
+ * page": every one of them maps the UTF-8 bytes of a non-ASCII character to different characters.
+ */
+function decodeLikeWindowsScriptHost(bytes) {
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return bytes.subarray(2).toString('utf16le');
+  return bytes.toString('latin1');
+}
+
+test('the Windows launcher keeps its legacy text for plain paths', () => {
+  assert.equal(
+    installer.buildWinVbsContent('C:\\Program Files\\nodejs\\node.exe', 'C:\\AGY reverse&Plugin\\antigravity\\cdp-daemon.mjs'),
+    'Set WshShell = CreateObject("WScript.Shell")\r\n' +
+      'WshShell.Run """C:\\Program Files\\nodejs\\node.exe"" ""C:\\AGY reverse&Plugin\\antigravity\\cdp-daemon.mjs"" --quiet", 0, False\r\n'
+  );
+  const defaults = installer.buildWinVbsContent();
+  assert.ok(defaults.includes(process.execPath));
+  assert.ok(defaults.includes(path.join(REPO_ROOT, 'antigravity', 'cdp-daemon.mjs')));
+});
+
+test('the Windows launcher file is UTF-16LE with a BOM, so non-ASCII paths reach wscript intact', (t) => {
+  const tmp = makeTempDir(t, 'vbs');
+  const script = 'C:\\Users\\王小明\\Jörg の雪\\antigravity\\cdp-daemon.mjs';
+  const content = installer.buildWinVbsContent('C:\\Users\\王小明\\node\\node.exe', script);
+  assert.ok(content.includes(script));
+
+  const vbsPath = path.join(tmp, 'holiday-frost-daemon.vbs');
+  installer.writeWinVbsLauncher(vbsPath, content);
+  const bytes = fs.readFileSync(vbsPath);
+
+  assert.equal(decodeLikeWindowsScriptHost(bytes), content, 'wscript would see a different path than the installer wrote');
+  assert.deepEqual([...bytes.subarray(0, 2)], [0xff, 0xfe]);
+  assert.equal(bytes.length, 2 + content.length * 2);
+  assert.deepEqual(installer.encodeWinVbs(content), bytes);
+});
+
+test('launcher paths that Windows Script Host would expand are detected', () => {
+  assert.equal(installer.winPathHasEnvExpansion('C:\\Users\\a\\100%USERNAME% done\\antigravity\\cdp-daemon.mjs'), true);
+  assert.equal(installer.winPathHasEnvExpansion('C:\\Users\\a\\100% done\\antigravity\\cdp-daemon.mjs'), false);
+  assert.equal(installer.winPathHasEnvExpansion('C:\\50%\\x\\70%\\cdp-daemon.mjs'), false);
+  assert.equal(installer.winPathHasEnvExpansion('C:\\Program Files\\nodejs\\node.exe'), false);
+});
+
 test('the installed sidecar has no dangling relative import', (t) => {
   const pluginDir = path.join(makeTempDir(t, 'graph'), 'antigravity-holiday-frost');
   installer.installSidecarTo(pluginDir);
