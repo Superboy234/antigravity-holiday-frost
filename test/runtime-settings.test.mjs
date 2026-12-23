@@ -414,3 +414,33 @@ test('keyboard focus on a switch is drawn on its track, since the checkbox itsel
   const css = env.document.getElementById('ag-hf-runtime-style').textContent;
   assert.match(css, /\.ag-hf-switch input:focus-visible \+ \.ag-hf-track \{\s*outline: 2px solid/);
 });
+
+// ---------------------------------------------------------------------------------------------------
+// Panel content that must agree with the config and the build info
+// ---------------------------------------------------------------------------------------------------
+
+test('dragging a colour updates the switches and the theme card it changes, without rebuilding the picker', (t) => {
+  const { env, runtime } = bootSettings(t, { runtime: { bootConfig: { enabled: false, customColorEnabled: false } } });
+  openDrawerOfActiveTheme(env);
+  const master = pane(env).querySelector('[data-ag-hf-master-switch="1"] input');
+  const custom = rowByLabel(env, '啟用自訂 RGB / 漸層覆寫').querySelector('input');
+  const card = pane(env).querySelector('.ag-hf-target-card[data-active="true"]');
+  const picker = rowByLabel(env, '主色（Primary）').querySelector('input[type="color"]');
+  assert.equal(master.checked, false);
+  assert.equal(custom.checked, false);
+
+  for (const colour of ['#ff0000', '#00ff00']) {
+    picker.value = colour;
+    picker.dispatchEvent({ type: 'input', bubbles: true });
+    assert.equal(runtime.getConfig().enabled, true);
+    assert.equal(master.checked, true, 'master switch follows config.enabled');
+    assert.equal(custom.checked, true, 'custom colour switch follows config.customColorEnabled');
+    assert.match(card.querySelector('.ag-hf-swatch-ring').style.background, new RegExp(colour, 'i'));
+    assert.equal(card.querySelectorAll('.ag-hf-count-pill').length, 1);
+    assert.equal(picker.isConnected, true, 'an open native colour picker keeps its input');
+  }
+
+  master.checked = false; // one click really turns the effect off
+  master.dispatchEvent({ type: 'change', bubbles: true });
+  assert.equal(runtime.getConfig().enabled, false);
+});

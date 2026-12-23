@@ -1755,6 +1755,17 @@ ${alignNativeSnowOnCodex}
     listEl.appendChild(row);
   }
 
+  /**
+   * A colour change also turns the effect and the custom colours on. The controls cannot be rebuilt for it:
+   * that would destroy the <input type="color"> whose native picker is open.
+   */
+  function syncControlsInPlace() {
+    document.querySelectorAll(`#${SETTINGS_PANE_ID} .ag-hf-switch input`).forEach((input) => {
+      input.checked = Boolean(config[input.getAttribute(CONTROL_KEY_ATTR)]);
+    });
+    paintActiveCard?.();
+  }
+
   function addColorRow(listEl, label, desc, key) {
     const row = document.createElement('div');
     row.className = 'ag-hf-row';
@@ -1803,6 +1814,7 @@ ${alignNativeSnowOnCodex}
         true,
         false
       );
+      syncControlsInPlace();
     };
 
     picker.addEventListener('input', () => applyColor(picker.value));
@@ -2000,6 +2012,8 @@ ${alignNativeSnowOnCodex}
     return drawer;
   }
 
+  let paintActiveCard = null; // re-applies the config's colours to the card of the active theme
+
   function makeTargetCard(themeObj) {
     const isActive = config.theme === themeObj.id;
     const isExpanded = expandedTargetId === themeObj.id;
@@ -2017,22 +2031,25 @@ ${alignNativeSnowOnCodex}
 
     const ring = document.createElement('span');
     ring.className = 'ag-hf-swatch-ring';
-    const colors =
-      isActive && config.customColorEnabled
-        ? [config.primaryColor, config.secondaryColor, config.accentColor]
-        : themeObj.previewColors || ['#C4E0FF', '#E6F2FF', '#FFFFFF'];
-    ring.style.background = `linear-gradient(135deg, ${colors[0]}, ${colors[1] || colors[0]}, ${colors[2] || colors[1] || colors[0]})`;
-
     const textBox = document.createElement('div');
     const title = document.createElement('div');
     title.className = 'ag-hf-target-title';
+    const paint = () => {
+      const customized = isActive && config.customColorEnabled;
+      const colors = customized
+        ? [config.primaryColor, config.secondaryColor, config.accentColor]
+        : themeObj.previewColors || ['#C4E0FF', '#E6F2FF', '#FFFFFF'];
+      ring.style.background = `linear-gradient(135deg, ${colors[0]}, ${colors[1] || colors[0]}, ${colors[2] || colors[1] || colors[0]})`;
+      if (customized && !title.querySelector('.ag-hf-count-pill')) {
+        const pill = document.createElement('span');
+        pill.className = 'ag-hf-count-pill';
+        pill.textContent = config.colorMode === 'gradient' ? '漸層已自訂' : 'RGB 已自訂';
+        title.appendChild(pill);
+      }
+    };
     title.textContent = themeObj.labelZh;
-    if (isActive && config.customColorEnabled) {
-      const pill = document.createElement('span');
-      pill.className = 'ag-hf-count-pill';
-      pill.textContent = config.colorMode === 'gradient' ? '漸層已自訂' : 'RGB 已自訂';
-      title.appendChild(pill);
-    }
+    paint();
+    if (isActive) paintActiveCard = paint;
     const sub = document.createElement('div');
     sub.className = 'ag-hf-target-desc';
     sub.textContent =
@@ -2152,6 +2169,7 @@ ${alignNativeSnowOnCodex}
     ensureSettingsPaneShell();
     if (!controlsHostEl) return;
     rememberControlFocus();
+    paintActiveCard = null;
     controlsHostEl.textContent = '';
 
     const masterInput = document.querySelector(`#${SETTINGS_PANE_ID} [data-ag-hf-master-switch="1"] input`);
