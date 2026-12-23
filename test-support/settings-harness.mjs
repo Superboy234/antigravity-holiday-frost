@@ -270,3 +270,40 @@ export function openPluginTab(env) {
 export function pressKey(target, key, extra = {}) {
   target.dispatchEvent({ type: 'keydown', key, bubbles: true, ...extra });
 }
+
+/** Open the tab and expand the active theme card so the level-2 drawer (tabs + rows) is rendered. */
+export function openDrawerOfActiveTheme(env) {
+  openPluginTab(env);
+  pane(env)
+    .querySelectorAll('.ag-hf-target-card')
+    .find((card) => card.getAttribute('data-active') === 'true')
+    .click();
+}
+
+export function buttonByText(env, text) {
+  return pane(env).querySelectorAll('button').find((b) => b.textContent === text) || null;
+}
+
+export function rowByLabel(env, label) {
+  return pane(env).querySelectorAll('.ag-hf-row').find((row) => row.querySelector('.ag-hf-label')?.textContent === label) || null;
+}
+
+/** Enter / Space on a focused button: the browser synthesizes a click. */
+export function activateWithKeyboard(button) {
+  button.focus();
+  button.click();
+}
+
+/** Space on a focused checkbox: the state flips and 'change' fires. */
+export function toggleWithKeyboard(input) {
+  input.focus();
+  input.checked = !input.checked;
+  input.dispatchEvent({ type: 'change', bubbles: true });
+}
+
+/** Pick another option of a <select> the way the user does (value changes, then 'change' fires). */
+export function chooseOption(select, value) {
+  select.focus();
+  select.value = value;
+  select.dispatchEvent({ type: 'change', bubbles: true });
+}

@@ -1449,12 +1449,41 @@ ${alignNativeSnowOnCodex}
     });
   }
 
-  function makeToggleSwitch(checked, onChange) {
+  // Every change rebuilds the controls. The key says which new control stands for the one that had focus.
+  const CONTROL_KEY_ATTR = 'data-ag-hf-key';
+  let focusKeyToRestore = null;
+
+  function setControlKey(el, key) {
+    el.setAttribute(CONTROL_KEY_ATTR, key);
+  }
+
+  function rememberControlFocus() {
+    const active = document.activeElement;
+    if (controlsHostEl.contains(active)) {
+      focusKeyToRestore = active.getAttribute(CONTROL_KEY_ATTR);
+    } else if (active && active !== document.body && active !== activeDlg) {
+      focusKeyToRestore = null; // the user is somewhere else, for example in the composer
+    }
+  }
+
+  function restoreControlFocus() {
+    if (!focusKeyToRestore) return;
+    const target = Array.from(controlsHostEl.querySelectorAll(`[${CONTROL_KEY_ATTR}]`)).find(
+      (el) => el.getAttribute(CONTROL_KEY_ATTR) === focusKeyToRestore
+    );
+    // A button that is disabled while its action runs gets focus back with the render that enables it.
+    if (target?.disabled) return;
+    focusKeyToRestore = null;
+    target?.focus({ preventScroll: true });
+  }
+
+  function makeToggleSwitch(checked, onChange, key) {
     const label = document.createElement('label');
     label.className = 'ag-hf-switch';
     const input = document.createElement('input');
     input.type = 'checkbox';
     input.checked = Boolean(checked);
+    setControlKey(input, key);
     input.addEventListener('change', () => onChange(input.checked));
     const track = document.createElement('span');
     track.className = 'ag-hf-track';
@@ -1489,9 +1518,13 @@ ${alignNativeSnowOnCodex}
     desc.textContent = '永久存檔官方節日裝飾（突破 1 月 1 日限制），並可點選目標展開自訂配色、漸層、速度與樣式。';
     headLeft.append(h1, desc);
 
-    const masterSwitch = makeToggleSwitch(config.enabled, (val) => {
-      persistConfig({ enabled: val }, true, true);
-    });
+    const masterSwitch = makeToggleSwitch(
+      config.enabled,
+      (val) => {
+        persistConfig({ enabled: val }, true, true);
+      },
+      'enabled'
+    );
     masterSwitch.setAttribute('data-ag-hf-master-switch', '1');
     head.append(headLeft, masterSwitch);
     shell.appendChild(head);
@@ -1624,9 +1657,13 @@ ${alignNativeSnowOnCodex}
     }
     row.append(
       left,
-      makeToggleSwitch(config[key], (val) => {
-        persistConfig({ [key]: val, ...(val && extraOnTrue ? extraOnTrue : {}) }, true, true);
-      })
+      makeToggleSwitch(
+        config[key],
+        (val) => {
+          persistConfig({ [key]: val, ...(val && extraOnTrue ? extraOnTrue : {}) }, true, true);
+        },
+        key
+      )
     );
     listEl.appendChild(row);
   }
@@ -1654,6 +1691,7 @@ ${alignNativeSnowOnCodex}
     input.max = String(max);
     input.step = String(step);
     input.value = String(config[key]);
+    setControlKey(input, key);
 
     const valPill = document.createElement('span');
     valPill.className = 'ag-hf-val-pill';
@@ -1687,6 +1725,7 @@ ${alignNativeSnowOnCodex}
     }
 
     const sel = document.createElement('select');
+    setControlKey(sel, key);
     options.forEach(([val, txt]) => {
       const opt = document.createElement('option');
       opt.value = val;
@@ -1723,12 +1762,14 @@ ${alignNativeSnowOnCodex}
     const picker = document.createElement('input');
     picker.type = 'color';
     picker.value = config[key];
+    setControlKey(picker, `${key}:picker`);
 
     const hexInput = document.createElement('input');
     hexInput.type = 'text';
     hexInput.className = 'ag-hf-hex-input';
     hexInput.value = config[key];
     hexInput.maxLength = 7;
+    setControlKey(hexInput, `${key}:hex`);
 
     const applyColor = (rawHex) => {
       const norm = CORE.normalizeHexColor(rawHex, config[key]);
@@ -1773,6 +1814,7 @@ ${alignNativeSnowOnCodex}
       b.type = 'button';
       b.textContent = label;
       b.setAttribute('data-active', String(activeDrawerTab === tabId));
+      setControlKey(b, `tab:${tabId}`);
       b.addEventListener('click', () => {
         activeDrawerTab = tabId;
         renderControlsSection();
@@ -1789,6 +1831,7 @@ ${alignNativeSnowOnCodex}
     const resetBtn = document.createElement('button');
     resetBtn.type = 'button';
     resetBtn.className = 'ag-hf-pill-btn ag-hf-pill-btn-sm';
+    setControlKey(resetBtn, 'reset');
     resetBtn.textContent = themeObj.source === 'official' ? '還原官方 1:1' : '還原預設';
     resetBtn.addEventListener('click', () => {
       const isOfficial = themeObj.source === 'official';
@@ -1839,6 +1882,7 @@ ${alignNativeSnowOnCodex}
         b.type = 'button';
         b.textContent = txt;
         b.setAttribute('data-active', String(config.colorMode === val));
+        setControlKey(b, `mode:${val}`);
         b.addEventListener('click', () => {
           persistConfig({
             customColorEnabled: true,
@@ -1940,6 +1984,7 @@ ${alignNativeSnowOnCodex}
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'ag-hf-target-card';
+    setControlKey(btn, `theme:${themeObj.id}`);
     btn.setAttribute('data-active', String(isActive));
     btn.setAttribute('aria-expanded', String(isExpanded));
 
@@ -2081,6 +2126,7 @@ ${alignNativeSnowOnCodex}
   function renderControlsSection() {
     ensureSettingsPaneShell();
     if (!controlsHostEl) return;
+    rememberControlFocus();
     controlsHostEl.textContent = '';
 
     const masterInput = document.querySelector(`#${SETTINGS_PANE_ID} [data-ag-hf-master-switch="1"] input`);
@@ -2126,6 +2172,7 @@ ${alignNativeSnowOnCodex}
     const discBtn = document.createElement('button');
     discBtn.type = 'button';
     discBtn.className = 'ag-hf-disclosure';
+    setControlKey(discBtn, 'custom-section');
     discBtn.setAttribute('aria-expanded', String(customSectionOpen));
     const activeCustom = customThemes.find((t) => t.id === config.theme);
     const discLabel = document.createElement('span');
@@ -2203,18 +2250,21 @@ ${alignNativeSnowOnCodex}
     const expBtn = document.createElement('button');
     expBtn.type = 'button';
     expBtn.className = 'ag-hf-pill-btn';
+    setControlKey(expBtn, 'export');
     expBtn.textContent = '導出 JSON';
     expBtn.addEventListener('click', handleExportPreset);
 
     const impBtn = document.createElement('button');
     impBtn.type = 'button';
     impBtn.className = 'ag-hf-pill-btn';
+    setControlKey(impBtn, 'import');
     impBtn.textContent = '導入 JSON';
     impBtn.addEventListener('click', () => fileInput.click());
 
     const copyBtn = document.createElement('button');
     copyBtn.type = 'button';
     copyBtn.className = 'ag-hf-pill-btn';
+    setControlKey(copyBtn, 'copy');
     copyBtn.textContent = '複製';
     copyBtn.addEventListener('click', () => void handleCopyPreset());
 
@@ -2241,6 +2291,7 @@ ${alignNativeSnowOnCodex}
     const hotBtn = document.createElement('button');
     hotBtn.type = 'button';
     hotBtn.className = 'ag-hf-pill-btn';
+    setControlKey(hotBtn, 'hot-reload');
     hotBtn.disabled = updateState.reloading || updateState.applying;
     hotBtn.textContent = updateState.reloading ? '重載中…' : '熱重載';
     hotBtn.addEventListener('click', () => void runHotReload());
@@ -2248,6 +2299,7 @@ ${alignNativeSnowOnCodex}
     const chkBtn = document.createElement('button');
     chkBtn.type = 'button';
     chkBtn.className = 'ag-hf-pill-btn';
+    setControlKey(chkBtn, 'check-update');
     chkBtn.disabled = updateState.checking || updateState.applying;
     chkBtn.textContent = updateState.checking ? '檢查中…' : '檢查更新';
     chkBtn.addEventListener('click', () => void runCheckUpdate());
@@ -2255,6 +2307,7 @@ ${alignNativeSnowOnCodex}
     const applyBtn = document.createElement('button');
     applyBtn.type = 'button';
     applyBtn.className = `ag-hf-pill-btn${updateState.canAutoUpdate ? ' ag-hf-pill-btn-primary' : ''}`;
+    setControlKey(applyBtn, 'apply-update');
     applyBtn.disabled = !updateState.canAutoUpdate || updateState.applying || updateState.checking;
     applyBtn.textContent = updateState.applying
       ? '更新中…'
@@ -2269,6 +2322,7 @@ ${alignNativeSnowOnCodex}
 
     maintSec.appendChild(maintList);
     controlsHostEl.appendChild(maintSec);
+    restoreControlFocus();
   }
 
   const SETTINGS_SIDEBAR_SELECTOR = '[data-testid="settings-sidebar"]';

@@ -2,15 +2,21 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DOM_SYNC_DEBOUNCE_MS,
+  activateWithKeyboard,
   assertSameNode,
   bootSettings,
+  buttonByText,
+  chooseOption,
   el,
   mountSettingsDialog,
   navButton,
+  openDrawerOfActiveTheme,
   openPluginTab,
   pane,
   pressKey,
-  setupSettingsDom
+  rowByLabel,
+  setupSettingsDom,
+  toggleWithKeyboard
 } from '../test-support/settings-harness.mjs';
 import { injectRuntime } from '../test-support/runtime-loader.mjs';
 
@@ -266,4 +272,70 @@ test('Enter without a result and the clear button of the search box leave the pa
   ui.searchClear.click();
   assert.equal(ui.currentScreen(), 'General');
   assert.equal(isOpen(), true);
+});
+
+// ---------------------------------------------------------------------------------------------------
+// Keyboard focus across re-renders of the controls
+// ---------------------------------------------------------------------------------------------------
+
+test('changing a switch, a select or a tab with the keyboard keeps focus on that control', (t) => {
+  const { env } = bootSettings(t);
+  const focused = () => env.document.activeElement;
+  openDrawerOfActiveTheme(env);
+
+  activateWithKeyboard(buttonByText(env, '互動 / 共存'));
+  assertSameNode(focused(), buttonByText(env, '互動 / 共存'), 'drawer tab');
+
+  const meltSwitch = () => rowByLabel(env, '打字體溫融霜').querySelector('input');
+  toggleWithKeyboard(meltSwitch());
+  assertSameNode(focused(), meltSwitch(), 'switch');
+
+  const scope = () => rowByLabel(env, '作用輸入框範圍').querySelector('select');
+  chooseOption(scope(), 'primary');
+  assertSameNode(focused(), scope(), 'select');
+
+  activateWithKeyboard(buttonByText(env, 'RGB / 漸層'));
+  activateWithKeyboard(buttonByText(env, '漸層 Gradient')); // adds rows below it
+  assertSameNode(focused(), buttonByText(env, '漸層 Gradient'), 'colour mode');
+
+  const disclosure = () => pane(env).querySelector('.ag-hf-disclosure');
+  activateWithKeyboard(disclosure()); // adds or removes the custom theme cards
+  assertSameNode(focused(), disclosure(), 'disclosure');
+
+  const cards = () => pane(env).querySelectorAll('.ag-hf-target-card');
+  const last = cards().length - 1;
+  activateWithKeyboard(cards()[last]); // the official drawer above it closes, its own opens
+  assertSameNode(focused(), cards()[last], 'theme card');
+});
+
+test('a config push from the host keeps focus inside the panel and never pulls it out of the app', (t) => {
+  const { env, runtime } = bootSettings(t);
+  openDrawerOfActiveTheme(env);
+  const hex = () => rowByLabel(env, '輔色（Secondary）').querySelector('.ag-hf-hex-input');
+  hex().focus();
+  runtime.updateConfig({ fallSpeed: 1.7 });
+  assertSameNode(env.document.activeElement, hex(), 'the hex field, not the colour picker of the same row');
+
+  const composer = env.document.body.appendChild(el(env.document, 'textarea'));
+  composer.focus();
+  runtime.updateConfig({ fallSpeed: 1.2 });
+  assertSameNode(env.document.activeElement, composer, 'focus outside the panel is left alone');
+});
+
+test('a button that is disabled while its action runs gets focus back when it is enabled again', async (t) => {
+  for (const movedAway of [false, true]) {
+    await t.test(movedAway ? 'unless the user moved on' : 'when focus was not moved meanwhile', async (st) => {
+      const requests = [];
+      const { env, runtime } = bootSettings(st, { runtime: { onAction: (json) => requests.push(JSON.parse(json)) } });
+      openPluginTab(env);
+      activateWithKeyboard(buttonByText(env, '檢查更新'));
+      assert.equal(buttonByText(env, '檢查中…').disabled, true);
+      const exportButton = buttonByText(env, '導出 JSON');
+      if (movedAway) exportButton.focus();
+
+      runtime.onHostActionResult({ reqId: requests[0].reqId, result: { ok: true, message: 'ok' } });
+      await new Promise((resolve) => setImmediate(resolve));
+      assertSameNode(env.document.activeElement, buttonByText(env, movedAway ? '導出 JSON' : '檢查更新'));
+    });
+  }
 });
