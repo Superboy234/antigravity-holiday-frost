@@ -355,6 +355,41 @@ WantedBy=default.target
 `;
 }
 
+// The wait ends as soon as the daemon's pid file shows a live PID, so the full time is only spent on a failure.
+const DAEMON_START_TIMEOUT_MS = 10000;
+
+/**
+ * What `install` reports after registering autostart and launching the daemon. The daemon writes its pid
+ * file first thing, so a live PID is the one piece of evidence that it started; the service managers' exit
+ * codes are not (launchctl can fail while the previous instance is still being torn down, and the Windows
+ * launcher exits 0 even when it started nothing).
+ */
+export function describeDaemonStart({ platform, pid, target, waitedMs = DAEMON_START_TIMEOUT_MS }) {
+  if (pid) {
+    if (platform === 'win32') return { ok: true, message: `Started silent background CDP daemon (PID ${pid}).` };
+    if (platform === 'darwin') return { ok: true, message: `Registered & started macOS LaunchAgent: ${target}` };
+    return { ok: true, message: `Registered & started Linux user service: ${target}` };
+  }
+  const launcher =
+    platform === 'win32' ? 'Windows launcher' : platform === 'darwin' ? 'macOS LaunchAgent' : 'Linux user service';
+  return {
+    ok: false,
+    message:
+      `The background daemon did not start: no live PID appeared within ${Math.round(waitedMs / 1000)} s. ` +
+      `The ${launcher} was left in place (${target}). ` +
+      'Run the status command to re-check, or run antigravity/cdp-daemon.mjs in a terminal to see its error.'
+  };
+}
+
+function reportDaemonStart(outcome) {
+  if (outcome.ok) {
+    console.log(`[holiday-frost] ${outcome.message}`);
+    return;
+  }
+  console.error(`[holiday-frost] ${outcome.message}`);
+  process.exitCode = 1;
+}
+
 function launchWinDaemonDetached(vbsPath) {
   // Prefer WMI Win32_Process.Create so the daemon breaks away cleanly from parent Job Objects
   const escaped = vbsPath.replace(/'/g, "''");
@@ -412,10 +447,10 @@ async function installAndStartDaemonService() {
     }
 
     launchWinDaemonDetached(WIN_VBS_PATH);
-    const pid = await waitForDaemonPid(4000);
-    if (pid) {
-      console.log(`[holiday-frost] Started silent background CDP daemon (PID ${pid}).`);
-    }
+    const pid = await waitForDaemonPid(DAEMON_START_TIMEOUT_MS);
+    reportDaemonStart(
+      describeDaemonStart({ platform: 'win32', pid, target: WIN_VBS_PATH, waitedMs: DAEMON_START_TIMEOUT_MS })
+    );
     return pid;
   }
 
@@ -425,8 +460,10 @@ async function installAndStartDaemonService() {
     fs.writeFileSync(plistPath, buildMacPlist(), 'utf8');
     const uid = typeof process.getuid === 'function' ? process.getuid() : 501;
     spawnSync('launchctl', ['bootstrap', `gui/${uid}`, plistPath], { stdio: 'ignore', timeout: 6000 });
-    const pid = await waitForDaemonPid(2500);
-    console.log(`[holiday-frost] Registered & started macOS LaunchAgent: ${plistPath}`);
+    const pid = await waitForDaemonPid(DAEMON_START_TIMEOUT_MS);
+    reportDaemonStart(
+      describeDaemonStart({ platform: 'darwin', pid, target: plistPath, waitedMs: DAEMON_START_TIMEOUT_MS })
+    );
     return pid;
   }
 
@@ -439,8 +476,10 @@ async function installAndStartDaemonService() {
   if (en.status !== 0) {
     spawn(process.execPath, [DAEMON_SCRIPT, '--quiet'], { detached: true, stdio: 'ignore' }).unref();
   }
-  const pid = await waitForDaemonPid(2500);
-  console.log(`[holiday-frost] Registered & started Linux user service: ${unitPath}`);
+  const pid = await waitForDaemonPid(DAEMON_START_TIMEOUT_MS);
+  reportDaemonStart(
+    describeDaemonStart({ platform: 'linux', pid, target: unitPath, waitedMs: DAEMON_START_TIMEOUT_MS })
+  );
   return pid;
 }
 

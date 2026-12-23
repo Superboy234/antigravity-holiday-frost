@@ -617,6 +617,35 @@ test('status tells the user how to open the debugging port when no CDP endpoint 
   }
 });
 
+test('install reports a started daemon only when a live PID showed up', () => {
+  const started = (platform, target) => installer.describeDaemonStart({ platform, pid: 4242, target, waitedMs: 10000 });
+  assert.deepEqual(started('win32', 'C:\\x\\holiday-frost-daemon.vbs'), {
+    ok: true,
+    message: 'Started silent background CDP daemon (PID 4242).'
+  });
+  assert.deepEqual(started('darwin', '/Users/a/Library/LaunchAgents/com.antigravity.holiday-frost.plist'), {
+    ok: true,
+    message: 'Registered & started macOS LaunchAgent: /Users/a/Library/LaunchAgents/com.antigravity.holiday-frost.plist'
+  });
+  assert.deepEqual(started('linux', '/home/u/.config/systemd/user/antigravity-holiday-frost.service'), {
+    ok: true,
+    message: 'Registered & started Linux user service: /home/u/.config/systemd/user/antigravity-holiday-frost.service'
+  });
+
+  for (const [platform, target] of [
+    ['win32', 'C:\\x\\holiday-frost-daemon.vbs'],
+    ['darwin', '/Users/a/Library/LaunchAgents/com.antigravity.holiday-frost.plist'],
+    ['linux', '/home/u/.config/systemd/user/antigravity-holiday-frost.service']
+  ]) {
+    const failed = installer.describeDaemonStart({ platform, pid: null, target, waitedMs: 10000 });
+    assert.equal(failed.ok, false, `${platform}: a daemon that never reported in must not count as started`);
+    assert.doesNotMatch(failed.message, /Registered & started|Started silent/, platform);
+    assert.match(failed.message, /did not start/, platform);
+    assert.match(failed.message, /10 s/, platform);
+    assert.ok(failed.message.includes(target), `${platform}: the launcher to inspect should be named`);
+  }
+});
+
 test('the installed sidecar has no dangling relative import', (t) => {
   const pluginDir = path.join(makeTempDir(t, 'graph'), 'antigravity-holiday-frost');
   installer.installSidecarTo(pluginDir);
