@@ -350,3 +350,41 @@ test('an unfocused window is repainted on setSnowpack but keeps the transition (
     'the avalanche plays at full frame rate once the user is back'
   );
 });
+
+test('switching the OS reduced-motion preference parks and resumes the effect without a reload', (t) => {
+  const { env, ctrl, frostCanvas, snow } = setup(t);
+  env.runFrames(60);
+  assert.ok(env.pending().raf > 0, 'grow-in is running');
+
+  env.setReducedMotion(true);
+  assert.deepEqual(env.pending(), IDLE, 'both loops stop as soon as the preference flips');
+  assert.equal(frostCanvas.style.opacity, '1.000', 'frost switches to its static, opacity-driven mode');
+  const requested = env.counters.rafRequested;
+  env.runFrames(120);
+  assert.equal(env.counters.rafRequested, requested);
+
+  // Text changes under reduced motion fade the layer instead of animating it.
+  ctrl.setTextLength(1000);
+  const melted = CORE.computeWarmthRetention(1000, CORE.DEFAULT_CONFIG.meltCharCount, CORE.DEFAULT_CONFIG.typingMelt);
+  assert.equal(frostCanvas.style.opacity, melted.toFixed(3));
+  assert.deepEqual(env.pending(), IDLE);
+
+  const fills = snow.fill;
+  env.setReducedMotion(false);
+  assert.ok(env.pending().raf > 0, 'animation resumes when the preference is switched back');
+  assert.equal(frostCanvas.style.opacity, '1');
+  assert.ok(snow.fill > fills);
+
+  ctrl.destroy();
+  assert.equal(env.liveListeners(), 0, 'the media-query listener is released');
+});
+
+test('reduced motion: a config change that moves the melt target updates the static frost opacity', (t) => {
+  const { ctrl, frostCanvas } = setup(t, { dom: { reducedMotion: true } });
+  ctrl.setTextLength(1000);
+  const melted = CORE.computeWarmthRetention(1000, CORE.DEFAULT_CONFIG.meltCharCount, CORE.DEFAULT_CONFIG.typingMelt);
+  assert.equal(frostCanvas.style.opacity, melted.toFixed(3));
+
+  ctrl.updateConfig({ typingMelt: false });
+  assert.equal(frostCanvas.style.opacity, '1.000', 'turning typing-melt off restores the full frost');
+});

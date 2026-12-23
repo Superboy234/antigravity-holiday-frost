@@ -2001,6 +2001,17 @@
       }
     }
 
+    /** Under reduced motion the frost is painted fully grown and the melt is a plain opacity fade. */
+    function syncFrostOpacity() {
+      if (reducedMotion) {
+        frostCanvas.style.transition = 'opacity 220ms ease';
+        frostCanvas.style.opacity = targetGrowth.toFixed(3);
+      } else {
+        frostCanvas.style.transition = '';
+        frostCanvas.style.opacity = '1';
+      }
+    }
+
     function syncFrostLayout(force = false) {
       const w = frostWrap.clientWidth || cardEl.clientWidth;
       const h = frostWrap.clientHeight || cardEl.clientHeight;
@@ -2036,13 +2047,7 @@
       frostDpr = dpr;
       frostCtx = resizeCanvas(frostCanvas, w, h, frostDpr);
       frostDrawnKey = '';
-      if (reducedMotion) {
-        frostCanvas.style.transition = 'opacity 220ms ease';
-        frostCanvas.style.opacity = targetGrowth.toFixed(3);
-      } else {
-        frostCanvas.style.transition = '';
-        frostCanvas.style.opacity = '1';
-      }
+      syncFrostOpacity();
       settleFrostIfUnfocused();
       drawFrostFrame();
       scheduleFrostAnim();
@@ -2229,6 +2234,11 @@
       currentSurface = resolveSurface();
       invalidateVisuals();
       reducedMotion = config.respectReducedMotion && prefersReducedMotionNow();
+      if (reducedMotion) {
+        // The preference (or respectReducedMotion) can flip while a loop is running or puffs are queued.
+        stopFrostLoop();
+        snowSim.clearPuffs();
+      }
       snowSim.setDensity(config.snowDensity);
       snowSim.setPhysics({
         fallSpeed: config.fallSpeed,
@@ -2252,6 +2262,7 @@
         if (forceLayout || frostW === 0) {
           syncFrostLayout(true);
         } else {
+          syncFrostOpacity();
           settleFrostIfUnfocused();
           // Most config changes (snow sliders, toggles) leave the frost picture untouched.
           drawFrostFrame(undefined, true);
@@ -2370,6 +2381,19 @@
     snowCanvas.addEventListener('contextrestored', onContextRestored);
 
     const unwatchDpr = watchDevicePixelRatio(() => refreshAll(true));
+
+    // Follow the OS "reduce motion" switch live, like the official effect does, instead of waiting for
+    // the next config change or tab switch to notice it.
+    let motionQuery = null;
+    const onMotionPreferenceChange = () => refreshAll(true);
+    if (typeof window.matchMedia === 'function') {
+      try {
+        motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+        motionQuery?.addEventListener?.('change', onMotionPreferenceChange);
+      } catch {
+        motionQuery = null;
+      }
+    }
 
     const onPointerMove = (evt) => {
       if (disposed || !config.showDismissButton || !config.enabled || evt.buttons !== 0 || !isIntersecting || document.hidden) {
@@ -2517,6 +2541,7 @@
         dismissBtn.removeEventListener('click', onDismissClick);
         ridgeHit.removeEventListener('contextmenu', onRidgeContextMenu);
         unwatchDpr();
+        motionQuery?.removeEventListener?.('change', onMotionPreferenceChange);
         frostWrap.remove();
         snowWrap.remove();
         if (forcedOuterPos) outerEl.style.position = prevOuterPos;
