@@ -1800,6 +1800,7 @@
     let snowCtx = null;
     let snowDpr = getDevicePixelRatio();
     let snowLastWidth = 0;
+    let snowLastGap = null;
     let snowRaf = 0;
     let snowTimer = null;
     let snowLastTs = 0;
@@ -2138,9 +2139,10 @@
       if (width <= 0) return false;
       const dpr = getDevicePixelRatio();
       const gap = computeGap();
-      if (!force && width === snowLastWidth && dpr === snowDpr) return false;
+      if (!force && width === snowLastWidth && dpr === snowDpr && gap === snowLastGap) return false;
 
       snowLastWidth = width;
+      snowLastGap = gap;
       snowDpr = dpr;
       const csOuter = window.getComputedStyle(outerEl);
       const csCard = window.getComputedStyle(cardEl);
@@ -2508,6 +2510,8 @@
           drawFrostFrame();
           drawStaticSnow();
         }
+        // A theme can add or remove the frame the ridge sits on.
+        if (syncSnowLayout()) drawStaticSnow();
       },
       getConfig() {
         return { ...config };

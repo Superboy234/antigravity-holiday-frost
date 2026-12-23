@@ -107,6 +107,7 @@
   let actionSeq = 0;
   let scanTimer = null;
   let themeTimer = null;
+  let themeSettleTimer = null;
   let contextTimer = null;
   let saveTimer = null;
   let unsavedPatch = null; // local changes the host has not been told about yet
@@ -2414,17 +2415,29 @@ ${alignNativeSnowOnCodex}
     }, 350);
   }
 
+  function refreshThemeNow() {
+    if (disposed) return;
+    ridgeGapCache = new WeakMap();
+    for (const entry of attachedMap.values()) {
+      entry.controller.refreshTheme();
+    }
+    previewController?.refreshTheme();
+  }
+
   function scheduleThemeRefresh() {
-    if (disposed || themeTimer !== null) return;
-    themeTimer = window.setTimeout(() => {
-      themeTimer = null;
-      if (disposed) return;
-      ridgeGapCache = new WeakMap();
-      for (const entry of attachedMap.values()) {
-        entry.controller.refreshTheme();
-      }
-      previewController?.refreshTheme();
-    }, 120);
+    if (disposed) return;
+    if (themeTimer === null) {
+      themeTimer = window.setTimeout(() => {
+        themeTimer = null;
+        refreshThemeNow();
+      }, 120);
+    }
+    // The host fades the composer frame over 200 ms, so its size is only final after that.
+    if (themeSettleTimer !== null) window.clearTimeout(themeSettleTimer);
+    themeSettleTimer = window.setTimeout(() => {
+      themeSettleTimer = null;
+      refreshThemeNow();
+    }, 400);
   }
 
   function startDomWatch() {
@@ -2553,6 +2566,10 @@ ${alignNativeSnowOnCodex}
       if (themeTimer !== null) {
         window.clearTimeout(themeTimer);
         themeTimer = null;
+      }
+      if (themeSettleTimer !== null) {
+        window.clearTimeout(themeSettleTimer);
+        themeSettleTimer = null;
       }
       if (contextTimer !== null) {
         window.clearInterval(contextTimer);

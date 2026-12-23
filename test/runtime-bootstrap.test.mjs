@@ -34,12 +34,12 @@ test('runtime decorates composers as they come and go, and destroy leaves nothin
   env.settle(DOM_SYNC_DEBOUNCE_MS);
   assert.equal(runtime.getStats().attachedCount, 1, 'an unmounted composer is released');
 
-  // Tear down while the DOM rescan and the theme refresh are both waiting on their debounce timers.
+  // Tear down while the DOM rescan and both theme refresh passes are waiting on their timers.
   const timeoutsBefore = env.pending().timeouts;
   env.createComposer();
   env.document.body.className = 'dark';
   env.flushMutations();
-  assert.equal(env.pending().timeouts, timeoutsBefore + 2, 'both debounce timers are pending');
+  assert.equal(env.pending().timeouts, timeoutsBefore + 3, 'all three timers are pending');
 
   runtime.destroy();
   assert.equal(env.liveListeners(), 0);
@@ -444,4 +444,29 @@ test('a host push that arrives while a local change is waiting to be saved does 
 
   runtime.updateConfig({ enabled: false }); // nothing pending any more: the host is authoritative again
   assert.equal(runtime.getConfig().enabled, false);
+});
+
+test('the ridge follows the frame when the theme changes under an attached composer, once its transition has ended', (t) => {
+  const env = setupDom(t);
+  const root = env.document.documentElement;
+  env.document.body.setAttribute('data-agy-theme', 'dark');
+  const composer = env.createComposer();
+  const ring = (px) => ({ paddingTop: '1px', boxShadow: `rgb(24, 24, 27) 0px 0px 0px ${px}px` });
+  const snowTop = () => composer.outer.querySelector('[data-ag-hf-role="snow"] canvas').style.top;
+  composer.outer._computed = ring(4);
+  injectRuntime();
+  env.settle(1000);
+  assert.equal(snowTop(), '-101px');
+
+  root.setAttribute('data-ag-preset', 'codex');
+  env.settle(1000);
+  assert.equal(snowTop(), '-96px', 'flush under the preset');
+
+  // Back to the stock theme: the host fades the ring in over 200 ms.
+  root.removeAttribute('data-ag-preset');
+  composer.outer._computed = ring(1);
+  env.settle(150);
+  composer.outer._computed = ring(4);
+  env.settle(1000);
+  assert.equal(snowTop(), '-101px', 'measured again after the transition');
 });
