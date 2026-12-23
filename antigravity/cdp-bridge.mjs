@@ -338,6 +338,7 @@ export function createCdpBridge({
   let idleRetryDelayMs = idleRetryMinMs;
   let syncing = false;
   let reloading = false;
+  let queuedReload = null; // { reason, promise, resolve }: at most one follow-up pass waits for the running one
   let stopped = false;
   let hotReloadCount = 0;
   let cachedBuildMeta = null;
@@ -480,32 +481,59 @@ export function createCdpBridge({
     }
   }
 
+  /**
+   * Re-read config, build meta and sources and re-inject every attached window.
+   * A request that arrives while a pass is running is not dropped: the running pass read its inputs
+   * before the request, so exactly one follow-up pass is run when it ends (requests in between share
+   * it, the latest reason wins) and the queued callers get that pass's result.
+   */
   async function hotReloadAll(reason = 'file-change') {
-    if (stopped || reloading) return 0;
+    if (stopped) return 0;
+    if (reloading) {
+      if (queuedReload) {
+        queuedReload.reason = reason;
+      } else {
+        let resolve;
+        const promise = new Promise((res) => {
+          resolve = res;
+        });
+        queuedReload = { reason, promise, resolve };
+      }
+      return queuedReload.promise;
+    }
     reloading = true;
     try {
-      currentConfig = readConfig(configPath);
-      lastConfigSig = getConfigMtimeSignature(configPath);
-      lastSourceSig = getSourceBundleSignature();
-      hotReloadCount += 1;
-      const meta = await refreshBuildMeta();
-      meta.lastReloadReason = reason;
-      if (sessions.size === 0) return 0;
-      let updated = 0;
-      for (const sess of [...sessions.values()]) {
-        if (stopped) break;
-        if (!isInjectable(sess)) continue;
-        try {
-          if (await injectSession(sess, { meta })) updated++;
-        } catch {}
-      }
-      if (updated > 0) {
-        logger?.(`[holiday-frost] Hot-reloaded ${updated} target(s) (${reason}, #${hotReloadCount}).`);
-      }
-      return updated;
+      return await runHotReloadPass(reason);
     } finally {
       reloading = false;
+      const next = queuedReload;
+      if (next) {
+        queuedReload = null;
+        hotReloadAll(next.reason).then(next.resolve, () => next.resolve(0));
+      }
     }
+  }
+
+  async function runHotReloadPass(reason) {
+    currentConfig = readConfig(configPath);
+    lastConfigSig = getConfigMtimeSignature(configPath);
+    lastSourceSig = getSourceBundleSignature();
+    hotReloadCount += 1;
+    const meta = await refreshBuildMeta();
+    meta.lastReloadReason = reason;
+    if (sessions.size === 0) return 0;
+    let updated = 0;
+    for (const sess of [...sessions.values()]) {
+      if (stopped) break;
+      if (!isInjectable(sess)) continue;
+      try {
+        if (await injectSession(sess, { meta })) updated++;
+      } catch {}
+    }
+    if (updated > 0) {
+      logger?.(`[holiday-frost] Hot-reloaded ${updated} target(s) (${reason}, #${hotReloadCount}).`);
+    }
+    return updated;
   }
 
   function handleSaveFromRenderer(partialCfg, sourceTargetId) {

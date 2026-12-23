@@ -358,3 +358,32 @@ test('a hot reload marks its reason once; a later page load does not replay the 
   assert.equal(page.runtime.meta.lastReloadReason, undefined);
   assert.equal(page.runtime.meta.hotReloadCount, 1);
 });
+
+// --- cdp-8: a reload requested during a reload must not be dropped ------------------------------------
+
+test('a hot reload requested while another is in flight runs once more afterwards instead of being dropped', async (t) => {
+  const pageA = new FakePage('A', { replyDelayMs: 25 });
+  const pageB = new FakePage('B', { replyDelayMs: 25 });
+  const { bridge, configPath } = setupBridge(t, [pageA, pageB], { config: { snowDensity: 0.5 } });
+  await bridge.syncTargets();
+
+  const first = bridge.hotReloadAll('source-change');
+  await waitFor(() => pageA.sent.filter(isBundle).length === 2, 'first pass is injecting window A');
+
+  // What the pass reads at its start (source files, config) changes while it is still injecting
+  writeConfig({ snowDensity: 0.9 }, configPath);
+  const second = bridge.hotReloadAll('source-change');
+  const third = bridge.hotReloadAll('manual');
+
+  assert.equal(await first, 2);
+  assert.equal(await second, 2, 'a queued request resolves with the pass that served it, not with 0');
+  assert.equal(await third, 2);
+
+  for (const page of [pageA, pageB]) {
+    assert.equal(page.bundles.length, 3, 'attach + first pass + exactly one follow-up pass');
+    assert.equal(page.runtime.config.snowDensity, 0.9, 'the follow-up pass re-read what changed meanwhile');
+    assert.equal(page.runtime.meta.hotReloadCount, 2);
+    assert.equal(page.runtime.meta.lastReloadReason, 'manual', 'the latest queued reason wins');
+  }
+  assert.equal(bridge.getStatus().hotReloadCount, 2);
+});
