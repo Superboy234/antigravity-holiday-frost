@@ -49,8 +49,8 @@ Reliability, security and rendering-cost release. Config files and preset files 
 
 - Every running Antigravity (stable and Insiders side by side) gets the overlay.
 - The daemon no longer stops attaching for good after a truncated reply from the debugging port. Failed injections are recorded and retried with growing pauses.
-- A second daemon no longer takes over the pid file of the first one, and after an update the daemon restarts with its original options.
-- Settings are no longer lost when the config file is locked while the daemon starts, when a waiting daemon takes over from another one, or when the app refuses the save channel once. A save that cannot be written is reported by `npm run status` and tried again.
+- A second daemon no longer takes over the pid file of the first one. When it cannot tell whether the recorded process is a daemon, for example because the query times out on a busy computer, it waits and asks again. After an update the daemon restarts with its original options.
+- Settings are no longer lost when the config file is locked while the daemon starts, when a waiting daemon takes over from another one, or when the app refuses the save channel once. A save that cannot be written is reported by `npm run status` and tried again, unless the setting was changed elsewhere in the meantime.
 - A change made right before a window reloads or closes is saved.
 - A hot reload requested during another one, or one that did not reach a window, is no longer lost.
 - The updater ignores untracked files such as `package-lock.json`, reports a diverged checkout or a failed comparison instead of "up to date", never asks for credentials, and runs one request at a time.

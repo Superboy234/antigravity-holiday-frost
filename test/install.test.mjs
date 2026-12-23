@@ -529,6 +529,18 @@ test('an unreadable command line is told apart by the program name', () => {
   assert.equal(classify(installer.parseTasklistInfo('INFO: No tasks are running which match the specified criteria.')), 'unknown');
 });
 
+test('a daemon that ends while it is being identified counts as gone', () => {
+  let alive = true;
+  const inspection = installer.classifyDaemonPid('4242', {
+    isAlive: () => alive,
+    queryCommandLine: () => {
+      alive = false; // launchctl bootout / systemctl stop take effect meanwhile
+      return null;
+    }
+  });
+  assert.deepEqual(inspection, { state: 'stale', pid: 4242 });
+});
+
 test('the pid file is kept while the daemon it names may still be running', (t) => {
   const pidFile = path.join(makeTempDir(t), 'daemon.pid');
   const run = (state, { diesOnSignal = true, killError = null, rewrite = null } = {}) => {

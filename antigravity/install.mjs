@@ -20,7 +20,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { resolveConfigPath, readConfig, writeConfig } from '../src/config-store.mjs';
 import { probeActiveTargets } from './cdp-discovery.mjs';
-import { PID_FILE_PATH, decodeWinLauncher } from './cdp-daemon.mjs';
+import { PID_FILE_PATH, decodeWinLauncher, parseTasklistInfo } from './cdp-daemon.mjs';
 import { getDaemonStatusPath, readDaemonStatus } from './daemon-status.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -158,7 +158,9 @@ export function classifyDaemonPid(rawPidFileContent, { isAlive, queryCommandLine
   } catch {}
   const { name = '', commandLine } = answer && typeof answer === 'object' ? answer : { commandLine: answer };
   if (typeof commandLine !== 'string' || !commandLine.trim()) {
-    return { state: name && !/^node/i.test(name) ? 'foreign' : 'unknown', pid };
+    if (name && !/^node/i.test(name)) return { state: 'foreign', pid };
+    // Often it says nothing because the process has just ended: its service was told to stop before this
+    return { state: isAlive(pid) ? 'unknown' : 'stale', pid };
   }
   return { state: isFrostDaemonCommandLine(commandLine) ? 'running' : 'foreign', pid };
 }
@@ -207,10 +209,7 @@ export function parseWinProcessInfo(stdout) {
   return { name: name.trim(), commandLine: rest.join(' ').trim() };
 }
 
-/** The program name from `tasklist /FO CSV /NH`; it never tells the command line. */
-export function parseTasklistInfo(stdout) {
-  return { name: /^\s*"([^"]+)","\d+"/.exec(String(stdout ?? ''))?.[1] ?? '', commandLine: '' };
-}
+export { parseTasklistInfo };
 
 /** What the platform tells about a live process, in the form classifyDaemonPid() takes; null for nothing. */
 function queryProcessCommandLine(pid) {

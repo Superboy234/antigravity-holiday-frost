@@ -103,10 +103,39 @@ export function isFrostDaemonCommandLine(commandLine) {
   return !/\s--(?:once|uninstall-live)(?=$|[\s=])/.test(commandLine);
 }
 
-function isFrostDaemonProcess(pid) {
-  // Unknown (query denied or unavailable) counts as "not ours": a pid left in the file by a previous
-  // boot is routinely alive again as an unrelated program, and refusing to start then would be silent.
-  return isFrostDaemonCommandLine(readProcessCommandLine(pid));
+/** The program name from `tasklist /FO CSV /NH`; it never tells the command line. */
+export function parseTasklistInfo(stdout) {
+  return { name: /^\s*"([^"]+)","\d+"/.exec(String(stdout ?? ''))?.[1] ?? '', commandLine: '' };
+}
+
+/**
+ * Whether a live process is a frost daemon: true, false, or null when that cannot be told (query timed
+ * out, denied, or an elevated Node.js program). A pid left over from a previous boot often belongs to
+ * another program by now; on Windows its name settles that without the slow command line query.
+ */
+export function identifyFrostDaemon(pid, { platform = process.platform, run = spawnSync, readFile = fs.readFileSync } = {}) {
+  if (platform === 'win32') {
+    try {
+      const res = run('tasklist.exe', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], {
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 8000,
+        stdio: ['ignore', 'pipe', 'ignore']
+      });
+      const { name } = parseTasklistInfo(res?.status === 0 ? res.stdout : '');
+      if (name && !/^node/i.test(name)) return false;
+    } catch {}
+  }
+  const commandLine = readProcessCommandLine(pid, { platform, run, readFile });
+  return commandLine === null ? null : isFrostDaemonCommandLine(commandLine);
+}
+
+function isEmptyFile(file) {
+  try {
+    return fs.statSync(file).size === 0;
+  } catch {
+    return false;
+  }
 }
 
 function sleepSyncMs(ms) {
@@ -116,7 +145,9 @@ function sleepSyncMs(ms) {
 }
 
 /**
- * Single-instance lock on the pid file. Returns { acquired, holderPid }.
+ * Single-instance lock on the pid file. Returns { acquired, holderPid }, plus uncertain: true when the
+ * recorded process is alive and could not be identified. The file is kept then: replacing it would leave
+ * a daemon running that nobody can find any more.
  *
  * The file is created exclusively, so two daemons starting together cannot both win. An existing file
  * only blocks when its pid is alive AND that process is a frost daemon; anything else (dead pid, pid
@@ -125,7 +156,7 @@ function sleepSyncMs(ms) {
  */
 export function acquirePidLock(
   pidFile,
-  { pid = process.pid, isAlive = isPidAlive, isDaemon = isFrostDaemonProcess, sleepSync = sleepSyncMs } = {}
+  { pid = process.pid, isAlive = isPidAlive, isDaemon = identifyFrostDaemon, sleepSync = sleepSyncMs } = {}
 ) {
   fs.mkdirSync(path.dirname(pidFile), { recursive: true });
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -145,14 +176,16 @@ export function acquirePidLock(
     }
 
     let holder = readPidFile(pidFile);
-    if (holder === null) {
-      // Another instance may be between creating the file and writing its pid
+    // Another instance may be between creating the file and writing its pid; an empty file gets longer
+    for (let naps = 0; holder === null && (naps === 0 || (naps < 20 && isEmptyFile(pidFile))); naps++) {
       sleepSync(60);
       holder = readPidFile(pidFile);
     }
     if (holder === pid) return { acquired: true, holderPid: pid };
-    if (holder !== null && isAlive(holder) && isDaemon(holder)) {
-      return { acquired: false, holderPid: holder };
+    if (holder !== null && isAlive(holder)) {
+      const verdict = isDaemon(holder);
+      if (verdict === true) return { acquired: false, holderPid: holder };
+      if (verdict === null && isAlive(holder)) return { acquired: false, holderPid: holder, uncertain: true };
     }
     // isDaemon() can take seconds. If another instance replaced the file meanwhile, it is not stale any more.
     if (readPidFile(pidFile) !== holder) continue;
@@ -197,6 +230,22 @@ export async function waitForPidExit(
 }
 
 /**
+ * Repeat a start while its result is uncertain, after 10 s, 20 s, ... at most 5 minutes. The query mostly
+ * fails because the computer is busy, so the next one usually settles it.
+ */
+export async function waitForCertainty(
+  run,
+  startAgain,
+  { sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) } = {}
+) {
+  for (let delay = 10000; run.uncertain; delay = Math.min(delay * 2, 300000)) {
+    await sleep(delay);
+    run = startAgain();
+  }
+  return run;
+}
+
+/**
  * Take the single-instance lock and start the bridge. When another daemon owns the pid file nothing
  * is started and release() is a no-op, so the loser can neither overwrite nor delete the owner's file.
  * An unwritable pid file does not stop the daemon (it runs untracked, as it always did).
@@ -210,13 +259,19 @@ export function startDaemon({ bridge, pidFile = PID_FILE_PATH, log = null, lockO
     log?.(`[holiday-frost] PID file unavailable (${err?.code || err?.message || 'error'}); running untracked.`);
   }
   if (lock && !lock.acquired) {
-    log?.(`[holiday-frost] Another daemon is already running (PID ${lock.holderPid}); not starting a second one.`);
-    return { started: false, holderPid: lock.holderPid, release() {} };
+    const uncertain = Boolean(lock.uncertain);
+    log?.(
+      uncertain
+        ? `[holiday-frost] PID ${lock.holderPid} from ${pidFile} could not be identified and may be a running daemon; not starting yet.`
+        : `[holiday-frost] Another daemon is already running (PID ${lock.holderPid}); not starting a second one.`
+    );
+    return { started: false, uncertain, holderPid: lock.holderPid, release() {} };
   }
   let owned = Boolean(lock);
   bridge.start();
   return {
     started: true,
+    uncertain: false,
     holderPid: ownPid,
     release() {
       if (!owned) return;
@@ -338,9 +393,13 @@ export function decodeWinLauncher(bytes) {
   return bytes[0] === 0xff && bytes[1] === 0xfe ? bytes.toString('utf16le', 2) : bytes.toString('utf8');
 }
 
+/** The installed launcher, or null when there is none that Windows Script Host reads correctly. */
 export function readWinLauncher(vbsPath = WIN_VBS_PATH) {
   try {
-    return decodeWinLauncher(fs.readFileSync(vbsPath));
+    const bytes = fs.readFileSync(vbsPath);
+    // Without a BOM it is read in the system code page, which garbles non-ASCII paths; nothing starts then
+    if (bytes[0] !== 0xff && bytes.some((byte) => byte > 0x7f)) return null;
+    return decodeWinLauncher(bytes);
   } catch {
     return null;
   }
@@ -435,7 +494,8 @@ async function main() {
   void getLocalBuildInfo().then(reporter.setBuildInfo, () => {});
 
   const pidFile = resolvePidFilePath(opts.pidFile);
-  run = startDaemon({ bridge, pidFile, log });
+  const start = () => startDaemon({ bridge, pidFile, log });
+  run = await waitForCertainty(start(), start);
   while (!run.started) {
     const manager = getServiceManager();
     if (!manager) {
@@ -450,7 +510,7 @@ async function main() {
     } else {
       await new Promise((resolve) => setTimeout(resolve, 10000));
     }
-    run = startDaemon({ bridge, pidFile, log });
+    run = await waitForCertainty(start(), start);
   }
   setInterval(() => {}, 3600000);
 }

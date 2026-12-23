@@ -149,6 +149,78 @@ test('acquirePidLock takes over a stale pid file: dead pid, recycled pid, garbag
   assert.deepEqual(ownProcs.calls.isAlive, [], 'never asks whether "the other daemon" (itself) is alive');
 });
 
+test('a live process that cannot be identified keeps the pid file, and the new daemon does not start', (t) => {
+  const pidFile = path.join(makeTempDir(t), 'daemon.pid');
+  fs.writeFileSync(pidFile, String(OTHER_PID), 'utf8');
+  const bridge = { started: 0, start() { this.started += 1; } };
+  const logs = [];
+  const start = (isDaemon, isAlive = () => true) =>
+    daemon.startDaemon({ bridge, pidFile, log: (m) => logs.push(m), lockOptions: { pid: OWN_PID, isAlive, isDaemon, sleepSync: () => {} } });
+
+  const unsure = start(() => null);
+  assert.deepEqual([unsure.started, unsure.uncertain, unsure.holderPid, bridge.started], [false, true, OTHER_PID, 0]);
+  assert.equal(daemon.readPidFile(pidFile), OTHER_PID);
+  assert.match(logs.join('\n'), new RegExp(`PID ${OTHER_PID}\\b.*could not be identified`));
+  assert.equal(start(() => true).uncertain, false, 'a known daemon is a definite answer');
+
+  let alive = true; // it ends while the query runs
+  const taken = start(() => {
+    alive = false;
+    return null;
+  }, () => alive);
+  assert.deepEqual([taken.started, daemon.readPidFile(pidFile)], [true, OWN_PID]);
+});
+
+test('identifyFrostDaemon answers "unknown" for a Node.js program whose command line is withheld', () => {
+  const identify = (answers) => {
+    const asked = [];
+    const run = (command) => {
+      asked.push(command.replace('.exe', ''));
+      return answers[command.replace('.exe', '')] ?? { status: null, stdout: '' };
+    };
+    return [daemon.identifyFrostDaemon(4242, { platform: 'win32', run }), asked.join()];
+  };
+  const list = (name) => ({ status: 0, stdout: `"${name}","4242","Console","1","90,000 K"\r\n` });
+  const cim = (stdout) => ({ status: 0, stdout });
+  const daemonCmd = '"C:\\node.exe" "C:\\hf\\antigravity\\cdp-daemon.mjs" --quiet\r\n';
+
+  assert.deepEqual(identify({ tasklist: list('svchost.exe') }), [false, 'tasklist'], 'no slow query for other programs');
+  assert.deepEqual(identify({ tasklist: list('node.exe'), powershell: cim(daemonCmd) }), [true, 'tasklist,powershell']);
+  assert.deepEqual(identify({ tasklist: list('node.exe'), powershell: cim('"C:\\node.exe" other.js\r\n') })[0], false);
+  assert.equal(identify({ tasklist: list('node.exe') })[0], null, 'the query timed out');
+  assert.equal(identify({ tasklist: list('node.exe'), powershell: cim('\r\n') })[0], null, 'elevated');
+  assert.equal(identify({ powershell: cim(daemonCmd) })[0], true, 'tasklist failed');
+  assert.equal(identify({})[0], null);
+  assert.equal(daemon.identifyFrostDaemon(4242, { platform: 'darwin', run: () => ({ status: 1, stdout: '' }) }), null);
+});
+
+test('a pid file that is still empty is given time: another daemon may be writing it', (t) => {
+  const pidFile = path.join(makeTempDir(t), 'daemon.pid');
+  fs.writeFileSync(pidFile, '');
+  let naps = 0;
+  const lock = daemon.acquirePidLock(pidFile, {
+    pid: OWN_PID,
+    isAlive: () => true,
+    isDaemon: () => true,
+    sleepSync: () => {
+      if (++naps === 5) fs.writeFileSync(pidFile, String(OTHER_PID));
+    }
+  });
+  assert.deepEqual([lock.acquired, lock.holderPid], [false, OTHER_PID]);
+});
+
+test('a daemon that cannot tell whether another one runs asks again until it knows', async () => {
+  const answers = [{ started: false, uncertain: true }, { started: false, uncertain: true }, { started: true, uncertain: false }];
+  const pauses = [];
+  const run = await daemon.waitForCertainty({ started: false, uncertain: true }, () => answers.shift(), {
+    sleep: async (ms) => pauses.push(ms)
+  });
+  assert.equal(run.started, true);
+  assert.equal(pauses.length, 3);
+  assert.ok(pauses[0] < pauses[1] && pauses[1] < pauses[2], 'with growing pauses');
+  assert.deepEqual(await daemon.waitForCertainty({ started: false, uncertain: false }, assert.fail), { started: false, uncertain: false });
+});
+
 test('a lock taken by another daemon during the identity query is not deleted', (t) => {
   const pidFile = path.join(makeTempDir(t), 'daemon.pid');
   const STALE_PID = 777;
@@ -394,8 +466,9 @@ test('a self-restart recognises the launcher file the installer writes', async (
   assert.equal(launcherFor(), 'node', 'no launcher installed');
   writeWinVbsLauncher(vbsPath, buildWinVbsContent('C:\\node.exe', script));
   assert.equal(launcherFor(), 'vbs');
-  fs.writeFileSync(vbsPath, buildWinVbsContent('C:\\node.exe', script), 'utf8'); // written by 1.6.0
-  assert.equal(launcherFor(), 'vbs');
+  // Written by 1.6.0: Windows misreads non-ASCII paths in it and starts nothing
+  fs.writeFileSync(vbsPath, buildWinVbsContent('C:\\node.exe', script), 'utf8');
+  assert.equal(launcherFor(), 'node');
 });
 
 test('a daemon owned by launchd or systemd starts no copy of itself', () => {
