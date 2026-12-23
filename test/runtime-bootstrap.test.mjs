@@ -263,3 +263,36 @@ test('text in the composer or around it is never mistaken for the context usage'
   env.advance(CONTEXT_POLL_MS);
   assert.equal(runtime.getStats().detectedCtxPct, null);
 });
+
+test('the snow ridge sits on the 5px frame ring of the stock theme, like the official one, and flush under a preset theme', (t) => {
+  const env = setupDom(t);
+  env.document.body.setAttribute('data-agy-theme', 'dark');
+  const snowTop = (composer) => composer.outer.querySelector('[data-ag-hf-role="snow"] canvas').style.top;
+
+  // Stock 2.43.0: the frame is two box-shadow rings on .surface-composer, the outer keeps 1px of padding.
+  const framed = env.createComposer();
+  framed.outer._computed = {
+    paddingTop: '1px',
+    boxShadow: 'rgb(24, 24, 27) 0px 0px 0px 4px, rgba(255, 255, 255, 0.08) 0px 0px 0px 5px'
+  };
+  // An inset ring or a plain drop shadow is not a frame.
+  const frameless = env.createComposer();
+  frameless.outer._computed = {
+    paddingTop: '1px',
+    boxShadow: 'rgba(0, 0, 0, 0.25) 0px 8px 24px 0px, rgb(63, 63, 70) 0px 0px 0px 4px inset'
+  };
+  // Older builds drew the frame with real padding.
+  const padded = env.createComposer();
+  padded.outer._computed = { paddingTop: '5px', boxShadow: 'none' };
+
+  const runtime = injectRuntime();
+  assert.equal(snowTop(framed), '-101px', 'native gap of 5px: canvas top is -(96 + 5)');
+  assert.equal(snowTop(frameless), '-96px');
+  assert.equal(snowTop(padded), '-101px');
+
+  // A theme preset that removes the frame keeps the ridge flush, as before.
+  runtime.destroy();
+  env.document.documentElement.setAttribute('data-ag-preset', 'codex');
+  injectRuntime();
+  assert.equal(snowTop(framed), '-96px');
+});

@@ -1085,6 +1085,11 @@ ${alignNativeSnowOnCodex}
     return null;
   }
 
+  // A non-inset box-shadow with zero offset, zero blur and a spread of 3px or more (computed values
+  // serialise as "<color> <x> <y> <blur> <spread> [inset]"). 3px rather than 4px so a measurement taken
+  // while the host's 200 ms box-shadow transition is still running does not miss the frame.
+  const FRAME_RING_SHADOW_RE = /(?:^|\s)0px 0px 0px (?:[3-9]|\d{2,})(?:\.\d+)?px(?!\s+inset)/;
+
   function getRidgeTopGap(outerEl) {
     if (!document.body || !document.body.hasAttribute('data-agy-theme')) return 0;
     if (document.documentElement?.hasAttribute('data-ag-preset')) return 0;
@@ -1097,7 +1102,10 @@ ${alignNativeSnowOnCodex}
         const cs = window.getComputedStyle(outerEl);
         const padTop = Number.parseFloat(cs.paddingTop) || 0;
         const beforeContent = window.getComputedStyle(outerEl, '::before')?.content;
-        if (padTop <= 2 && (!beforeContent || beforeContent === 'none')) gap = 0;
+        // The stock theme draws its 5px frame as box-shadow spread rings around the composer
+        // ("<color> 0px 0px 0px 4px, <color> 0px 0px 0px 5px"), with no padding and no ::before.
+        const hasFrameRing = FRAME_RING_SHADOW_RE.test(String(cs.boxShadow || ''));
+        if (!hasFrameRing && padTop <= 2 && (!beforeContent || beforeContent === 'none')) gap = 0;
       } catch {}
       ridgeGapCache.set(outerEl, gap);
       return gap;
