@@ -5,6 +5,7 @@ import '../src/engine-core.js';
 
 const CORE = globalThis.__AG_HOLIDAY_FROST_CORE__;
 const IDLE = { raf: 0, timeouts: 0, intervals: 0 };
+const BOTH_LOOPS = 2; // one pending animation frame for the frost loop, one for the snow loop
 
 function setup(t, { dom = {}, config = {}, attach = {} } = {}) {
   const env = installFakeDom(dom);
@@ -30,12 +31,19 @@ test('attach renders both layers and destroy releases every listener, observer, 
   assert.equal(frostCanvas.height, 110);
   assert.equal(snowCanvas.width, 632, 'snow canvas overhangs the composer by 16px on both sides');
   assert.equal(composer.outer.style.position, 'relative', 'static composers are made positioned');
+  assert.equal(composer.card.style.position, 'relative');
+  assert.equal(composer.card.style.zIndex, '1');
   assert.ok(env.liveListeners() > 0);
   assert.equal(env.activeObservers().length, 3, 'input MutationObserver + ResizeObserver + IntersectionObserver');
 
   env.runFrames(30);
   assert.ok(frostCanvas.getContext('2d').counts.fillRect > 500, 'frost specks were drawn');
   assert.ok(snowCanvas.getContext('2d').counts.arc > 0, 'falling flakes were drawn');
+
+  // Leave a hover hit test waiting for its frame, so that destroy has to cancel that one too.
+  const rafBeforeHover = env.pending().raf;
+  env.window.dispatchEvent({ type: 'pointermove', clientX: 300, clientY: 380, buttons: 0 });
+  assert.equal(env.pending().raf, rafBeforeHover + 1, 'the hover hit test is pending');
 
   ctrl.destroy();
   assert.equal(env.liveListeners(), 0, 'every addEventListener has a matching removeEventListener');
@@ -44,6 +52,7 @@ test('attach renders both layers and destroy releases every listener, observer, 
   assert.equal(env.document.querySelectorAll('canvas').length, 0);
   assert.equal(env.document.querySelectorAll('[data-ag-hf-role]').length, 0);
   assert.equal(composer.outer.style.position, '', 'inline position is restored');
+  assert.equal(composer.card.style.position, '', 'the card position is restored');
   assert.equal(composer.card.style.zIndex, '', 'inline z-index is restored');
 
   const requested = env.counters.rafRequested;
@@ -67,7 +76,7 @@ test('window blur parks both loops and focus resumes them', (t) => {
   assert.equal(env.counters.timeoutsRequested, timeoutsBefore, 'no timers while unfocused');
 
   env.setFocused(true);
-  assert.ok(env.pending().raf > 0, 'loops restart on focus');
+  assert.equal(env.pending().raf, BOTH_LOOPS, 'both loops restart on focus');
 });
 
 test('a hidden document parks both loops and becoming visible restarts them', (t) => {
@@ -82,7 +91,7 @@ test('a hidden document parks both loops and becoming visible restarts them', (t
   assert.deepEqual(env.pending(), IDLE);
 
   env.setHidden(false);
-  assert.ok(env.pending().raf > 0);
+  assert.equal(env.pending().raf, BOTH_LOOPS);
 });
 
 test('scrolling the composer out of view parks both loops', (t) => {
@@ -94,7 +103,7 @@ test('scrolling the composer out of view parks both loops', (t) => {
   assert.deepEqual(env.pending(), IDLE);
 
   intersection.trigger([{ isIntersecting: true }]);
-  assert.ok(env.pending().raf > 0);
+  assert.equal(env.pending().raf, BOTH_LOOPS);
 });
 
 test('prefers-reduced-motion renders statically without requesting a single frame or timer', (t) => {
@@ -120,7 +129,7 @@ test('a disabled effect hides its layers and stays completely idle', (t) => {
   ctrl.updateConfig({ enabled: true });
   assert.equal(frostWrap.style.display, '');
   assert.equal(snowWrap.style.display, '');
-  assert.ok(env.pending().raf > 0, 'enabling starts the loops');
+  assert.equal(env.pending().raf, BOTH_LOOPS, 'enabling starts both loops');
 
   ctrl.updateConfig({ enabled: false });
   assert.deepEqual(env.pending(), IDLE, 'disabling stops them again');

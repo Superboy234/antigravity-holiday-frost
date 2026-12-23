@@ -185,6 +185,8 @@ function matchesCompound(el, compound) {
     if (attr.op === '^=' && !actual.startsWith(expected)) return false;
     if (attr.op === '$=' && !actual.endsWith(expected)) return false;
     if (attr.op === '*=' && !actual.includes(expected)) return false;
+    if (attr.op === '~=' && !actual.split(/\s+/).includes(expected)) return false;
+    if (attr.op === '|=' && actual !== expected && !actual.startsWith(`${expected}-`)) return false;
   }
   return true;
 }
@@ -255,41 +257,72 @@ function createStyle(env, owner) {
   });
 }
 
+function listenerOptions(options) {
+  if (options && typeof options === 'object') return { capture: Boolean(options.capture), once: Boolean(options.once) };
+  return { capture: Boolean(options), once: false };
+}
+
+/** Listeners are identified by (type, handler, capture), as in a browser: removing with another capture flag is a no-op. */
 class FakeEventTarget {
   constructor(env) {
     this._env = env;
-    this._listeners = new Map();
+    this._listeners = new Map(); // type -> [{ handler, capture, once }]
   }
 
-  addEventListener(type, handler) {
+  addEventListener(type, handler, options) {
     if (typeof handler !== 'function') return;
-    let set = this._listeners.get(type);
-    if (!set) {
-      set = new Set();
-      this._listeners.set(type, set);
-    }
-    if (!set.has(handler)) {
-      set.add(handler);
-      this._env.counters.listenersAdded++;
-    }
+    const { capture, once } = listenerOptions(options);
+    const list = this._listeners.get(type) || [];
+    if (list.some((l) => l.handler === handler && l.capture === capture)) return;
+    this._listeners.set(type, [...list, { handler, capture, once }]);
+    this._env.counters.listenersAdded++;
   }
 
-  removeEventListener(type, handler) {
-    const set = this._listeners.get(type);
-    if (set && set.delete(handler)) {
-      this._env.counters.listenersRemoved++;
-      if (set.size === 0) this._listeners.delete(type);
-    }
+  removeEventListener(type, handler, options) {
+    const { capture } = listenerOptions(options);
+    const list = this._listeners.get(type);
+    const rest = list?.filter((l) => !(l.handler === handler && l.capture === capture));
+    if (!list || rest.length === list.length) return;
+    this._env.counters.listenersRemoved++;
+    if (rest.length) this._listeners.set(type, rest);
+    else this._listeners.delete(type);
   }
 
   listenerCount(type = null) {
-    if (type) return this._listeners.get(type)?.size ?? 0;
+    if (type) return this._listeners.get(type)?.length ?? 0;
     let total = 0;
-    for (const set of this._listeners.values()) total += set.size;
+    for (const list of this._listeners.values()) total += list.length;
     return total;
   }
 
-  /** Dispatch to this target only, then bubble through parentNode when `bubbles` is set. */
+  _invoke(event, phase) {
+    for (const l of this._listeners.get(event.type) || []) {
+      if (phase === 'capture' && !l.capture) continue;
+      if (phase === 'bubble' && l.capture) continue;
+      // A listener removed by an earlier one of the same dispatch does not run.
+      if (!this._listeners.get(event.type)?.includes(l)) continue;
+      if (l.once) this.removeEventListener(event.type, l.handler, l.capture);
+      event.currentTarget = this;
+      l.handler.call(this, event);
+    }
+  }
+
+  /** Targets above this one, nearest first: ancestors, then document and window when attached. */
+  _eventPath() {
+    const { document: doc, window: win } = this._env;
+    if (this === win) return [];
+    if (this === doc) return [win];
+    const path = [];
+    let node = this;
+    while (node.parentNode) {
+      node = node.parentNode;
+      path.push(node);
+    }
+    if (node === doc?.documentElement) path.push(doc, win);
+    return path;
+  }
+
+  /** Capture phase from window down, then the target, then the bubble phase when `bubbles` is set. */
   dispatchEvent(evt) {
     const event = evt && typeof evt === 'object' ? evt : { type: String(evt) };
     if (!event.target) event.target = this;
@@ -299,14 +332,15 @@ class FakeEventTarget {
         event._stopped = true;
       };
     }
-    let node = this;
-    while (node) {
-      const set = node._listeners?.get(event.type);
-      if (set) {
-        for (const handler of Array.from(set)) handler.call(node, event);
+    const path = this._eventPath();
+    for (const node of [...path].reverse()) {
+      if (!event._stopped) node._invoke(event, 'capture');
+    }
+    if (!event._stopped) this._invoke(event, 'target');
+    if (event.bubbles) {
+      for (const node of path) {
+        if (!event._stopped) node._invoke(event, 'bubble');
       }
-      if (!event.bubbles || event._stopped) break;
-      node = node.parentNode || null;
     }
     return true;
   }
@@ -332,7 +366,6 @@ class FakeElement extends FakeEventTarget {
     this._styleWrites = 0;
     this.style = createStyle(env, this);
     this._computed = {};
-    this._text = null;
     this.clientWidth = 0;
     this.clientHeight = 0;
     this._rect = null;
@@ -374,13 +407,13 @@ class FakeElement extends FakeEventTarget {
     return this._attrs.get('id') ?? '';
   }
   set id(v) {
-    this._attrs.set('id', String(v));
+    this.setAttribute('id', v);
   }
   get className() {
     return this._attrs.get('class') ?? '';
   }
   set className(v) {
-    this._attrs.set('class', String(v));
+    this.setAttribute('class', v);
   }
   get classList() {
     const el = this;
@@ -420,26 +453,26 @@ class FakeElement extends FakeEventTarget {
     return this._attrs.get('title') ?? '';
   }
   set title(v) {
-    this._attrs.set('title', String(v));
+    this.setAttribute('title', v);
   }
   get type() {
     return this._attrs.get('type') ?? '';
   }
   set type(v) {
-    this._attrs.set('type', String(v));
+    this.setAttribute('type', v);
   }
   get disabled() {
     return this._attrs.has('disabled');
   }
   set disabled(v) {
-    if (v) this._attrs.set('disabled', '');
-    else this._attrs.delete('disabled');
+    if (v) this.setAttribute('disabled', '');
+    else this.removeAttribute('disabled');
   }
   get tabIndex() {
     return Number(this._attrs.get('tabindex') ?? -1);
   }
   set tabIndex(v) {
-    this._attrs.set('tabindex', String(v));
+    this.setAttribute('tabindex', v);
   }
 
   // --- tree -----------------------------------------------------------------
@@ -481,7 +514,6 @@ class FakeElement extends FakeEventTarget {
     if (at >= 0) this.childNodes.splice(at, 0, node);
     else this.childNodes.push(node);
     node.parentNode = this;
-    this._text = null;
     this._env._notifyChildList(this, [node], []);
     return node;
   }
@@ -535,15 +567,15 @@ class FakeElement extends FakeEventTarget {
 
   // --- text -----------------------------------------------------------------
   get textContent() {
-    if (this._text !== null) return this._text;
     return this.childNodes.map((n) => n.textContent).join('');
   }
   set textContent(v) {
-    const removed = this.childNodes.slice();
+    const removed = this.childNodes;
     for (const n of removed) n.parentNode = null;
-    this.childNodes = [];
-    this._text = String(v);
-    if (removed.length) this._env._notifyChildList(this, [], removed);
+    const added = v === null || v === undefined || v === '' ? [] : [new FakeText(v)];
+    for (const n of added) n.parentNode = this;
+    this.childNodes = added;
+    if (removed.length || added.length) this._env._notifyChildList(this, added, removed);
   }
   /** Layout-dependent read in real browsers: counted so tests can assert how often it happens. */
   get innerText() {
@@ -655,6 +687,7 @@ export function installFakeDom({
   // ---- virtual clock -------------------------------------------------------
   let seq = 0;
   const rafQueue = new Map();
+  let rafBatch = null; // frame currently being run
   const timers = new Map();
 
   const windowTarget = new FakeEventTarget(env);
@@ -697,6 +730,7 @@ export function installFakeDom({
     },
     cancelAnimationFrame(id) {
       rafQueue.delete(id);
+      rafBatch?.delete(id);
     },
     setTimeout(cb, ms = 0, ...args) {
       const id = ++seq;
@@ -816,10 +850,16 @@ export function installFakeDom({
   // ---- clock controls --------------------------------------------------------
   /** Run every requestAnimationFrame callback queued so far, as one frame at the current time. */
   env.runFrame = () => {
-    const batch = Array.from(rafQueue.entries());
+    rafBatch = new Map(rafQueue);
     rafQueue.clear();
-    for (const [, cb] of batch) cb(env.now);
-    return batch.length;
+    let ran = 0;
+    // Map iteration skips entries deleted meanwhile: a callback cancelled earlier in the frame does not run.
+    for (const cb of rafBatch.values()) {
+      ran++;
+      cb(env.now);
+    }
+    rafBatch = null;
+    return ran;
   };
   /** Advance virtual time, firing due timers in order. Does not run animation frames. */
   env.advance = (ms) => {
@@ -945,6 +985,14 @@ export function installFakeDom({
       }
       closePath() {}
     };
+  }
+  // window !== globalThis here, so the browser functions are installed on both: production code that calls
+  // a bare setTimeout() must land on the virtual clock too, not on Node's real one.
+  for (const name of [
+    'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'requestAnimationFrame',
+    'cancelAnimationFrame', 'getComputedStyle', 'matchMedia'
+  ]) {
+    globals[name] = win[name];
   }
   win.localStorage = globals.localStorage;
   win.navigator = globals.navigator;

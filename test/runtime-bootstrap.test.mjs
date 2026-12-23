@@ -34,6 +34,13 @@ test('runtime decorates composers as they come and go, and destroy leaves nothin
   env.settle(DOM_SYNC_DEBOUNCE_MS);
   assert.equal(runtime.getStats().attachedCount, 1, 'an unmounted composer is released');
 
+  // Tear down while the DOM rescan and the theme refresh are both waiting on their debounce timers.
+  const timeoutsBefore = env.pending().timeouts;
+  env.createComposer();
+  env.document.body.className = 'dark';
+  env.flushMutations();
+  assert.equal(env.pending().timeouts, timeoutsBefore + 2, 'both debounce timers are pending');
+
   runtime.destroy();
   assert.equal(env.liveListeners(), 0);
   assert.equal(env.activeObservers().length, 0);

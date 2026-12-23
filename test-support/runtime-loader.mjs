@@ -1,14 +1,10 @@
 /**
- * Evaluates the real browser bundle (src/engine-core.js + antigravity/runtime-bootstrap.js) inside the
- * current realm, the same way antigravity/cdp-bridge.mjs injects it into a renderer. Call
- * installFakeDom() first so `window` / `document` exist.
+ * Evaluates the real injected bundle inside the current realm: the single script that
+ * buildInjectedBundle() in antigravity/cdp-bridge.mjs hands to Runtime.evaluate. Call installFakeDom()
+ * first so `window` / `document` exist.
  */
-import fs from 'node:fs';
 import vm from 'node:vm';
-import { fileURLToPath } from 'node:url';
-
-const ENGINE_PATH = fileURLToPath(new URL('../src/engine-core.js', import.meta.url));
-const BOOTSTRAP_PATH = fileURLToPath(new URL('../antigravity/runtime-bootstrap.js', import.meta.url));
+import { buildInjectedBundle } from '../antigravity/cdp-bridge.mjs';
 
 export const RUNTIME_KEY = '__AG_HOLIDAY_FROST_RUNTIME__';
 export const STORAGE_KEY = 'ag_holiday_frost_config_v1';
@@ -21,29 +17,15 @@ const GLOBAL_KEYS = [
   '__agHolidayFrostAction'
 ];
 
-let engineScript = null;
-let bootstrapScript = null;
-
-function compile(filePath) {
-  return new vm.Script(fs.readFileSync(filePath, 'utf8'), { filename: filePath });
-}
-
 /**
- * Inject the bundle. `bootConfig` / `meta` mirror the two globals the CDP bridge prepends;
+ * Inject the bundle. `bootConfig` / `meta` are the two arguments of buildInjectedBundle();
  * `onSave` / `onAction` stand in for the two Runtime bindings (they receive the JSON payload string).
  */
 export function injectRuntime({ bootConfig = null, meta = null, onSave = null, onAction = null } = {}) {
-  if (bootConfig) globalThis.__AG_HOLIDAY_FROST_BOOT_CONFIG__ = bootConfig;
-  else delete globalThis.__AG_HOLIDAY_FROST_BOOT_CONFIG__;
-  if (meta) globalThis.__AG_HOLIDAY_FROST_META__ = meta;
-  else delete globalThis.__AG_HOLIDAY_FROST_META__;
   if (onSave) globalThis.__agHolidayFrostSaveConfig = onSave;
   if (onAction) globalThis.__agHolidayFrostAction = onAction;
 
-  engineScript ??= compile(ENGINE_PATH);
-  bootstrapScript ??= compile(BOOTSTRAP_PATH);
-  engineScript.runInThisContext();
-  bootstrapScript.runInThisContext();
+  vm.runInThisContext(buildInjectedBundle(bootConfig, meta ?? {}), { filename: 'injected-bundle.js' });
   return globalThis[RUNTIME_KEY] ?? null;
 }
 
