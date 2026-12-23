@@ -495,3 +495,36 @@ test('a hot reload that fails without a message is not reported as done', async 
   assert.match(pane(env).textContent, /熱重載失敗/);
   assert.doesNotMatch(pane(env).textContent, /熱重載完成/);
 });
+
+// ---------------------------------------------------------------------------------------------------
+// Interaction switches and the preview
+// ---------------------------------------------------------------------------------------------------
+
+test('typing puffs and the submit burst have a switch each', (t) => {
+  const { env, runtime } = bootSettings(t);
+  openDrawerOfActiveTheme(env);
+  buttonByText(env, '互動 / 共存').click();
+  const flip = (label) => {
+    const row = rowByLabel(env, label);
+    assert.ok(row, `there is a row "${label}"`);
+    toggleWithKeyboard(row.querySelector('input'));
+    const { typingPuffs, submitBurst } = runtime.getConfig();
+    return { typingPuffs, submitBurst };
+  };
+  assert.deepEqual(flip('打字揚雪'), { typingPuffs: false, submitBurst: true });
+  assert.deepEqual(flip('送出雪爆'), { typingPuffs: false, submitBurst: false });
+  assert.deepEqual(flip('打字揚雪'), { typingPuffs: true, submitBurst: false });
+});
+
+test('preview: Enter that confirms an input method candidate does not send', (t) => {
+  const { env } = bootSettings(t);
+  openPluginTab(env);
+  const input = pane(env).querySelector('.ag-hf-preview-input');
+  input.value = 'ㄋㄧˇ你好';
+  pressKey(input, 'Enter', { isComposing: true });
+  assert.equal(input.value, 'ㄋㄧˇ你好');
+  pressKey(input, 'Enter', { keyCode: 229 });
+  assert.equal(input.value, 'ㄋㄧˇ你好');
+  pressKey(input, 'Enter');
+  assert.equal(input.value, '');
+});

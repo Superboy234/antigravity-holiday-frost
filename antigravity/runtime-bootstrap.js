@@ -130,7 +130,6 @@
   let previewSurfaceOverride = prevUiState?.previewSurfaceOverride || 'auto';
 
   let activeDlg = null;
-  let activeSidebar = null;
   let boundSidebarClick = null;
   let previewController = null;
   let previewStatusTagEl = null;
@@ -1631,6 +1630,7 @@ ${alignNativeSnowOnCodex}
     };
     sendBtn.addEventListener('click', fireSend);
     input.addEventListener('keydown', (e) => {
+      if (e.isComposing || e.keyCode === 229) return; // this Enter confirms an input method candidate
       if (e.key === 'Enter') {
         e.preventDefault();
         fireSend();
@@ -2001,7 +2001,8 @@ ${alignNativeSnowOnCodex}
       );
       addSwitchRow(list, '打字體溫融霜', null, 'typingMelt');
       addLiveRangeRow(list, '融霜達滿字數', null, 'meltCharCount', 6, 80, 2, (v) => `${Math.round(v)} 字`, false);
-      addSwitchRow(list, '打字揚雪與送出雪爆', null, 'typingPuffs');
+      addSwitchRow(list, '打字揚雪', null, 'typingPuffs');
+      addSwitchRow(list, '送出雪爆', null, 'submitBurst');
       addSwitchRow(list, '懸停顯示快速關閉鈕', null, 'showDismissButton');
       addSelectRow(list, '作用輸入框範圍', null, 'targetScope', [
         ['all', '全部聊天輸入框'],
