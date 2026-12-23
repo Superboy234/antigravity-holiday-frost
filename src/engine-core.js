@@ -1812,6 +1812,9 @@
     let isIntersecting = true;
     let windowFocused = typeof document === 'undefined' ? true : document.hasFocus();
     let cachedVisuals = null;
+    let cachedVisualsKey = '';
+    // Signature of the picture currently on the frost canvas ('' = unknown or just reallocated).
+    let frostDrawnKey = '';
     let lastPuffAt = 0;
     let hoverRaf = 0;
     let pointerX = -1;
@@ -1846,12 +1849,27 @@
       }
       if (!cachedVisuals) {
         cachedVisuals = resolveEffectiveVisuals(config, currentSurface, 0, true);
+        cachedVisualsKey = '';
       }
       return cachedVisuals;
     }
 
     function invalidateVisuals() {
       cachedVisuals = null;
+      cachedVisualsKey = '';
+    }
+
+    /**
+     * Everything FrostCrystalRenderer.render() is fed, as one string. Two equal keys mean the canvas
+     * already shows that exact picture. A live (time-varying) gradient is never memoised.
+     */
+    function frostPictureKey(vis) {
+      if (vis !== cachedVisuals) return '';
+      if (!cachedVisualsKey) {
+        cachedVisualsKey = JSON.stringify([vis.palette, vis.cornerStyle, vis.cornerLayout, vis.gradient]);
+      }
+      const growth = reducedMotion ? 1 : currentGrowth;
+      return `${cachedVisualsKey}|${frostW}x${frostH}@${frostDpr}|${tlRadius},${trRadius},${blRadius},${brRadius}|${growth}|${config.frostIntensity}`;
     }
 
     function isAnimatingAllowed() {
@@ -1865,16 +1883,19 @@
       dismissBtn.style.display = showAll && config.showDismissButton ? 'flex' : 'none';
     }
 
-    function drawFrostFrame(timeSec = performance.now() / 1000) {
+    function drawFrostFrame(timeSec = performance.now() / 1000, onlyIfChanged = false) {
       if (disposed || !config.enabled || !config.frostEnabled || frostW <= 0 || frostH <= 0) return;
       const nextDpr = getDevicePixelRatio();
       if (nextDpr !== frostDpr) {
         frostDpr = nextDpr;
         frostCtx = resizeCanvas(frostCanvas, frostW, frostH, frostDpr);
+        frostDrawnKey = '';
       }
       if (!frostCtx) return;
-      clearCanvas(frostCtx, frostDpr);
       const vis = getVisuals(timeSec);
+      const pictureKey = frostPictureKey(vis);
+      if (onlyIfChanged && pictureKey !== '' && pictureKey === frostDrawnKey) return;
+      clearCanvas(frostCtx, frostDpr);
       frostRenderer.render({
         ctx: frostCtx,
         width: frostW,
@@ -1890,6 +1911,7 @@
         cornerLayout: vis.cornerLayout,
         gradient: vis.gradient
       });
+      frostDrawnKey = pictureKey;
       frostDrawnGrowth = currentGrowth;
     }
 
@@ -1979,19 +2001,41 @@
       }
     }
 
-    function syncFrostLayout() {
+    function syncFrostLayout(force = false) {
       const w = frostWrap.clientWidth || cardEl.clientWidth;
       const h = frostWrap.clientHeight || cardEl.clientHeight;
       if (w <= 0 || h <= 0) return;
       const cs = window.getComputedStyle(cardEl);
-      tlRadius = parseRadiusPx(cs, 'borderTopLeftRadius', 18);
-      trRadius = parseRadiusPx(cs, 'borderTopRightRadius', 18);
-      blRadius = parseRadiusPx(cs, 'borderBottomLeftRadius', 18);
-      brRadius = parseRadiusPx(cs, 'borderBottomRightRadius', 18);
+      const tl = parseRadiusPx(cs, 'borderTopLeftRadius', 18);
+      const tr = parseRadiusPx(cs, 'borderTopRightRadius', 18);
+      const bl = parseRadiusPx(cs, 'borderBottomLeftRadius', 18);
+      const br = parseRadiusPx(cs, 'borderBottomRightRadius', 18);
+      const dpr = getDevicePixelRatio();
+      if (
+        !force &&
+        frostCtx &&
+        w === frostW &&
+        h === frostH &&
+        dpr === frostDpr &&
+        tl === tlRadius &&
+        tr === trRadius &&
+        bl === blRadius &&
+        br === brRadius
+      ) {
+        // Same box as the last layout (the initial ResizeObserver callback, or only the outer element
+        // changed). Assigning canvas.width would throw the backing store away and force a full repaint.
+        scheduleFrostAnim();
+        return;
+      }
+      tlRadius = tl;
+      trRadius = tr;
+      blRadius = bl;
+      brRadius = br;
       frostW = w;
       frostH = h;
-      frostDpr = getDevicePixelRatio();
+      frostDpr = dpr;
       frostCtx = resizeCanvas(frostCanvas, w, h, frostDpr);
+      frostDrawnKey = '';
       if (reducedMotion) {
         frostCanvas.style.transition = 'opacity 220ms ease';
         frostCanvas.style.opacity = targetGrowth.toFixed(3);
@@ -2206,10 +2250,11 @@
       targetGrowth = computeWarmthRetention(textLen, config.meltCharCount, config.typingMelt);
       if (config.enabled && config.frostEnabled) {
         if (forceLayout || frostW === 0) {
-          syncFrostLayout();
+          syncFrostLayout(true);
         } else {
           settleFrostIfUnfocused();
-          drawFrostFrame();
+          // Most config changes (snow sliders, toggles) leave the frost picture untouched.
+          drawFrostFrame(undefined, true);
           scheduleFrostAnim();
         }
       } else {

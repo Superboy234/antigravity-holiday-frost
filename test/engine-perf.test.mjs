@@ -280,3 +280,51 @@ test('text typed while the document is hidden is picked up when it becomes visib
   ctrl.destroy();
   assert.deepEqual(env.pending(), IDLE, 'the pending read frame is cancelled');
 });
+
+test('ResizeObserver callbacks that do not change the card box neither reallocate nor repaint the frost canvas', (t) => {
+  const { env, composer, frost, frostCanvas } = setup(t);
+  const [resizeObserver] = env.activeObservers('resize');
+
+  // Browsers deliver one callback right after observe(); the layout was already done during attach.
+  const allocsAfterAttach = env.counters.canvasResizes;
+  resizeObserver.trigger([]);
+  assert.equal(env.counters.canvasResizes, allocsAfterAttach, 'the initial callback does not reallocate the canvas');
+
+  env.runFrames(420);
+  const renders = frostRenders(frost);
+  for (let i = 0; i < 5; i++) resizeObserver.trigger([]);
+  assert.equal(env.counters.canvasResizes, allocsAfterAttach);
+  assert.equal(frostRenders(frost), renders, 'and does not repaint it');
+
+  // A real size change (the composer grows by a line) still re-lays out and repaints once.
+  composer.card.clientHeight = 150;
+  resizeObserver.trigger([]);
+  assert.equal(frostCanvas.height, 150);
+  assert.equal(env.counters.canvasResizes, allocsAfterAttach + 1);
+  assert.equal(frostRenders(frost), renders + 1);
+});
+
+test('config changes that do not affect the frost picture do not repaint the frost layer', (t) => {
+  const { env, ctrl, frost, snow } = setup(t);
+  env.runFrames(420);
+
+  let renders = frostRenders(frost);
+  const snowFills = snow.fill;
+  for (let i = 0; i < 10; i++) ctrl.updateConfig({ fallSpeed: 1 + i * 0.05, snowDensity: 1 + i * 0.02, windSway: 0.5 + i * 0.1 });
+  assert.equal(frostRenders(frost), renders, 'dragging snow sliders leaves the frost canvas alone (was one full render per event)');
+  assert.ok(snow.fill > snowFills, 'while the snow layer is still refreshed');
+
+  ctrl.updateConfig({ frostIntensity: 0.6 });
+  assert.equal(frostRenders(frost), renders + 1, 'a frost parameter repaints once');
+  ctrl.updateConfig({ frostIntensity: 0.6 });
+  assert.equal(frostRenders(frost), renders + 1, 'pushing the same config again does not');
+
+  ctrl.updateConfig({ theme: 'aurora-ice', nativeBehavior: 'replace' });
+  assert.equal(frostRenders(frost), renders + 2, 'a theme change repaints');
+
+  // Hiding and showing the layer keeps the canvas content, so no repaint is needed either.
+  renders = frostRenders(frost);
+  ctrl.updateConfig({ frostEnabled: false });
+  ctrl.updateConfig({ frostEnabled: true });
+  assert.equal(frostRenders(frost), renders);
+});
