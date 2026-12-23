@@ -556,6 +556,27 @@ export const SIDECAR_SERVER_ENTRY = 'sidecar/studio-server.mjs';
 const SIDECAR_CDP_FLAG = '--with-cdp';
 
 /**
+ * Template fields that are passed on to sidecar.json, all part of Antigravity's own sidecar schema. The
+ * schema also has `agent_permissions` and `arguments`, but a plugin whose sidecar declares either starts
+ * disabled until the user reviews it, and the Studio needs neither (it spawns no agents and takes no input).
+ */
+const SIDECAR_JSON_FIELDS = new Set([
+  'display_name',
+  'description',
+  'command',
+  'args',
+  'env',
+  'restart_policy',
+  'has_web_ui',
+  'ui_config'
+]);
+
+export function buildSidecarJson(template, { command, args }) {
+  const kept = Object.entries(template).filter(([field]) => SIDECAR_JSON_FIELDS.has(field));
+  return { ...Object.fromEntries(kept), command, args };
+}
+
+/**
  * Whether the installed Studio must run its own CDP bridge. The background daemon normally injects the
  * overlay and syncs the config; `--sidecar-only` installs none, so unless one is already there the Studio
  * is the only process that can reach the app. With a daemon present the flag stays off: two injectors on
@@ -600,12 +621,14 @@ export function installSidecarTo(
   const sidecarJsonPath = path.join(dstPlugin, SIDECAR_JSON_OUTPUT);
   fs.mkdirSync(path.dirname(sidecarJsonPath), { recursive: true });
 
-  const tpl = JSON.parse(fs.readFileSync(path.join(repoRoot, SIDECAR_JSON_TEMPLATE), 'utf8'));
-  tpl.command = nodeExe;
-  tpl.args = [path.join(dstPlugin, SIDECAR_SERVER_ENTRY), ...(withCdp ? [SIDECAR_CDP_FLAG] : [])];
-  fs.writeFileSync(sidecarJsonPath, JSON.stringify(tpl, null, 2) + '\n', 'utf8');
+  const template = JSON.parse(fs.readFileSync(path.join(repoRoot, SIDECAR_JSON_TEMPLATE), 'utf8'));
+  const sidecarJson = buildSidecarJson(template, {
+    command: nodeExe,
+    args: [path.join(dstPlugin, SIDECAR_SERVER_ENTRY), ...(withCdp ? [SIDECAR_CDP_FLAG] : [])]
+  });
+  fs.writeFileSync(sidecarJsonPath, JSON.stringify(sidecarJson, null, 2) + '\n', 'utf8');
 
-  return { pluginDir: dstPlugin, sidecarJsonPath, sidecarJson: tpl };
+  return { pluginDir: dstPlugin, sidecarJsonPath, sidecarJson };
 }
 
 function installOptionalSidecar({ withCdp = false } = {}) {

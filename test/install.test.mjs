@@ -147,6 +147,67 @@ test('sidecar.json carries --with-cdp only when the Studio has to drive the over
   assert.ok(serverSource.includes("argv.includes('--with-cdp')"));
 });
 
+// SidecarConfig fields of Antigravity 2.43.0 that a plain command sidecar with a panel needs. Also official,
+// but left out on purpose: `agent_permissions` and `arguments` make the app install the plugin disabled until
+// the user reviews it.
+const SIDECAR_JSON_FIELDS = [
+  'command',
+  'builtin',
+  'args',
+  'env',
+  'restart_policy',
+  'display_name',
+  'description',
+  'has_web_ui',
+  'ui_config'
+];
+
+test('the generated sidecar.json has only official fields and declares nothing that needs a review', (t) => {
+  const base = makeTempDir(t, 'schema');
+  for (const withCdp of [false, true]) {
+    const { sidecarJsonPath } = installer.installSidecarTo(path.join(base, String(withCdp)), { withCdp });
+    const json = JSON.parse(fs.readFileSync(sidecarJsonPath, 'utf8'));
+
+    assert.ok(!('agent_permissions' in json), 'declared permissions start the plugin disabled');
+    assert.ok(!('arguments' in json), 'declared arguments start the plugin disabled');
+    assert.deepEqual(Object.keys(json).filter((key) => !SIDECAR_JSON_FIELDS.includes(key)), [], 'unofficial field');
+
+    assert.ok(!('builtin' in json), 'command and builtin are alternatives');
+    assert.equal(typeof json.command, 'string');
+    assert.ok(json.args.every((arg) => typeof arg === 'string'));
+    assert.ok(['always', 'on-failure', 'never'].includes(json.restart_policy));
+    assert.ok(json.display_name && json.description);
+
+    // Without has_web_ui and an AUX_PANE view the app shows no panel at all.
+    assert.equal(json.has_web_ui, true);
+    assert.deepEqual(Object.keys(json.ui_config).sort(), ['display_name', 'views']);
+    assert.ok(json.ui_config.views.some((view) => view.entrypoint === 'SIDECAR_UI_ENTRYPOINT_AUX_PANE'));
+    for (const view of json.ui_config.views) {
+      assert.deepEqual(Object.keys(view).sort(), ['entrypoint', 'path', 'title']);
+      assert.match(view.entrypoint, /^SIDECAR_UI_ENTRYPOINT_(AUX_PANE|FULL_PANE|SIDEBAR)$/);
+    }
+  }
+});
+
+test('a template field that is not on the list never reaches sidecar.json', () => {
+  const template = {
+    display_name: 'X',
+    command: 'node',
+    args: ['a.mjs'],
+    env: { A: '1' },
+    agent_permissions: { access_grants: ['command(git status)'] },
+    arguments: [{ name: 'token' }],
+    sandbox: { disable_sandbox: true },
+    made_up: 1
+  };
+  assert.deepEqual(installer.buildSidecarJson(template, { command: '/n/node', args: ['/p/server.mjs'] }), {
+    display_name: 'X',
+    command: '/n/node',
+    args: ['/p/server.mjs'],
+    env: { A: '1' }
+  });
+});
+
 test('--sidecar-only enables the Studio bridge only when no background daemon exists', () => {
   assert.equal(installer.shouldSidecarManageCdp({ sidecarOnly: true, daemonPresent: false }), true);
   assert.equal(installer.shouldSidecarManageCdp({ sidecarOnly: true, daemonPresent: true }), false);
