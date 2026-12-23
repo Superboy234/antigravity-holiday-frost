@@ -58,13 +58,15 @@ export function buildDestroySnippet() {
 }
 
 export class CdpTargetSession {
-  constructor(target, { onSaveConfig, onAction, onClosed } = {}) {
+  constructor(target, { onSaveConfig, onAction, onClosed, WebSocketImpl = null } = {}) {
     this.targetId = target.id;
     this.wsUrl = target.webSocketDebuggerUrl;
     this.url = target.url;
     this._onSaveConfig = onSaveConfig;
     this._onAction = onAction;
     this._onClosed = onClosed;
+    // Optional WebSocket constructor (tests); the Node >= 22 built-in is looked up at connect time
+    this._WebSocketImpl = typeof WebSocketImpl === 'function' ? WebSocketImpl : null;
     this._ws = null;
     this._nextId = 1;
     this._pending = new Map();
@@ -74,11 +76,12 @@ export class CdpTargetSession {
 
   connect(timeoutMs = 3500) {
     return new Promise((resolve, reject) => {
-      if (typeof globalThis.WebSocket !== 'function') {
+      const WebSocketCtor = this._WebSocketImpl || globalThis.WebSocket;
+      if (typeof WebSocketCtor !== 'function') {
         reject(new Error('Node.js >= 22 with built-in WebSocket is required'));
         return;
       }
-      const ws = new globalThis.WebSocket(this.wsUrl);
+      const ws = new WebSocketCtor(this.wsUrl);
       this._ws = ws;
       let settled = false;
 
@@ -231,14 +234,19 @@ export class CdpTargetSession {
   }
 }
 
-export async function removeLiveOverlay({ channel = 'auto', explicitPort = null } = {}) {
-  const probe = await probeActiveTargets({ channel, explicitPort });
+export async function removeLiveOverlay({
+  channel = 'auto',
+  explicitPort = null,
+  probe: probeTargets = probeActiveTargets,
+  WebSocketImpl = null
+} = {}) {
+  const probe = await probeTargets({ channel, explicitPort });
   if (probe.targets.length === 0) {
     return { port: null, cleaned: 0 };
   }
   let cleaned = 0;
   for (const target of probe.targets) {
-    const session = new CdpTargetSession(target);
+    const session = new CdpTargetSession(target, { WebSocketImpl });
     try {
       await session.connect();
       await session.evaluate(buildDestroySnippet());
@@ -261,7 +269,11 @@ export function createCdpBridge({
   idleRetryMaxMs = 12000,
   fallbackPollConfigMs = 5000,
   onRestartRequested = null,
-  logger = null
+  logger = null,
+  // Injection seams (tests / embedders); the defaults keep the production behaviour
+  probe: probeTargets = probeActiveTargets,
+  WebSocketImpl = null,
+  getBuildInfo = getLocalBuildInfo
 } = {}) {
   let currentConfig = readConfig(configPath);
   let lastConfigSig = getConfigMtimeSignature(configPath);
@@ -282,7 +294,7 @@ export function createCdpBridge({
   const watchers = [];
 
   async function refreshBuildMeta() {
-    const info = await getLocalBuildInfo();
+    const info = await getBuildInfo();
     cachedBuildMeta = {
       ...info,
       hotReloadCount,
@@ -421,7 +433,7 @@ export function createCdpBridge({
     if (stopped || syncing) return 0;
     syncing = true;
     try {
-      const probe = await probeActiveTargets({ channel, explicitPort });
+      const probe = await probeTargets({ channel, explicitPort });
       if (stopped || probe.targets.length === 0) return 0;
 
       if (probe.port !== activePort) {
@@ -441,6 +453,7 @@ export function createCdpBridge({
       for (const target of newTargets) {
         if (stopped) break;
         const session = new CdpTargetSession(target, {
+          WebSocketImpl,
           onSaveConfig: handleSaveFromRenderer,
           onAction: (payload, tid) => {
             void handleActionFromRenderer(payload, tid);
