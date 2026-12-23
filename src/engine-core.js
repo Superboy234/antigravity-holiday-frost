@@ -389,10 +389,28 @@
     return value < 0 ? 0 : value > 1 ? 1 : value;
   }
 
+  // Keep clampRange / asBool / roundTo2 / normalizeConfig in step with their twins in config.mjs:
+  // the test suite compares the output of the two normalisers.
   function clampRange(value, min, max, fallback) {
+    // Only numbers and non-blank numeric strings are input. Number() turns null, '', false and []
+    // into 0, which would be clamped to the range minimum instead of falling back to the default.
+    if (typeof value !== 'number' && !(typeof value === 'string' && value.trim() !== '')) return fallback;
     const num = Number(value);
     if (!Number.isFinite(num)) return fallback;
-    return num < min ? min : num > max ? max : num;
+    // Math.max/Math.min (not comparisons) so that -0 comes out as 0, as on the Node side.
+    return Math.min(max, Math.max(min, num));
+  }
+
+  function asBool(val, fallback) {
+    if (typeof val === 'boolean') return val;
+    if (val === 'true') return true;
+    if (val === 'false') return false;
+    return fallback;
+  }
+
+  // Fractional settings are stored with two decimals, so the renderer holds the value the Node side saves.
+  function roundTo2(num) {
+    return Number(num.toFixed(2));
   }
 
   function normalizeHexColor(val, fallback) {
@@ -452,7 +470,11 @@
 
   function normalizeConfig(raw) {
     const src = raw && typeof raw === 'object' ? raw : {};
-    const theme = Object.prototype.hasOwnProperty.call(THEMES, src.theme) ? src.theme : DEFAULT_CONFIG.theme;
+    // typeof guard: hasOwnProperty would coerce ['aurora-ice'] to a valid key and keep the array as the theme.
+    const theme =
+      typeof src.theme === 'string' && Object.prototype.hasOwnProperty.call(THEMES, src.theme)
+        ? src.theme
+        : DEFAULT_CONFIG.theme;
     const surfaceMode =
       src.surfaceMode === 'dark' || src.surfaceMode === 'light' || src.surfaceMode === 'auto'
         ? src.surfaceMode
@@ -464,35 +486,26 @@
         : DEFAULT_CONFIG.nativeBehavior;
     return {
       version: 2,
-      enabled: typeof src.enabled === 'boolean' ? src.enabled : DEFAULT_CONFIG.enabled,
+      enabled: asBool(src.enabled, DEFAULT_CONFIG.enabled),
       theme,
       surfaceMode,
-      frostEnabled: typeof src.frostEnabled === 'boolean' ? src.frostEnabled : DEFAULT_CONFIG.frostEnabled,
-      snowEnabled: typeof src.snowEnabled === 'boolean' ? src.snowEnabled : DEFAULT_CONFIG.snowEnabled,
-      frostIntensity: clampRange(src.frostIntensity, 0.1, 1.8, DEFAULT_CONFIG.frostIntensity),
-      snowDensity: clampRange(src.snowDensity, 0.2, 2.0, DEFAULT_CONFIG.snowDensity),
-      snowpackLevel: clampRange(src.snowpackLevel, 0, 1, DEFAULT_CONFIG.snowpackLevel),
-      followContextUsage:
-        typeof src.followContextUsage === 'boolean' ? src.followContextUsage : DEFAULT_CONFIG.followContextUsage,
-      typingMelt: typeof src.typingMelt === 'boolean' ? src.typingMelt : DEFAULT_CONFIG.typingMelt,
+      frostEnabled: asBool(src.frostEnabled, DEFAULT_CONFIG.frostEnabled),
+      snowEnabled: asBool(src.snowEnabled, DEFAULT_CONFIG.snowEnabled),
+      frostIntensity: roundTo2(clampRange(src.frostIntensity, 0.1, 1.8, DEFAULT_CONFIG.frostIntensity)),
+      snowDensity: roundTo2(clampRange(src.snowDensity, 0.2, 2.0, DEFAULT_CONFIG.snowDensity)),
+      snowpackLevel: roundTo2(clampRange(src.snowpackLevel, 0, 1, DEFAULT_CONFIG.snowpackLevel)),
+      followContextUsage: asBool(src.followContextUsage, DEFAULT_CONFIG.followContextUsage),
+      typingMelt: asBool(src.typingMelt, DEFAULT_CONFIG.typingMelt),
       meltCharCount: Math.round(clampRange(src.meltCharCount, 6, 80, DEFAULT_CONFIG.meltCharCount)),
-      typingPuffs: typeof src.typingPuffs === 'boolean' ? src.typingPuffs : DEFAULT_CONFIG.typingPuffs,
-      submitBurst: typeof src.submitBurst === 'boolean' ? src.submitBurst : DEFAULT_CONFIG.submitBurst,
-      showDismissButton:
-        typeof src.showDismissButton === 'boolean' ? src.showDismissButton : DEFAULT_CONFIG.showDismissButton,
-      respectReducedMotion:
-        typeof src.respectReducedMotion === 'boolean'
-          ? src.respectReducedMotion
-          : DEFAULT_CONFIG.respectReducedMotion,
+      typingPuffs: asBool(src.typingPuffs, DEFAULT_CONFIG.typingPuffs),
+      submitBurst: asBool(src.submitBurst, DEFAULT_CONFIG.submitBurst),
+      showDismissButton: asBool(src.showDismissButton, DEFAULT_CONFIG.showDismissButton),
+      respectReducedMotion: asBool(src.respectReducedMotion, DEFAULT_CONFIG.respectReducedMotion),
       targetScope,
       nativeBehavior,
-      injectSettingsPanel:
-        typeof src.injectSettingsPanel === 'boolean'
-          ? src.injectSettingsPanel
-          : DEFAULT_CONFIG.injectSettingsPanel,
+      injectSettingsPanel: asBool(src.injectSettingsPanel, DEFAULT_CONFIG.injectSettingsPanel),
       // Custom RGB & Gradient
-      customColorEnabled:
-        typeof src.customColorEnabled === 'boolean' ? src.customColorEnabled : DEFAULT_CONFIG.customColorEnabled,
+      customColorEnabled: asBool(src.customColorEnabled, DEFAULT_CONFIG.customColorEnabled),
       colorMode: src.colorMode === 'gradient' ? 'gradient' : 'solid',
       primaryColor: normalizeHexColor(src.primaryColor, DEFAULT_CONFIG.primaryColor),
       secondaryColor: normalizeHexColor(src.secondaryColor, DEFAULT_CONFIG.secondaryColor),
@@ -501,7 +514,7 @@
         ? src.gradientType
         : DEFAULT_CONFIG.gradientType,
       gradientAngle: Math.round(clampRange(src.gradientAngle, 0, 360, DEFAULT_CONFIG.gradientAngle)),
-      gradientShiftSpeed: clampRange(src.gradientShiftSpeed, 0, 2.0, DEFAULT_CONFIG.gradientShiftSpeed),
+      gradientShiftSpeed: roundTo2(clampRange(src.gradientShiftSpeed, 0, 2.0, DEFAULT_CONFIG.gradientShiftSpeed)),
       // Style & Physics
       cornerStyle: VALID_CORNER_STYLES.includes(src.cornerStyle) ? src.cornerStyle : DEFAULT_CONFIG.cornerStyle,
       cornerLayout: VALID_CORNER_LAYOUTS.includes(src.cornerLayout)
@@ -511,9 +524,9 @@
         ? src.particleShape
         : DEFAULT_CONFIG.particleShape,
       ridgeStyle: VALID_RIDGE_STYLES.includes(src.ridgeStyle) ? src.ridgeStyle : DEFAULT_CONFIG.ridgeStyle,
-      fallSpeed: clampRange(src.fallSpeed, 0.2, 2.5, DEFAULT_CONFIG.fallSpeed),
-      windSway: clampRange(src.windSway, 0, 2.5, DEFAULT_CONFIG.windSway),
-      particleScale: clampRange(src.particleScale, 0.5, 2.0, DEFAULT_CONFIG.particleScale)
+      fallSpeed: roundTo2(clampRange(src.fallSpeed, 0.2, 2.5, DEFAULT_CONFIG.fallSpeed)),
+      windSway: roundTo2(clampRange(src.windSway, 0, 2.5, DEFAULT_CONFIG.windSway)),
+      particleScale: roundTo2(clampRange(src.particleScale, 0.5, 2.0, DEFAULT_CONFIG.particleScale))
     };
   }
 

@@ -129,3 +129,20 @@ for (const codec of CODECS) {
     assert.equal(codec.importFn(deep).ok, false);
   });
 }
+
+test('Node and browser preset importers return identical configs for the same preset text', () => {
+  // The renderer keeps what the browser codec returns while the daemon persists what the Node side normalises,
+  // so any difference here means the picture on screen drifts from the file on disk until the next restart.
+  const presets = [
+    '{"fallSpeed":1.23456,"frostIntensity":0.3349,"snowpackLevel":0.005}',
+    '{"snowpackLevel":-0,"windSway":2.4999,"gradientShiftSpeed":1.001,"gradientAngle":-0}',
+    '{"theme":"sakura-drift","particleScale":0.5049,"snowDensity":1.995,"meltCharCount":23.5}'
+  ];
+  for (const text of presets) {
+    const fromNode = importPresetJson(text);
+    const fromBrowser = CORE.importPresetJson(text);
+    assert.equal(fromNode.ok, true);
+    assert.equal(fromBrowser.ok, true);
+    assert.deepStrictEqual(fromBrowser.config, fromNode.config, `diverged for ${text}`);
+  }
+});

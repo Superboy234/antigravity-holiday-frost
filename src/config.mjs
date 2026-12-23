@@ -400,7 +400,12 @@ export const DEFAULT_CONFIG = Object.freeze({
   particleScale: 1.0
 });
 
+// Keep clampNumber / asBool / normalizeConfig in step with their twins in engine-core.js:
+// the test suite compares the output of the two normalisers.
 function clampNumber(val, min, max, fallback) {
+  // Only numbers and non-blank numeric strings are input. Number() turns null, '', false and []
+  // into 0, which would be clamped to the range minimum instead of falling back to the default.
+  if (typeof val !== 'number' && !(typeof val === 'string' && val.trim() !== '')) return fallback;
   const num = Number(val);
   if (!Number.isFinite(num)) return fallback;
   return Math.min(max, Math.max(min, num));
