@@ -189,6 +189,64 @@ for (const codec of CODECS) {
   });
 }
 
+// With nativeBehavior "yield" (the default) the runtime hides the plugin wherever the official Seasonal
+// Touches overlay is visible. Every control in the settings tab that leaves the official look therefore also
+// switches to "replace"; an imported custom look has to do the same or it reports success and stays invisible.
+for (const codec of CODECS) {
+  test(`[${codec.name}] importing a custom look without nativeBehavior takes over from the native overlay`, () => {
+    const customLooks = [
+      '{"theme":"sakura-drift"}',
+      '{"theme":"winter-frost","customColorEnabled":true,"primaryColor":"#FF0000"}',
+      '{"cornerStyle":"soft-glow"}',
+      '{"cornerLayout":"all-corners"}',
+      '{"particleShape":"heart"}',
+      '{"ridgeStyle":"none"}',
+      JSON.stringify({ $schema: PRESET_SCHEMA_ID, formatVersion: 1, settings: { theme: 'aurora-ice', snowDensity: 1.2 } })
+    ];
+    for (const text of customLooks) {
+      const res = codec.importFn(text);
+      assert.equal(res.ok, true, text);
+      assert.equal(res.config.nativeBehavior, 'replace', `custom look should take over: ${text}`);
+    }
+
+    // The master switch is the user's: an import never turns the effect back on.
+    const whileOff = codec.importFn('{"theme":"sakura-drift"}', { enabled: false });
+    assert.equal(whileOff.ok, true);
+    assert.equal(whileOff.config.nativeBehavior, 'replace');
+    assert.equal(whileOff.config.enabled, false);
+  });
+
+  test(`[${codec.name}] import keeps "yield" for the official look, unrelated settings and an explicit choice`, () => {
+    const officialLooks = [
+      '{"theme":"winter-frost","typingMelt":false}',
+      '{"snowDensity":1.2,"fallSpeed":1.4}',
+      '{"customColorEnabled":false,"cornerStyle":"frost-ferns","cornerLayout":"diagonal","particleShape":"auto","ridgeStyle":"snow-ridge"}',
+      '{"primaryColor":"#FF0000"}'
+    ];
+    for (const text of officialLooks) {
+      const res = codec.importFn(text);
+      assert.equal(res.ok, true, text);
+      assert.equal(res.config.nativeBehavior, 'yield', `official look should keep yielding: ${text}`);
+    }
+
+    // A preset that says what it wants is taken at its word.
+    const explicit = codec.importFn('{"theme":"sakura-drift","nativeBehavior":"yield"}');
+    assert.equal(explicit.ok, true);
+    assert.equal(explicit.config.nativeBehavior, 'yield');
+
+    // Only "yield" is promoted; "coexist" is a deliberate setting.
+    const coexistBase = codec.importFn('{"theme":"sakura-drift"}', { nativeBehavior: 'coexist' });
+    assert.equal(coexistBase.ok, true);
+    assert.equal(coexistBase.config.nativeBehavior, 'coexist');
+
+    // Someone who chose "yield" on a custom look keeps it when the preset does not touch the look.
+    const deliberate = codec.importFn('{"snowDensity":1.2,"typingPuffs":false}', { theme: 'sakura-drift', nativeBehavior: 'yield' });
+    assert.equal(deliberate.ok, true);
+    assert.equal(deliberate.config.theme, 'sakura-drift');
+    assert.equal(deliberate.config.nativeBehavior, 'yield');
+  });
+}
+
 test('Node and browser preset importers return identical configs for the same preset text', () => {
   // The renderer keeps what the browser codec returns while the daemon persists what the Node side normalises,
   // so any difference here means the picture on screen drifts from the file on disk until the next restart.

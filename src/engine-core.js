@@ -2656,6 +2656,9 @@
     'customColorEnabled'
   ]);
   const PRESET_COLOR_KEYS = new Set(['primaryColor', 'secondaryColor', 'accentColor']);
+  // Keys that decide what the effect looks like, and the subset whose default value is the official style.
+  const PRESET_LOOK_KEYS = ['theme', 'customColorEnabled', 'cornerStyle', 'cornerLayout', 'particleShape', 'ridgeStyle'];
+  const PRESET_STYLE_KEYS = ['cornerStyle', 'cornerLayout', 'particleShape', 'ridgeStyle'];
   const PRESET_ENUMS = Object.freeze({
     theme: Object.keys(THEMES),
     nativeBehavior: ['yield', 'replace', 'coexist'],
@@ -2700,6 +2703,14 @@
       if (err) return err;
     }
     return null;
+  }
+
+  function isCustomLook(cfg) {
+    return (
+      THEMES[cfg.theme]?.source !== 'official' ||
+      cfg.customColorEnabled === true ||
+      PRESET_STYLE_KEYS.some((key) => cfg[key] !== DEFAULT_CONFIG[key])
+    );
   }
 
   function exportPresetJson(configObj, meta = {}) {
@@ -2817,9 +2828,24 @@
     for (const key of Object.keys(cleanPatch)) {
       merged[key] = cleanPatch[key];
     }
+    const config = normalizeConfig(merged);
+
+    // With "yield" the runtime stays hidden wherever the official overlay is showing, so a custom look
+    // imported under "yield" would report success and remain invisible. Do what every control in the
+    // settings tab does when it leaves the official look: take over. A preset that states its own
+    // nativeBehavior is taken at its word, and a preset that does not touch the look changes nothing here.
+    if (
+      cleanPatch.nativeBehavior === undefined &&
+      config.nativeBehavior === 'yield' &&
+      PRESET_LOOK_KEYS.some((key) => cleanPatch[key] !== undefined) &&
+      isCustomLook(config)
+    ) {
+      config.nativeBehavior = 'replace';
+    }
+
     return {
       ok: true,
-      config: normalizeConfig(merged),
+      config,
       meta,
       ignoredKeys,
       acceptedCount
