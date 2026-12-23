@@ -54,7 +54,9 @@ export async function getLocalBuildInfo(repoRoot = REPO_ROOT) {
   const [headRes, branchRes, statusRes] = await Promise.all([
     runGit(['rev-parse', '--short', 'HEAD'], { cwd: repoRoot }),
     runGit(['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: repoRoot }),
-    runGit(['status', '--porcelain'], { cwd: repoRoot })
+    // Tracked files only: a stray package-lock.json, .vscode/ or notes file is not a local edit that
+    // a fast-forward could clobber (git itself refuses to overwrite an untracked file an update adds).
+    runGit(['status', '--porcelain', '--untracked-files=no'], { cwd: repoRoot })
   ]);
   return {
     version,

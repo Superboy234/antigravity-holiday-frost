@@ -1,0 +1,206 @@
+/**
+ * End-to-end tests for antigravity/updater.mjs against throw-away git repositories.
+ *
+ * Everything lives under one mkdtemp directory in os.tmpdir(): a local repository acts as `origin`,
+ * and each test works on its own copy of a clone. No test talks to the real origin or the network.
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { applyUpdate, getLocalBuildInfo } from '../antigravity/updater.mjs';
+
+const WORK = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-hf-updater-'));
+
+// Isolate every git process (ours and the updater's) from the developer's environment. Inherited
+// GIT_DIR / GIT_INDEX_FILE (set while a git hook runs) would redirect the commands below to the
+// real repository, and a global config can add hooks, signing, URL rewrites or credential helpers.
+for (const key of Object.keys(process.env)) {
+  if (/^GIT_/i.test(key) || /^SSH_ASKPASS$/i.test(key)) delete process.env[key];
+}
+const GLOBAL_GITCONFIG = path.join(WORK, 'gitconfig');
+fs.writeFileSync(
+  GLOBAL_GITCONFIG,
+  [
+    '[user]',
+    '\tname = test',
+    '\temail = test@example.invalid',
+    '[commit]',
+    '\tgpgsign = false',
+    '[init]',
+    '\tdefaultBranch = main',
+    '[core]',
+    '\tautocrlf = false',
+    '[gc]',
+    '\tauto = 0',
+    '[maintenance]',
+    '\tauto = false',
+    '[advice]',
+    '\tdetachedHead = false',
+    '[protocol "file"]',
+    '\tallow = always',
+    '[safe]',
+    '\tdirectory = *',
+    ''
+  ].join('\n'),
+  'utf8'
+);
+process.env.GIT_CONFIG_GLOBAL = GLOBAL_GITCONFIG;
+process.env.GIT_CONFIG_NOSYSTEM = '1';
+process.env.LC_ALL = 'C';
+
+const HAS_GIT = spawnSync('git', ['--version'], { windowsHide: true }).status === 0;
+const needsGit = { skip: HAS_GIT ? false : 'git is not available' };
+const GIT_IDENTITY = ['-c', 'user.name=test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false'];
+
+function git(cwd, ...args) {
+  const res = spawnSync('git', [...GIT_IDENTITY, ...args], { cwd, encoding: 'utf8', windowsHide: true });
+  assert.equal(res.status, 0, `git ${args.join(' ')} failed in ${cwd}: ${res.stderr || res.error?.message}`);
+  return res.stdout.trim();
+}
+
+function write(dir, rel, text) {
+  const file = path.join(dir, rel);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, text, 'utf8');
+}
+
+const pkg = (version) => `${JSON.stringify({ version })}\n`;
+
+/**
+ * origin history (branch main):
+ *   v1  tag v1.0.0   base
+ *   v2               antigravity/cdp-bridge.mjs changed, NEW-IN-V2.md added   (daemon module)
+ *   v3  tip          src/engine-core.js + antigravity/runtime-bootstrap.js    (injected bundle only)
+ * `templates.vN` is what a clone taken while origin was at vN looks like; tests copy one.
+ */
+let fixture = null;
+function getFixture() {
+  if (fixture) return fixture;
+  // The upstream working repository doubles as `origin`: committing there is "a push to GitHub".
+  const origin = path.join(WORK, 'origin');
+  const templates = {};
+  // Spawning git is slow on Windows, so a template is the origin repository copied with plain fs
+  // calls plus the three things `git clone` would have added: remote, upstream and tracking ref.
+  const cloneConfig = [
+    '[remote "origin"]',
+    `\turl = "${origin.replace(/\\/g, '/').replace(/"/g, '\\"')}"`,
+    '\tfetch = +refs/heads/*:refs/remotes/origin/*',
+    '[branch "main"]',
+    '\tremote = origin',
+    '\tmerge = refs/heads/main',
+    ''
+  ].join('\n');
+  const commit = (name, files) => {
+    for (const [rel, text] of Object.entries(files)) write(origin, rel, text);
+    git(origin, 'add', '-A');
+    git(origin, 'commit', '--quiet', '-m', name);
+    templates[name] = path.join(WORK, `template-${name}`);
+    fs.cpSync(origin, templates[name], { recursive: true });
+    fs.appendFileSync(path.join(templates[name], '.git', 'config'), cloneConfig, 'utf8');
+    git(templates[name], 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+  };
+
+  git(WORK, 'init', '--quiet', origin);
+  git(origin, 'symbolic-ref', 'HEAD', 'refs/heads/main');
+  commit('v1', {
+    'package.json': pkg('1.0.0'),
+    'README.md': 'v1\n',
+    'src/engine-core.js': '// v1\n',
+    'antigravity/runtime-bootstrap.js': '// v1\n',
+    'antigravity/cdp-bridge.mjs': '// v1\n'
+  });
+  git(origin, 'tag', 'v1.0.0');
+  commit('v2', {
+    'package.json': pkg('1.1.0'),
+    'antigravity/cdp-bridge.mjs': '// v2\n',
+    'NEW-IN-V2.md': 'added upstream in v2\n'
+  });
+  commit('v3', {
+    'package.json': pkg('1.2.0'),
+    'src/engine-core.js': '// v3\n',
+    'antigravity/runtime-bootstrap.js': '// v3\n'
+  });
+  const [v1, v2, v3] = git(origin, 'rev-parse', 'HEAD~2', 'HEAD~1', 'HEAD').split(/\r?\n/);
+  fixture = { origin, templates, shas: { v1, v2, v3 } };
+  return fixture;
+}
+
+let cloneSeq = 0;
+/** A private clone standing at origin's `at` commit; the directory name has a space, `&` and parentheses. */
+function cloneAt(at) {
+  const fx = getFixture();
+  const dir = path.join(WORK, `clone ${++cloneSeq} & (${at})`);
+  fs.cpSync(fx.templates[at], dir, { recursive: true });
+  return dir;
+}
+
+const head = (dir) => git(dir, 'rev-parse', 'HEAD');
+
+test.before(() => {
+  if (HAS_GIT) getFixture();
+});
+
+test.after(() => {
+  fs.rmSync(WORK, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
+
+test('untracked files do not mark the checkout dirty; tracked edits still do', needsGit, async () => {
+  const dir = cloneAt('v3');
+  assert.equal((await getLocalBuildInfo(dir)).dirty, false);
+
+  // What `npm install` leaves behind in a zero-dependency project, plus any stray local file
+  write(dir, 'package-lock.json', '{}\n');
+  write(dir, '.vscode/settings.json', '{}\n');
+  write(dir, 'notes.txt', 'local notes\n');
+  const untracked = await getLocalBuildInfo(dir);
+  assert.equal(untracked.isGitRepo, true);
+  assert.equal(untracked.dirty, false, 'untracked files must not block a fast-forward');
+
+  write(dir, 'README.md', 'local edit\n');
+  assert.equal((await getLocalBuildInfo(dir)).dirty, true, 'modified tracked files must still protect local edits');
+});
+
+test('applyUpdate fast-forwards a checkout that only has untracked files', needsGit, async () => {
+  const fx = getFixture();
+  const dir = cloneAt('v1');
+  write(dir, 'package-lock.json', '{}\n');
+  write(dir, 'my-exported-preset.json', '{"mine":true}\n');
+
+  const res = await applyUpdate(dir);
+  assert.equal(res.ok, true, res.message);
+  assert.equal(res.applied, true, res.message);
+  assert.equal(head(dir), fx.shas.v3);
+  assert.equal(fs.readFileSync(path.join(dir, 'my-exported-preset.json'), 'utf8'), '{"mine":true}\n');
+  assert.equal(fs.readFileSync(path.join(dir, 'package-lock.json'), 'utf8'), '{}\n');
+});
+
+test('applyUpdate refuses to overwrite an untracked file that the update adds', needsGit, async () => {
+  const fx = getFixture();
+  const dir = cloneAt('v1');
+  write(dir, 'NEW-IN-V2.md', 'my local file with the same name\n');
+
+  const res = await applyUpdate(dir);
+  assert.equal(res.applied, false);
+  assert.equal(res.ok, false, 'git refusing the fast-forward must surface as a failure');
+  assert.equal(res.needsDaemonRestart, false);
+  assert.match(res.message, /NEW-IN-V2\.md/, 'the message names the file that is in the way');
+  assert.equal(head(dir), fx.shas.v1);
+  assert.equal(fs.readFileSync(path.join(dir, 'NEW-IN-V2.md'), 'utf8'), 'my local file with the same name\n');
+});
+
+test('applyUpdate leaves a checkout with modified tracked files alone', needsGit, async () => {
+  const fx = getFixture();
+  const dir = cloneAt('v1');
+  write(dir, 'README.md', 'local edit\n');
+
+  const res = await applyUpdate(dir);
+  assert.equal(res.applied, false);
+  assert.equal(res.dirty, true);
+  assert.equal(res.needsDaemonRestart, false);
+  assert.match(res.message, /未提交變更/);
+  assert.equal(head(dir), fx.shas.v1);
+  assert.equal(fs.readFileSync(path.join(dir, 'README.md'), 'utf8'), 'local edit\n');
+});
