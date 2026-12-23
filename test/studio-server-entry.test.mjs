@@ -178,8 +178,9 @@ function fakeBridge() {
 
 test('the CDP bridge starts only once the port is bound, gets saved configs, and stops on close', async (t) => {
   const bridge = fakeBridge();
-  // A stand-in bridge object: enableCdp stays false, so the real bridge is never constructed.
-  const studio = studioFor(t, { cdpBridge: bridge });
+  // enableCdp stays false in every test, so the real bridge cannot be constructed whatever happens to
+  // the createBridge option.
+  const studio = studioFor(t, { createBridge: () => bridge });
   assert.equal(studio.cdpBridge, bridge);
   assert.deepEqual(bridge.calls, [], 'the bridge must not start before the server listens');
 
@@ -211,7 +212,7 @@ test('a server that cannot bind its port never starts the CDP bridge', async (t)
   t.after(() => new Promise((resolve) => blocker.close(resolve)));
 
   const bridge = fakeBridge();
-  const { server } = studioFor(t, { cdpBridge: bridge });
+  const { server } = studioFor(t, { createBridge: () => bridge });
   const err = await listen(server, port).then(
     () => null,
     (error) => error
@@ -232,4 +233,43 @@ test('isManagedSidecar: either variable of the Antigravity sidecar contract mark
   assert.equal(isManagedSidecar({ ANTIGRAVITY_SIDECAR_WEB_PORT: ' ', ANTIGRAVITY_SIDECAR_UI_TOKEN: '' }), false);
   assert.equal(isManagedSidecar({ ANTIGRAVITY_SIDECAR_WEB_PORT: '45123' }), true);
   assert.equal(isManagedSidecar({ ANTIGRAVITY_SIDECAR_UI_TOKEN: 'x' }), true);
+});
+
+test('the bridge receives the config path and the restart callback', (t) => {
+  const built = [];
+  const createBridge = (options) => {
+    built.push(options);
+    return fakeBridge();
+  };
+  const onRestartRequested = () => {};
+
+  assert.equal(studioFor(t, { onRestartRequested }).cdpBridge, null, 'no bridge unless asked for');
+
+  const configPath = scratchConfig(t);
+  studioFor(t, { configPath, createBridge, onRestartRequested });
+  assert.equal(built.length, 1);
+  assert.equal(built[0].configPath, configPath);
+  assert.equal(built[0].onRestartRequested, onRestartRequested, 'an update that needs a restart would go unnoticed');
+});
+
+test('an update that needs a restart ends a managed sidecar with a failure and only informs a terminal user', () => {
+  const run = (managed) => {
+    const calls = [];
+    studioModule.createRestartHandler({
+      managed,
+      stop: (code) => calls.push(['stop', code]),
+      logError: (line) => calls.push(['log', line])
+    })();
+    return calls;
+  };
+
+  // restart_policy "on-failure" starts the updated files again, but only after a non-zero exit.
+  const managed = run(true);
+  assert.deepEqual(managed.at(-1), ['stop', 1]);
+
+  // Nothing would bring a Studio started by hand back: it keeps running and says what to do.
+  const standalone = run(false);
+  assert.equal(standalone.length, 1);
+  assert.equal(standalone[0][0], 'log');
+  assert.match(standalone[0][1], /restart/i);
 });

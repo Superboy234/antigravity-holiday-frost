@@ -214,6 +214,29 @@ function sendJson(res, statusCode, payload) {
   sendBody(res, statusCode, 'application/json; charset=utf-8', JSON.stringify(payload));
 }
 
+/**
+ * Reads a text file again only when its mtime or size changed: an update (git pull) can replace
+ * engine-core.js while the server runs. When the file cannot be read, git being halfway through
+ * replacing it for example, the last good copy is returned.
+ */
+function createFileReader(filePath) {
+  let text = null;
+  let signature = '';
+  return () => {
+    try {
+      const { mtimeMs, size } = fs.statSync(filePath);
+      const current = `${mtimeMs}:${size}`;
+      if (current !== signature) {
+        text = fs.readFileSync(filePath, 'utf8');
+        signature = current;
+      }
+    } catch (err) {
+      if (text === null) throw err;
+    }
+    return text;
+  };
+}
+
 function renderStudioHtml({ csrfToken, isSidebar }) {
   const safeToken = String(csrfToken).replace(/["'<>]/g, '');
   const themesJson = JSON.stringify(Object.values(THEME_CATALOG));
@@ -722,7 +745,9 @@ export function createStudioServer({
   authToken = '',
   enableCdp = false,
   embedded = false,
-  cdpBridge: providedBridge = null,
+  createBridge = enableCdp ? createCdpBridge : null,
+  onRestartRequested = null,
+  enginePath = ENGINE_CORE_PATH,
   logError = (line) => console.error(line),
   errorLogIntervalMs = ERROR_LOG_INTERVAL_MS
 } = {}) {
@@ -746,10 +771,11 @@ export function createStudioServer({
   // The page carries its own write token, so one click in a hostile frame would be an authenticated save.
   // Antigravity legitimately frames it from an origin that is not known here: `embedded` sends no rule.
   const pageHeaders = embedded ? {} : { 'Content-Security-Policy': "frame-ancestors 'none'" };
-  const engineSrc = fs.readFileSync(ENGINE_CORE_PATH, 'utf8');
-  // `cdpBridge` lets a caller hand in the bridge object (tests use a stand-in); otherwise the real one
-  // is built only when enableCdp is set.
-  const cdpBridge = providedBridge || (enableCdp ? createCdpBridge({ configPath }) : null);
+  const readEngine = createFileReader(enginePath);
+  readEngine(); // a missing engine is a start-up failure, not a broken page later
+  // The real bridge is built only when enableCdp is set; tests pass their own `createBridge` instead.
+  // onRestartRequested is called when an in-app update replaced modules this process has loaded.
+  const cdpBridge = createBridge ? createBridge({ configPath, onRestartRequested }) : null;
 
   const server = http.createServer(async (req, res) => {
     const method = (req.method || 'GET').toUpperCase();
@@ -783,7 +809,7 @@ export function createStudioServer({
       }
 
       if (method === 'GET' && pathname === '/engine-core.js') {
-        sendBody(res, 200, 'application/javascript; charset=utf-8', engineSrc, { 'Cache-Control': 'no-cache' });
+        sendBody(res, 200, 'application/javascript; charset=utf-8', readEngine(), { 'Cache-Control': 'no-cache' });
         return;
       }
 
@@ -962,6 +988,22 @@ export function closeStudioServer(server) {
   });
 }
 
+/**
+ * What to do when an in-app update replaced modules this process has already loaded. Under Antigravity
+ * a non-zero exit makes restart_policy "on-failure" start the new files. Nothing would bring a Studio
+ * started in a terminal back, so that one keeps running and says what is needed.
+ */
+export function createRestartHandler({ managed, stop, logError = (line) => console.error(line) }) {
+  return () => {
+    if (managed) {
+      logError('[sidecar] update installed: exiting so that Antigravity starts the new version');
+      stop(1);
+      return;
+    }
+    logError('[sidecar] update installed: restart the Studio to finish loading the new version');
+  };
+}
+
 const isEntrypoint = process.argv[1] && path.resolve(process.argv[1]) === __filename;
 if (isEntrypoint) {
   const argv = process.argv.slice(2);
@@ -974,26 +1016,28 @@ if (isEntrypoint) {
   }
   const envToken = (process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN || '').trim();
   const enableCdp = argv.includes('--with-cdp') || process.env.AG_HOLIDAY_FROST_WITH_CDP === '1';
+  const managed = isManagedSidecar(process.env);
+  let shuttingDown = false;
+  const stop = (exitCode) => {
+    if (shuttingDown) process.exit(exitCode); // a second Ctrl+C never waits
+    shuttingDown = true;
+    setTimeout(() => process.exit(exitCode), 2000).unref(); // last resort if closing stalls
+    closeStudioServer(server).then(() => process.exit(exitCode)); // 'close' also stops the CDP bridge
+  };
   const { server } = createStudioServer({
     authToken: envToken,
     enableCdp,
-    embedded: isManagedSidecar(process.env)
+    embedded: managed,
+    onRestartRequested: createRestartHandler({ managed, stop })
   });
-  let shuttingDown = false;
-  const shutdown = () => {
-    if (shuttingDown) process.exit(0); // a second Ctrl+C never waits
-    shuttingDown = true;
-    setTimeout(() => process.exit(0), 2000).unref(); // last resort if closing stalls
-    closeStudioServer(server).then(() => process.exit(0)); // 'close' also stops the CDP bridge
-  };
   // A failed bind (port taken, not permitted) is one clear line and a non-zero exit, so that
   // restart_policy "on-failure" still applies; the bridge has not been started at this point.
   server.on('error', (err) => {
     console.error(`[sidecar] ${describeListenError(err, port)}`);
     process.exit(1);
   });
-  process.on('SIGINT', shutdown);
-  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', () => stop(0));
+  process.on('SIGTERM', () => stop(0));
   process.on('unhandledRejection', () => {});
   server.listen(port, LOOPBACK_HOST, () => {
     const addr = server.address();

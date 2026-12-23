@@ -516,3 +516,25 @@ test('a standalone Studio page cannot be framed; the one embedded by Antigravity
   assert.equal(page.headers['content-security-policy'], undefined);
   assert.equal(page.headers['x-frame-options'], undefined);
 });
+
+test('GET /engine-core.js follows the file on disk and survives a moment without it', async (t) => {
+  const enginePath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ag-hf-studio-engine-')), 'engine-core.js');
+  t.after(() => fs.rmSync(path.dirname(enginePath), { recursive: true, force: true }));
+  fs.writeFileSync(enginePath, '/* engine one */', 'utf8');
+  const { port } = await startStudio(t, { enginePath });
+  const engine = () => rawRequest(port, { pathName: '/engine-core.js' });
+  assert.equal((await engine()).text, '/* engine one */');
+
+  // What `git pull` from the in-app updater does while the Studio keeps running.
+  fs.writeFileSync(enginePath, '/* engine two, updated */', 'utf8');
+  assert.equal((await engine()).text, '/* engine two, updated */', 'still serves the engine read at startup');
+
+  // git replaces a file by deleting and recreating it: a request in between gets the last good copy.
+  fs.rmSync(enginePath);
+  const between = await engine();
+  assert.equal(between.status, 200);
+  assert.equal(between.text, '/* engine two, updated */');
+
+  fs.writeFileSync(enginePath, '/* engine three */', 'utf8');
+  assert.equal((await engine()).text, '/* engine three */');
+});
