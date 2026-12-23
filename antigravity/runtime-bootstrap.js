@@ -23,6 +23,7 @@
   const SETTINGS_NAV_TESTID = 'settings-nav-item-HolidayFrost';
   const SETTINGS_PANE_ID = 'ag-hf-settings-pane';
   const POPOVER_ID = 'ag-hf-quick-menu';
+  const SAVE_INTERVAL_MS = 200;
 
   const INITIAL_BOOT_CONFIG = globalScope.__AG_HOLIDAY_FROST_BOOT_CONFIG__ || null;
   const INITIAL_META =
@@ -107,6 +108,8 @@
   let scanTimer = null;
   let themeTimer = null;
   let contextTimer = null;
+  let saveTimer = null;
+  let unsavedPatch = null; // local changes the host has not been told about yet
   let removeQuickMenuListener = null;
   let domObserver = null;
   let attrObserver = null;
@@ -207,7 +210,7 @@
     const selectArrowDark =
       'url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 width=%2712%27 height=%2712%27 viewBox=%270 0 12 12%27 fill=%27none%27 stroke=%27%23a1a1aa%27 stroke-width=%271.6%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27%3E%3Cpath d=%27M3 4.5l3 3 3-3%27/%3E%3C/svg%3E")';
 
-    style.textContent = `
+    const cssText = `
 ${hideNative}
 ${alignNativeSnowOnCodex}
 
@@ -964,6 +967,8 @@ ${alignNativeSnowOnCodex}
   background: var(--border, rgba(148, 163, 184, 0.18));
 }
 `;
+    // Assigning identical text still makes the browser drop and re-parse the whole sheet and restyle.
+    if (style.textContent !== cssText) style.textContent = cssText;
   }
 
   function destroyPreviewController() {
@@ -993,15 +998,55 @@ ${alignNativeSnowOnCodex}
     previewController.refreshTheme();
   }
 
-  function persistConfig(nextPartial, pushToHost = true, rerenderControls = true) {
-    config = CORE.normalizeConfig({ ...config, ...(nextPartial || {}) });
+  function writeSave() {
+    unsavedPatch = null;
+    const json = JSON.stringify(config);
     try {
-      globalScope.localStorage?.setItem(STORAGE_KEY, JSON.stringify(config));
+      globalScope.localStorage?.setItem(STORAGE_KEY, json);
     } catch {}
-
-    if (pushToHost && typeof globalScope.__agHolidayFrostSaveConfig === 'function') {
+    if (typeof globalScope.__agHolidayFrostSaveConfig === 'function') {
       try {
-        globalScope.__agHolidayFrostSaveConfig(JSON.stringify(config));
+        globalScope.__agHolidayFrostSaveConfig(json);
+      } catch {}
+    }
+  }
+
+  function flushPendingSave() {
+    if (saveTimer !== null) {
+      window.clearTimeout(saveTimer);
+      saveTimer = null;
+    }
+    if (unsavedPatch) writeSave();
+  }
+
+  /**
+   * Save now, then at most once per SAVE_INTERVAL_MS while changes keep coming. Dragging a slider or a
+   * colour picker fires an input event per pointer move, and every save is a CDP round trip plus a file
+   * write on the host. The last value is always sent.
+   */
+  function saveLocalChange(patch) {
+    unsavedPatch = { ...unsavedPatch, ...patch };
+    if (saveTimer !== null) return;
+    writeSave();
+    const onSlot = () => {
+      saveTimer = null;
+      if (!unsavedPatch) return;
+      writeSave();
+      saveTimer = window.setTimeout(onSlot, SAVE_INTERVAL_MS);
+    };
+    saveTimer = window.setTimeout(onSlot, SAVE_INTERVAL_MS);
+  }
+
+  function persistConfig(nextPartial, pushToHost = true, rerenderControls = true) {
+    // A push from the host may predate a local change that is still waiting for its save slot; the local
+    // change is newer, so it stays on top.
+    const patch = pushToHost ? nextPartial : { ...nextPartial, ...unsavedPatch };
+    config = CORE.normalizeConfig({ ...config, ...(patch || {}) });
+    if (pushToHost) {
+      saveLocalChange(nextPartial);
+    } else {
+      try {
+        globalScope.localStorage?.setItem(STORAGE_KEY, JSON.stringify(config));
       } catch {}
     }
 
@@ -2494,6 +2539,7 @@ ${alignNativeSnowOnCodex}
     },
     destroy() {
       if (disposed) return;
+      flushPendingSave();
       disposed = true;
       for (const [, entry] of pendingActions.entries()) {
         window.clearTimeout(entry.timer);

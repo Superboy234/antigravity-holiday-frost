@@ -340,6 +340,69 @@ function toggleFromQuickMenu(env, composer) {
   env.document.getElementById('ag-hf-quick-menu').querySelector('button').click();
 }
 
+/** Count assignments to the runtime stylesheet's text. */
+function watchStylesheetWrites(env) {
+  const styleEl = env.document.getElementById('ag-hf-runtime-style');
+  let css = styleEl.textContent;
+  const state = { writes: 0 };
+  Object.defineProperty(styleEl, 'textContent', {
+    configurable: true,
+    get: () => css,
+    set: (value) => {
+      state.writes++;
+      css = value;
+    }
+  });
+  return state;
+}
+
+test('a burst of local changes is saved to the host at a bounded rate and the last value always arrives', (t) => {
+  const env = setupDom(t);
+  const composer = env.createComposer();
+  const saves = [];
+  const runtime = injectRuntime({ onSave: (json) => saves.push(JSON.parse(json)) });
+
+  toggleFromQuickMenu(env, composer);
+  assert.equal(saves.length, 1, 'a single change is saved immediately');
+  assert.equal(saves[0].enabled, false);
+
+  // What a slider or colour-picker drag does: many changes in quick succession.
+  for (let i = 0; i < 9; i++) toggleFromQuickMenu(env, composer);
+  assert.equal(saves.length, 1, 'the burst is not written through once per event');
+  env.advance(250);
+  assert.equal(saves.length, 2, 'one trailing save follows');
+  assert.equal(saves.at(-1).enabled, runtime.getConfig().enabled, 'and it carries the final state');
+  env.advance(2000);
+  assert.equal(saves.length, 2, 'nothing else is sent afterwards');
+
+  // A change still waiting for its slot is flushed when the runtime is torn down (hot reload).
+  toggleFromQuickMenu(env, composer);
+  toggleFromQuickMenu(env, composer);
+  const expected = runtime.getConfig().enabled;
+  assert.equal(saves.length, 3);
+  runtime.destroy();
+  assert.equal(saves.length, 4, 'destroy() flushes the pending save');
+  assert.equal(saves.at(-1).enabled, expected);
+  assert.deepEqual(env.pending(), IDLE);
+});
+
+test('the runtime stylesheet is only rewritten when its text actually changes', (t) => {
+  const env = setupDom(t);
+  const composer = env.createComposer();
+  const runtime = injectRuntime();
+  const sheet = watchStylesheetWrites(env);
+
+  for (let i = 0; i < 10; i++) toggleFromQuickMenu(env, composer);
+  runtime.updateConfig({ fallSpeed: 1.4 });
+  runtime.updateConfig({ snowDensity: 1.3 });
+  assert.equal(sheet.writes, 0, 'config changes that do not affect the CSS leave the ~21 KB stylesheet alone (was 12 rewrites)');
+
+  runtime.updateConfig({ enabled: true, nativeBehavior: 'replace' });
+  assert.equal(sheet.writes, 1, "'replace' adds the rule that hides the official overlay");
+  runtime.updateConfig({ nativeBehavior: 'replace', fallSpeed: 0.8 });
+  assert.equal(sheet.writes, 1);
+});
+
 test('closing the quick menu from one of its items leaves no listener behind', (t) => {
   const env = setupDom(t);
   const composer = env.createComposer();
@@ -354,4 +417,24 @@ test('closing the quick menu from one of its items leaves no listener behind', (
   toggleFromQuickMenu(env, composer);
   runtime.destroy();
   assert.equal(env.window.listenerCount(), 0);
+});
+
+test('a host push that arrives while a local change is waiting to be saved does not undo that change', (t) => {
+  const env = setupDom(t);
+  const composer = env.createComposer();
+  const saves = [];
+  const runtime = injectRuntime({ onSave: (json) => saves.push(JSON.parse(json)) });
+
+  toggleFromQuickMenu(env, composer); // saved at once: enabled = false
+  toggleFromQuickMenu(env, composer); // pending: enabled = true
+  runtime.updateConfig({ ...saves[0], fallSpeed: 1.5 }); // the host re-broadcasts the older file content
+  assert.equal(runtime.getConfig().enabled, true, 'the newer local value wins');
+  assert.equal(runtime.getConfig().fallSpeed, 1.5, 'unrelated fields from the host are applied');
+
+  env.advance(250);
+  assert.equal(saves.at(-1).enabled, true);
+  assert.equal(saves.at(-1).fallSpeed, 1.5);
+
+  runtime.updateConfig({ enabled: false }); // nothing pending any more: the host is authoritative again
+  assert.equal(runtime.getConfig().enabled, false);
 });
