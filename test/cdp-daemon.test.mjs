@@ -62,3 +62,222 @@ test('importing the daemon module from another entry point does not run it', () 
   assert.equal(typeof daemon.PID_FILE_PATH, 'string');
   assert.equal(daemon.isMainModule(process.argv[1], new URL('../antigravity/cdp-daemon.mjs', import.meta.url)), false);
 });
+
+// --- cdp-3: single-instance guard --------------------------------------------------------------------
+
+const OWN_PID = 4242;
+const OTHER_PID = 5151;
+
+/** Fake process table: which pids are alive and which of them are frost daemons. */
+function fakeProcesses({ alive = [], daemons = [] } = {}) {
+  const calls = { isAlive: [], isDaemon: [], sleepSync: [] };
+  return {
+    calls,
+    options: (pid = OWN_PID) => ({
+      pid,
+      isAlive: (p) => {
+        calls.isAlive.push(p);
+        return alive.includes(p);
+      },
+      isDaemon: (p) => {
+        calls.isDaemon.push(p);
+        return daemons.includes(p);
+      },
+      sleepSync: (ms) => calls.sleepSync.push(ms)
+    })
+  };
+}
+
+test('acquirePidLock creates the pid file when none exists and releasePidLock removes it', (t) => {
+  const pidFile = path.join(makeTempDir(t), 'nested', 'holiday-frost-daemon.pid');
+  const procs = fakeProcesses();
+
+  assert.deepEqual(daemon.acquirePidLock(pidFile, procs.options()), { acquired: true, holderPid: OWN_PID });
+  assert.equal(fs.readFileSync(pidFile, 'utf8'), String(OWN_PID), 'a bare pid, the format install.mjs parses');
+  assert.equal(daemon.readPidFile(pidFile), OWN_PID);
+
+  assert.equal(daemon.releasePidLock(pidFile, { pid: OWN_PID }), true);
+  assert.equal(fs.existsSync(pidFile), false);
+  assert.equal(daemon.releasePidLock(pidFile, { pid: OWN_PID }), false, 'releasing twice is harmless');
+});
+
+test('acquirePidLock refuses while the recorded pid is a live frost daemon and leaves its file untouched', (t) => {
+  const pidFile = path.join(makeTempDir(t), 'daemon.pid');
+  fs.writeFileSync(pidFile, `${OTHER_PID}\n`, 'utf8');
+  const procs = fakeProcesses({ alive: [OTHER_PID], daemons: [OTHER_PID] });
+
+  assert.deepEqual(daemon.acquirePidLock(pidFile, procs.options()), { acquired: false, holderPid: OTHER_PID });
+  assert.equal(fs.readFileSync(pidFile, 'utf8'), `${OTHER_PID}\n`);
+
+  // The loser must not be able to delete the winner's file on its way out (the old behaviour:
+  // overwrite on start, then unlink on exit, leaving the first daemon untracked)
+  assert.equal(daemon.releasePidLock(pidFile, { pid: OWN_PID }), false);
+  assert.equal(fs.readFileSync(pidFile, 'utf8'), `${OTHER_PID}\n`);
+});
+
+test('acquirePidLock takes over a stale pid file: dead pid, recycled pid, garbage, or its own pid', (t) => {
+  const dir = makeTempDir(t);
+
+  const dead = path.join(dir, 'dead.pid');
+  fs.writeFileSync(dead, String(OTHER_PID), 'utf8');
+  assert.equal(daemon.acquirePidLock(dead, fakeProcesses().options()).acquired, true);
+  assert.equal(daemon.readPidFile(dead), OWN_PID);
+
+  // After a reboot the old pid is often alive again as some unrelated program
+  const recycled = path.join(dir, 'recycled.pid');
+  fs.writeFileSync(recycled, String(OTHER_PID), 'utf8');
+  const recycledProcs = fakeProcesses({ alive: [OTHER_PID], daemons: [] });
+  assert.equal(daemon.acquirePidLock(recycled, recycledProcs.options()).acquired, true);
+  assert.equal(daemon.readPidFile(recycled), OWN_PID);
+  assert.deepEqual(recycledProcs.calls.isDaemon, [OTHER_PID]);
+
+  // Unreadable content gets one short re-read (another instance may be between create and write)
+  const garbage = path.join(dir, 'garbage.pid');
+  fs.writeFileSync(garbage, 'not-a-pid', 'utf8');
+  const garbageProcs = fakeProcesses();
+  assert.equal(daemon.acquirePidLock(garbage, garbageProcs.options()).acquired, true);
+  assert.equal(daemon.readPidFile(garbage), OWN_PID);
+  assert.equal(garbageProcs.calls.sleepSync.length, 1);
+
+  // The pid in the file is ours: left over from a previous boot, the OS handed us the same number
+  const own = path.join(dir, 'own.pid');
+  fs.writeFileSync(own, String(OWN_PID), 'utf8');
+  const ownProcs = fakeProcesses({ alive: [OWN_PID], daemons: [OWN_PID] });
+  assert.equal(daemon.acquirePidLock(own, ownProcs.options()).acquired, true);
+  assert.deepEqual(ownProcs.calls.isAlive, [], 'never asks whether "the other daemon" (itself) is alive');
+});
+
+test('startDaemon starts the bridge only for the instance that owns the pid file', (t) => {
+  const pidFile = path.join(makeTempDir(t), 'daemon.pid');
+  const makeBridge = () => ({ started: 0, start() { this.started += 1; } });
+  const logs = [];
+
+  // First daemon
+  const first = makeBridge();
+  const procs = fakeProcesses({ alive: [OTHER_PID], daemons: [OTHER_PID] });
+  const runFirst = daemon.startDaemon({ bridge: first, pidFile, lockOptions: procs.options(OTHER_PID) });
+  assert.equal(runFirst.started, true);
+  assert.equal(first.started, 1);
+  assert.equal(daemon.readPidFile(pidFile), OTHER_PID);
+
+  // Second daemon (e.g. `npm start` next to the autostart one): must not start, overwrite or delete
+  const second = makeBridge();
+  const runSecond = daemon.startDaemon({ bridge: second, pidFile, log: (m) => logs.push(m), lockOptions: procs.options(OWN_PID) });
+  assert.equal(runSecond.started, false);
+  assert.equal(runSecond.holderPid, OTHER_PID);
+  assert.equal(second.started, 0);
+  assert.match(logs.join('\n'), new RegExp(`already running \\(PID ${OTHER_PID}\\)`));
+  runSecond.release(); // what its exit path calls
+  assert.equal(daemon.readPidFile(pidFile), OTHER_PID, 'the running daemon stays tracked');
+
+  runFirst.release();
+  assert.equal(fs.existsSync(pidFile), false);
+});
+
+test('startDaemon still runs when the pid file cannot be written at all', (t) => {
+  const dir = makeTempDir(t);
+  const blocker = path.join(dir, 'not-a-directory');
+  fs.writeFileSync(blocker, 'x', 'utf8');
+  const bridge = { started: 0, start() { this.started += 1; } };
+  const run = daemon.startDaemon({ bridge, pidFile: path.join(blocker, 'daemon.pid'), lockOptions: fakeProcesses().options() });
+  assert.equal(run.started, true, 'same as before: an unwritable pid file does not stop the daemon');
+  assert.equal(bridge.started, 1);
+  run.release();
+});
+
+test('readProcessCommandLine asks the platform for the command line and tolerates failures', () => {
+  const runs = [];
+  const run = (answer) => (command, args) => {
+    runs.push([command, ...args]);
+    return answer;
+  };
+
+  assert.equal(
+    daemon.readProcessCommandLine(4242, {
+      platform: 'win32',
+      run: run({ status: 0, stdout: '"C:\\node\\node.exe" "C:\\repo\\antigravity\\cdp-daemon.mjs" --quiet\r\n' })
+    }),
+    '"C:\\node\\node.exe" "C:\\repo\\antigravity\\cdp-daemon.mjs" --quiet'
+  );
+  assert.equal(runs[0][0], 'powershell.exe');
+  assert.match(runs[0].join(' '), /ProcessId = 4242/);
+
+  assert.equal(
+    daemon.readProcessCommandLine(4242, {
+      platform: 'linux',
+      readFile: (file) => {
+        assert.equal(file, '/proc/4242/cmdline');
+        return '/usr/bin/node\0/home/u/frost/antigravity/cdp-daemon.mjs\0--quiet\0';
+      },
+      run: () => assert.fail('ps is not needed when /proc answers')
+    }),
+    '/usr/bin/node /home/u/frost/antigravity/cdp-daemon.mjs --quiet'
+  );
+
+  runs.length = 0;
+  assert.equal(
+    daemon.readProcessCommandLine(4242, { platform: 'darwin', run: run({ status: 0, stdout: 'node /x/cdp-daemon.mjs\n' }) }),
+    'node /x/cdp-daemon.mjs'
+  );
+  assert.deepEqual(runs[0], ['ps', '-p', '4242', '-o', 'args=']);
+
+  // Unknown is null, never a throw: denied query, missing tool, empty answer, nonsense pid
+  assert.equal(daemon.readProcessCommandLine(4242, { platform: 'win32', run: run({ status: 1, stdout: '' }) }), null);
+  assert.equal(daemon.readProcessCommandLine(4242, { platform: 'darwin', run: run({ status: 0, stdout: '  \n' }) }), null);
+  assert.equal(
+    daemon.readProcessCommandLine(4242, {
+      platform: 'darwin',
+      run: () => {
+        throw new Error('ENOENT');
+      }
+    }),
+    null
+  );
+  assert.equal(daemon.readProcessCommandLine('4242; rm -rf', { platform: 'darwin', run: () => assert.fail('must not run') }), null);
+});
+
+test('isFrostDaemonCommandLine matches the daemon script and nothing that merely looks similar', () => {
+  assert.equal(daemon.isFrostDaemonCommandLine('"C:\\Program Files\\nodejs\\node.exe" "C:\\Repo\\Antigravity\\CDP-Daemon.mjs" --quiet'), true);
+  assert.equal(daemon.isFrostDaemonCommandLine('/usr/bin/node /home/u/frost/antigravity/cdp-daemon.mjs --quiet'), true);
+  assert.equal(daemon.isFrostDaemonCommandLine('node --test test/cdp-daemon.test.mjs'), false);
+  assert.equal(daemon.isFrostDaemonCommandLine('node antigravity/install.mjs status'), false);
+  assert.equal(daemon.isFrostDaemonCommandLine('chrome.exe --type=renderer'), false);
+  assert.equal(daemon.isFrostDaemonCommandLine(''), false);
+  assert.equal(daemon.isFrostDaemonCommandLine(null), false);
+});
+
+test('the real process queries answer for this very process without throwing', (t) => {
+  assert.equal(daemon.isPidAlive(process.pid), true);
+  if (process.platform === 'win32') {
+    // The Windows query starts PowerShell + CIM (several seconds): exercised through the fake above
+    t.diagnostic('real command-line query skipped on win32');
+  } else {
+    const commandLine = daemon.readProcessCommandLine(process.pid);
+    assert.ok(commandLine === null || typeof commandLine === 'string');
+    // This test process is a node process, but it is not the daemon
+    assert.equal(daemon.isFrostDaemonCommandLine(commandLine), false);
+  }
+  assert.equal(daemon.isPidAlive(0), false);
+  assert.equal(daemon.isPidAlive(Number.NaN), false);
+});
+
+test('a service-managed loser stands by until the holder exits instead of exiting into a relaunch loop', async () => {
+  assert.equal(daemon.getServiceManager({ XPC_SERVICE_NAME: 'com.antigravity.holiday-frost' }, 77), 'launchd');
+  assert.equal(daemon.getServiceManager({ INVOCATION_ID: 'abc', SYSTEMD_EXEC_PID: '77' }, 77), 'systemd');
+  // Inherited from a terminal that is itself a systemd/launchd job: not our supervisor
+  assert.equal(daemon.getServiceManager({ INVOCATION_ID: 'abc', SYSTEMD_EXEC_PID: '12' }, 77), null);
+  assert.equal(daemon.getServiceManager({ INVOCATION_ID: 'abc' }, 77), null);
+  assert.equal(daemon.getServiceManager({ XPC_SERVICE_NAME: 'application.com.apple.Terminal.1' }, 77), null);
+  assert.equal(daemon.getServiceManager({ XPC_SERVICE_NAME: '0' }, 77), null);
+  assert.equal(daemon.getServiceManager({}, 77), null);
+
+  let polls = 0;
+  const sleeps = [];
+  await daemon.waitForPidExit(OTHER_PID, {
+    isAlive: () => ++polls < 4,
+    sleep: async (ms) => sleeps.push(ms),
+    intervalMs: 10000
+  });
+  assert.equal(polls, 4);
+  assert.deepEqual(sleeps, [10000, 10000, 10000]);
+});
