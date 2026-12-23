@@ -285,6 +285,20 @@ test("nativeBehavior 'yield' leaves a composer to the native effect and takes ov
   assert.equal(floatingButtons(env).length, 0);
 });
 
+test('a theme picked with the button brings its own corner style', (t) => {
+  const env = setup(t);
+  env.createComposer();
+  runUserscript(env);
+  env.settle(SYNC_SETTLE_MS);
+  const [fab] = floatingButtons(env);
+  const { THEMES } = globalThis.__AG_HOLIDAY_FROST_CORE__;
+  for (let i = 1; i <= THEME_IDS.length; i++) {
+    const id = THEME_IDS[i % THEME_IDS.length];
+    fab.dispatchEvent({ type: 'click', shiftKey: false });
+    assert.deepEqual([storedConfig().theme, storedConfig().cornerStyle], [id, THEMES[id].cornerStyle || 'frost-ferns']);
+  }
+});
+
 test('button actions on other composers never un-yield a composer that shows the native effect', (t) => {
   const env = setup(t);
   const native = env.createComposer();

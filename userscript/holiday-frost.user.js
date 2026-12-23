@@ -57,6 +57,12 @@
     }
   }
 
+  /** Next theme in the list, with the corner style that belongs to it. */
+  function nextTheme() {
+    const theme = THEMES[(THEMES.indexOf(cfg.theme) + 1) % THEMES.length];
+    saveConfig({ theme, cornerStyle: CORE.THEMES[theme].cornerStyle || 'frost-ferns', enabled: true });
+  }
+
   // Antigravity's collapsed floating pill reuses the composer classes for a button that opens the composer.
   // It has no editor of its own and the official effect never decorates it (same rule as the in-app runtime).
   const NON_COMPOSER_SELECTOR =
@@ -135,10 +141,7 @@
         inputEl: input,
         config: cfg,
         onDismiss: () => saveConfig({ enabled: false }),
-        onOpenSettings: () => {
-          const nextIdx = (THEMES.indexOf(cfg.theme) + 1) % THEMES.length;
-          saveConfig({ theme: THEMES[nextIdx], enabled: true });
-        }
+        onOpenSettings: nextTheme
       });
       attached.set(card, { ctrl, outer, input });
     }
@@ -163,8 +166,7 @@
       saveConfig({ enabled: !cfg.enabled });
       return;
     }
-    const nextIdx = (THEMES.indexOf(cfg.theme) + 1) % THEMES.length;
-    saveConfig({ theme: THEMES[nextIdx], enabled: true });
+    nextTheme();
   };
 
   function createFab() {
