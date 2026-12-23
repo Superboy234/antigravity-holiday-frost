@@ -196,14 +196,21 @@ export function sanitizeConfigPatch(body) {
   return { patch, rejected };
 }
 
-function sendJson(res, statusCode, payload) {
-  const body = JSON.stringify(payload);
+/** Every response is written here, so all of them carry the same headers. */
+function sendBody(res, statusCode, contentType, body, extraHeaders = {}) {
   res.writeHead(statusCode, {
-    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Type': contentType,
+    // The declared type is final: a browser must not guess a JSON or error body into HTML or script.
+    'X-Content-Type-Options': 'nosniff',
     'Cache-Control': 'no-store',
+    ...extraHeaders,
     'Content-Length': Buffer.byteLength(body)
   });
   res.end(body);
+}
+
+function sendJson(res, statusCode, payload) {
+  sendBody(res, statusCode, 'application/json; charset=utf-8', JSON.stringify(payload));
 }
 
 function renderStudioHtml({ csrfToken, isSidebar }) {
@@ -760,22 +767,12 @@ export function createStudioServer({
       if (method === 'GET' && pathname === '/') {
         const isSidebar = url.searchParams.get('view') === 'sidebar';
         const html = renderStudioHtml({ csrfToken: token, isSidebar });
-        res.writeHead(200, {
-          'Content-Type': 'text/html; charset=utf-8',
-          'Cache-Control': 'no-store',
-          'Content-Length': Buffer.byteLength(html)
-        });
-        res.end(html);
+        sendBody(res, 200, 'text/html; charset=utf-8', html);
         return;
       }
 
       if (method === 'GET' && pathname === '/engine-core.js') {
-        res.writeHead(200, {
-          'Content-Type': 'application/javascript; charset=utf-8',
-          'Cache-Control': 'no-cache',
-          'Content-Length': Buffer.byteLength(engineSrc)
-        });
-        res.end(engineSrc);
+        sendBody(res, 200, 'application/javascript; charset=utf-8', engineSrc, { 'Cache-Control': 'no-cache' });
         return;
       }
 

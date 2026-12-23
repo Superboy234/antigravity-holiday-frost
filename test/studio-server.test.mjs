@@ -478,3 +478,24 @@ test('suppressed failures are counted in the next log line', async (t) => {
   assert.equal(logged.length, 2);
   assert.match(logged[1], /2 more since the last report/);
 });
+
+test('every response forbids MIME sniffing', async (t) => {
+  const { port } = await startStudio(t);
+  const responses = {
+    'GET /': await rawRequest(port),
+    'GET /?view=sidebar': await rawRequest(port, { pathName: '/?view=sidebar' }),
+    'GET /engine-core.js': await rawRequest(port, { pathName: '/engine-core.js' }),
+    'GET /api/config': await rawRequest(port, { pathName: '/api/config' }),
+    'GET /missing (404)': await rawRequest(port, { pathName: '/missing' }),
+    'GET / foreign Host (403)': await rawRequest(port, { headers: { Host: 'attacker.example' } }),
+    'POST /api/config (200)': await postConfig(port, { snowDensity: 1.1 }),
+    'POST /api/config (400)': await postConfig(port, '[1]')
+  };
+  for (const [label, res] of Object.entries(responses)) {
+    assert.equal(res.headers['x-content-type-options'], 'nosniff', label);
+  }
+  // The declared types are the ones a browser must stick to.
+  assert.match(responses['GET /'].headers['content-type'], /^text\/html; charset=utf-8$/);
+  assert.match(responses['GET /engine-core.js'].headers['content-type'], /^application\/javascript; charset=utf-8$/);
+  assert.match(responses['GET /api/config'].headers['content-type'], /^application\/json; charset=utf-8$/);
+});
