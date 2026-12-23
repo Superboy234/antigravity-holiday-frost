@@ -115,6 +115,7 @@ export class CdpTargetSession {
     // Set by the bridge. portTrust: 'explicit' | 'app' | 'default' (see discoverCandidatePorts)
     this.port = null;
     this.portTrust = null;
+    this.injectedAt = null; // ISO time of the last successful boot in this window
     this._onSaveConfig = onSaveConfig;
     this._onAction = onAction;
     this._onClosed = onClosed;
@@ -412,6 +413,7 @@ export function createCdpBridge({
   probe: probeTargets = probeActiveTargets,
   WebSocketImpl = null,
   getBuildInfo = getLocalBuildInfo,
+  daemonStartedAt = new Date().toISOString(), // start of the host process, for display
   updater = { checkForUpdates, applyUpdate }
 } = {}) {
   const HEALTH_PROBE_TIMEOUT_MS = 2500;
@@ -431,6 +433,8 @@ export function createCdpBridge({
   let queuedReload = null; // { reason, promise, resolve }: at most one follow-up pass waits for the running one
   let stopped = false;
   let hotReloadCount = 0;
+  let hotReloadedAt = null; // ISO time of the last hot reload; null until there was one
+  let lastInjectedAt = null; // ISO time of the last successful injection into any window
   let cachedBuildMeta = null;
   const sessions = new Map();
   const injectChains = new WeakMap(); // session -> its latest injection; the next one waits for it
@@ -503,7 +507,10 @@ export function createCdpBridge({
           const { lastReloadReason: _dropped, ...rest } = cachedBuildMeta || (await refreshBuildMeta());
           bootMeta = rest;
         }
-        await sess.inject(buildInjectedBundle(currentConfig, bootMeta));
+        const injectedAt = new Date().toISOString();
+        await sess.inject(buildInjectedBundle(currentConfig, { ...bootMeta, injectedAt }));
+        sess.injectedAt = injectedAt;
+        lastInjectedAt = injectedAt;
       } catch (err) {
         // Dropped on purpose meanwhile (navigated away, bridge stopped): not a failure
         if (stopped || sess.revoked) return false;
@@ -585,12 +592,17 @@ export function createCdpBridge({
     return repaired;
   }
 
+  /**
+   * What the UI shows about the running build. Three different times, all ISO strings: daemonStartedAt,
+   * hotReloadedAt (null until a hot reload happened) and, per window, injectedAt (this boot).
+   */
   async function refreshBuildMeta() {
     const info = await getBuildInfo();
     cachedBuildMeta = {
       ...info,
       hotReloadCount,
-      hotReloadedAt: new Date().toISOString()
+      hotReloadedAt,
+      daemonStartedAt
     };
     return cachedBuildMeta;
   }
@@ -647,6 +659,7 @@ export function createCdpBridge({
     lastConfigSig = getConfigMtimeSignature(configPath);
     lastSourceSig = getSourceBundleSignature();
     hotReloadCount += 1;
+    hotReloadedAt = new Date().toISOString();
     const meta = await refreshBuildMeta();
     meta.lastReloadReason = reason;
     if (sessions.size === 0) return 0;
@@ -689,12 +702,13 @@ export function createCdpBridge({
     try {
       if (action === 'getMeta') {
         const meta = await refreshBuildMeta();
-        await reply({ ok: true, meta });
+        await reply({ ok: true, meta: { ...meta, injectedAt: sessions.get(sourceTargetId)?.injectedAt ?? null } });
         return;
       }
       if (action === 'hotReload') {
         const count = await hotReloadAll('manual');
-        const meta = cachedBuildMeta || (await refreshBuildMeta());
+        const cached = cachedBuildMeta || (await refreshBuildMeta());
+        const meta = { ...cached, injectedAt: sessions.get(sourceTargetId)?.injectedAt ?? null };
         await reply({ ok: true, count, meta, message: `已完成熱重載 (#${meta.hotReloadCount})` });
         return;
       }
@@ -975,6 +989,8 @@ export function createCdpBridge({
       source: activeSource,
       connectedTargets: sessions.size,
       hotReloadCount,
+      hotReloadedAt,
+      lastInjectedAt,
       lastError,
       watchMode: fallbackConfigTimer ? 'poll-fallback' : watchers.length > 0 ? 'fs.watch' : 'stopped'
     };

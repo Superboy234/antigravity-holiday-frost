@@ -611,3 +611,40 @@ test('a page that is not the app, and a window that navigates away mid-injection
   assert.equal(bridge.getStatus().lastError, null);
   assert.equal(tab.bundles.length, 0);
 });
+
+// --- build meta: daemon start, injection and hot reload are three different times -----------------------
+
+test('hotReloadedAt is null until a hot reload happened; daemonStartedAt and injectedAt are separate', async (t) => {
+  const page = new FakePage('A');
+  const daemonStartedAt = '2026-01-02T03:04:05.678Z';
+  const { bridge } = setupBridge(t, [page], { daemonStartedAt });
+  const isIso = (value) => typeof value === 'string' && new Date(value).toISOString() === value;
+  const askMeta = async (reqId) => {
+    page.bindingCalled('__agHolidayFrostAction', { reqId, action: 'getMeta' });
+    await waitFor(() => actionResults(page).some((item) => item.reqId === reqId), `getMeta ${reqId}`);
+    return actionResults(page).find((item) => item.reqId === reqId).result.meta;
+  };
+
+  await bridge.syncTargets();
+  const first = page.runtime.meta;
+  assert.equal(first.daemonStartedAt, daemonStartedAt);
+  assert.equal(first.hotReloadedAt, null);
+  assert.ok(isIso(first.injectedAt));
+  const asked = await askMeta('m1');
+  assert.deepEqual([asked.hotReloadedAt, asked.injectedAt], [null, first.injectedAt], 'asking is neither a reload nor an injection');
+
+  await sleep(5);
+  await bridge.hotReloadAll('manual');
+  const reloaded = page.runtime.meta;
+  assert.ok(isIso(reloaded.hotReloadedAt));
+  assert.ok(reloaded.injectedAt > first.injectedAt);
+
+  await sleep(5);
+  page.reload();
+  await waitFor(() => page.runtime !== null, 're-injected');
+  assert.equal(page.runtime.meta.hotReloadedAt, reloaded.hotReloadedAt, 'a page load is not a hot reload');
+  assert.ok(page.runtime.meta.injectedAt > reloaded.injectedAt);
+  assert.equal(page.runtime.meta.daemonStartedAt, daemonStartedAt);
+  assert.equal(bridge.getStatus().hotReloadedAt, reloaded.hotReloadedAt);
+  await waitFor(() => bridge.getStatus().lastInjectedAt === page.runtime.meta.injectedAt, 'status follows');
+});
