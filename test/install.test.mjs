@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -557,7 +559,7 @@ function listTree(root) {
 async function removeInside(tmp, pluginDir, options) {
   assert.ok(path.resolve(pluginDir).startsWith(tmp + path.sep), 'test bug: target is outside the temp directory');
   assert.ok(path.resolve(options.repoRoot).startsWith(tmp + path.sep), 'test bug: repoRoot is outside the temp directory');
-  return installer.removeSidecarPluginAt(pluginDir, { retryDelayMs: 1, ...options });
+  return installer.removeSidecarPluginAt(pluginDir, { retryDelaysMs: [1, 1, 1, 1], ...options });
 }
 
 const CHECKOUT_FILES = ['.git/HEAD', 'package.json', 'README.md', 'antigravity/install.mjs', 'sidecar/plugin.json', 'src/local-edit.js'];
@@ -585,6 +587,117 @@ test('a Sidecar copy made by the installer is recognised and removed', async (t)
 
   const missing = await removeInside(tmp, path.join(tmp, 'plugins', 'nope'), { repoRoot });
   assert.deepEqual(missing, { removed: false, reason: 'missing', message: '' });
+});
+
+/**
+ * The real fs, except that deleting a path in `locks` fails with that code the given number of times: how
+ * Windows answers while Antigravity watches a folder or still has a file of the plugin open.
+ */
+function lockingFs(locks) {
+  const left = new Map(locks.map(({ file, code, times = Infinity }) => [path.resolve(file), { code, times }]));
+  const deleted = [];
+  const guard = (method) => (target, ...rest) => {
+    const lock = left.get(path.resolve(target));
+    if (lock && lock.times > 0) {
+      lock.times--;
+      throw Object.assign(new Error(`${lock.code}: ${method} '${target}'`), { code: lock.code });
+    }
+    fs[method](target, ...rest);
+    deleted.push(path.resolve(target));
+  };
+  return { ...fs, unlinkSync: guard('unlinkSync'), rmdirSync: guard('rmdirSync'), deleted };
+}
+
+test('removing the Sidecar copy outlasts a Windows folder lock', async (t) => {
+  const tmp = makeTempDir(t, 'rm-lock');
+  const repoRoot = path.join(tmp, 'elsewhere', 'checkout');
+  writeTree(repoRoot, CHECKOUT_FILES);
+  const copy = path.join(tmp, 'plugins', 'antigravity-holiday-frost');
+  const sidecarJson = path.join(copy, 'sidecars', 'studio', 'sidecar.json');
+  installer.installSidecarTo(copy);
+
+  const fsImpl = lockingFs([
+    { file: sidecarJson, code: 'EBUSY', times: 1 },
+    { file: path.join(copy, 'antigravity'), code: 'EPERM', times: 3 },
+    { file: copy, code: 'ENOTEMPTY', times: 1 } // a deleted entry can linger until its last handle closes
+  ]);
+  const result = await removeInside(tmp, copy, { repoRoot, fsImpl });
+  assert.equal(result.removed, true, result.message);
+  assert.equal(fs.existsSync(copy), false);
+
+  // The definition goes first, so that the app stops the sidecar process that holds the other files.
+  const again = path.join(tmp, 'plugins', 'again');
+  installer.installSidecarTo(again);
+  const ordered = lockingFs([]);
+  await removeInside(tmp, again, { repoRoot, fsImpl: ordered });
+  assert.equal(ordered.deleted[0], path.join(again, 'sidecars', 'studio', 'sidecar.json'));
+});
+
+test('a lock that is never released leaves only the locked folder, and a later run removes it', async (t) => {
+  const tmp = makeTempDir(t, 'rm-stuck');
+  const repoRoot = path.join(tmp, 'elsewhere', 'checkout');
+  writeTree(repoRoot, CHECKOUT_FILES);
+  const copy = path.join(tmp, 'plugins', 'antigravity-holiday-frost');
+  installer.installSidecarTo(copy);
+
+  const stuck = lockingFs([{ file: path.join(copy, 'antigravity'), code: 'EPERM' }]);
+  const result = await removeInside(tmp, copy, { repoRoot, fsImpl: stuck });
+  assert.equal(result.removed, false);
+  assert.equal(result.reason, 'in-use');
+  assert.deepEqual(fs.readdirSync(copy, { recursive: true }), ['antigravity'], 'one locked folder must not shield the rest');
+  assert.match(result.message, /no longer loads/);
+  assert.match(result.message, /EPERM/);
+  assert.match(result.message, /[Qq]uit Antigravity/);
+
+  assert.equal((await removeInside(tmp, copy, { repoRoot })).removed, true);
+  assert.equal(fs.existsSync(copy), false);
+
+  // When the definition itself cannot be deleted, the panel is still there and the message must not deny it.
+  installer.installSidecarTo(copy);
+  const held = lockingFs([{ file: path.join(copy, 'sidecars', 'studio', 'sidecar.json'), code: 'EBUSY' }]);
+  const heldResult = await removeInside(tmp, copy, { repoRoot, fsImpl: held });
+  assert.equal(heldResult.removed, false);
+  assert.doesNotMatch(heldResult.message, /no longer loads/);
+});
+
+test('removing the Sidecar copy never follows a link out of it', async (t) => {
+  const tmp = makeTempDir(t, 'rm-link');
+  const repoRoot = path.join(tmp, 'elsewhere', 'checkout');
+  writeTree(repoRoot, CHECKOUT_FILES);
+  const copy = path.join(tmp, 'plugins', 'antigravity-holiday-frost');
+  installer.installSidecarTo(copy);
+  fs.symlinkSync(repoRoot, path.join(copy, 'assets', 'linked'), 'junction');
+
+  assert.equal((await removeInside(tmp, copy, { repoRoot })).removed, true);
+  assert.equal(fs.existsSync(copy), false);
+  assert.deepEqual(listTree(repoRoot), [...CHECKOUT_FILES].sort(), 'the link target lost files');
+});
+
+test('a folder that a live process really holds is retried, then removed', { skip: process.platform !== 'win32' }, async (t) => {
+  const tmp = makeTempDir(t, 'rm-real');
+  const repoRoot = path.join(tmp, 'elsewhere', 'checkout');
+  writeTree(repoRoot, CHECKOUT_FILES);
+  const copy = path.join(tmp, 'plugins', 'antigravity-holiday-frost');
+  installer.installSidecarTo(copy);
+
+  // Windows refuses to delete the working directory of a running process.
+  const holder = spawn(process.execPath, ['-e', "process.stdout.write('ready'); process.stdin.resume()"], {
+    cwd: path.join(copy, 'antigravity'),
+    stdio: ['pipe', 'pipe', 'ignore'],
+    windowsHide: true
+  });
+  const exited = once(holder, 'exit');
+  try {
+    await once(holder.stdout, 'data');
+    const locked = await removeInside(tmp, copy, { repoRoot });
+    assert.equal(locked.reason, 'in-use');
+    assert.deepEqual(fs.readdirSync(copy, { recursive: true }), ['antigravity']);
+  } finally {
+    holder.stdin.end();
+    await exited;
+  }
+  assert.equal((await removeInside(tmp, copy, { repoRoot })).removed, true);
+  assert.equal(fs.existsSync(copy), false);
 });
 
 test('the plugin directory is never deleted when it is the checkout the installer runs from', async (t) => {

@@ -729,10 +729,40 @@ function describeUnownedPluginDir(verdict) {
 }
 
 /**
+ * Delete `target` and everything below it, going on past entries that cannot be deleted (fs.rmSync stops at
+ * the first one and so leaves the unlocked rest behind). Links are deleted, never followed. Returns the
+ * error codes of what is left; empty means the target is gone.
+ */
+function removeTree(target, fsImpl) {
+  const codes = [];
+  try {
+    if (fsImpl.lstatSync(target).isDirectory()) {
+      for (const name of fsImpl.readdirSync(target)) codes.push(...removeTree(path.join(target, name), fsImpl));
+      // With something left inside, rmdir could only add a misleading ENOTEMPTY.
+      if (codes.length === 0) fsImpl.rmdirSync(target);
+    } else {
+      fsImpl.unlinkSync(target);
+    }
+  } catch (err) {
+    if (err?.code !== 'ENOENT') codes.push(err?.code || 'unknown error');
+  }
+  return codes;
+}
+
+// About 6 s in total: the app needs a moment to notice that sidecar.json is gone and to stop the process.
+const REMOVE_RETRY_DELAYS_MS = [200, 400, 800, 1600, 3200];
+
+/**
  * Remove a Sidecar copy made by this installer, and nothing else. The directory is decided by the caller
  * alone (no default). Resolves to { removed, reason, message }; nothing is printed here.
+ *
+ * On Windows a running app can hold the files and, before 2.42, its file watcher locks the folders too.
+ * Such a lock may last until the app quits, so after the retries whatever is not locked is gone.
  */
-export async function removeSidecarPluginAt(pluginDir, { repoRoot = REPO_ROOT, retryDelayMs = 350 } = {}) {
+export async function removeSidecarPluginAt(
+  pluginDir,
+  { repoRoot = REPO_ROOT, retryDelaysMs = REMOVE_RETRY_DELAYS_MS, fsImpl = fs } = {}
+) {
   const verdict = inspectSidecarPluginDir(pluginDir, { repoRoot });
   const dir = path.resolve(pluginDir);
   if (verdict.reason === 'missing') return { removed: false, reason: 'missing', message: '' };
@@ -744,24 +774,24 @@ export async function removeSidecarPluginAt(pluginDir, { repoRoot = REPO_ROOT, r
     };
   }
 
-  // Remove sidecar.json first so Antigravity unloads the sidecar process cleanly before folder removal
   const sidecarJson = path.join(dir, SIDECAR_JSON_OUTPUT);
-  try {
-    if (fs.existsSync(sidecarJson)) fs.unlinkSync(sidecarJson);
-  } catch {}
-
-  for (let attempt = 0; attempt < 5; attempt++) {
-    try {
-      fs.rmSync(dir, { recursive: true, force: true });
+  let codes = [];
+  for (let attempt = 0; attempt <= retryDelaysMs.length; attempt++) {
+    if (attempt > 0) await new Promise((r) => setTimeout(r, retryDelaysMs[attempt - 1]));
+    // Remove sidecar.json first so Antigravity unloads the sidecar process cleanly before folder removal
+    removeTree(sidecarJson, fsImpl);
+    codes = removeTree(dir, fsImpl);
+    if (codes.length === 0) {
       return { removed: true, reason: verdict.reason, message: `Removed optional Sidecar plugin: ${dir}` };
-    } catch {
-      await new Promise((r) => setTimeout(r, retryDelayMs));
     }
   }
+  const unloaded = fsImpl.existsSync(sidecarJson) ? '' : ' The panel no longer loads, only leftovers remain.';
   return {
     removed: false,
     reason: 'in-use',
-    message: `Note: could not fully delete ${dir} (file still in use by Antigravity).`
+    message:
+      `Could not fully delete ${dir}: still in use (${[...new Set(codes)].join(', ')}).${unloaded} ` +
+      'Quit Antigravity and run the same command again to delete the rest.'
   };
 }
 
