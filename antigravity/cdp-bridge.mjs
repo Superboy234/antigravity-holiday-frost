@@ -3,6 +3,9 @@
  *
  * Features:
  *   - Built-in Node >= 22 WebSocket CDP client (zero external npm packages)
+ *   - Reload-proof injection: every new document is injected at DOM-ready with the config that is current
+ *     at that moment, and the target poll re-injects any window whose runtime is gone (nothing is
+ *     registered to run in future documents, so no stale config or build meta can be replayed)
  *   - Event-driven fs.watch hot-reload (0 idle statSync syscalls; automatic fallback polling)
  *   - Lazy bundle construction (0 disk reads / allocations when all targets are already attached)
  *   - Adaptive target probe cadence (15s when connected; exponential backoff when idle)
@@ -12,7 +15,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readConfig, writeConfig, resolveConfigPath, getConfigMtimeSignature } from '../src/config-store.mjs';
-import { probeActiveTargets } from './cdp-discovery.mjs';
+import { probeActiveTargets, isEligibleAntigravityTarget } from './cdp-discovery.mjs';
 import { getLocalBuildInfo, checkForUpdates, applyUpdate } from './updater.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -57,21 +60,36 @@ export function buildDestroySnippet() {
   return `if (globalThis.__AG_HOLIDAY_FROST_RUNTIME__) { globalThis.__AG_HOLIDAY_FROST_RUNTIME__.destroy(); }`;
 }
 
+/** Evaluated by value on every target poll: 'object' while the runtime is alive in the current document. */
+export const RUNTIME_HEALTH_EXPRESSION = 'typeof globalThis.__AG_HOLIDAY_FROST_RUNTIME__';
+
+/** The bundle reached the page but threw while booting (Runtime.evaluate answered with exceptionDetails). */
+export class CdpInjectionError extends Error {
+  constructor(exceptionDetails) {
+    const detail = exceptionDetails?.exception?.description || exceptionDetails?.text || 'unknown exception';
+    super(`Bundle threw in the page: ${String(detail).split('\n')[0].slice(0, 200)}`);
+    this.name = 'CdpInjectionError';
+    this.exceptionDetails = exceptionDetails || null;
+  }
+}
+
 export class CdpTargetSession {
-  constructor(target, { onSaveConfig, onAction, onClosed, WebSocketImpl = null } = {}) {
+  constructor(target, { onSaveConfig, onAction, onClosed, onDomReady, WebSocketImpl = null } = {}) {
     this.targetId = target.id;
     this.wsUrl = target.webSocketDebuggerUrl;
+    // Main-frame URL; kept current from Page.frameNavigated so eligibility can be re-checked later
     this.url = target.url;
     this._onSaveConfig = onSaveConfig;
     this._onAction = onAction;
     this._onClosed = onClosed;
+    this._onDomReady = onDomReady;
     // Optional WebSocket constructor (tests); the Node >= 22 built-in is looked up at connect time
     this._WebSocketImpl = typeof WebSocketImpl === 'function' ? WebSocketImpl : null;
     this._ws = null;
     this._nextId = 1;
     this._pending = new Map();
     this._closed = false;
-    this._newDocScriptId = null;
+    this._prepared = false;
   }
 
   connect(timeoutMs = 3500) {
@@ -167,6 +185,23 @@ export class CdpTargetSession {
           this._onAction?.(parsed, this.targetId);
         } catch {}
       }
+      return;
+    }
+
+    if (msg.method === 'Page.frameNavigated') {
+      const frame = msg.params?.frame;
+      if (frame && !frame.parentId && typeof frame.url === 'string') {
+        this.url = frame.url;
+      }
+      return;
+    }
+
+    if (msg.method === 'Page.domContentEventFired') {
+      // Fired once per main-frame document (window reload, hub re-navigation after a language-server
+      // restart): the previous runtime died with the old document and <body> exists now.
+      try {
+        this._onDomReady?.(this.targetId);
+      } catch {}
     }
   }
 
@@ -192,37 +227,51 @@ export class CdpTargetSession {
     });
   }
 
+  /** Enable the domains whose events the bridge needs and expose the host bindings (once per session). */
+  async prepare() {
+    if (this._prepared) return;
+    await this.send('Runtime.enable');
+    await this.send('Page.enable');
+    await this.send('Runtime.addBinding', { name: '__agHolidayFrostSaveConfig' });
+    await this.send('Runtime.addBinding', { name: '__agHolidayFrostAction' });
+    this._prepared = true;
+  }
+
+  /**
+   * Evaluate the bundle in the current document of the main frame.
+   *
+   * Nothing is registered with Page.addScriptToEvaluateOnNewDocument: such a script would run before
+   * <body> exists, in every frame and on whatever URL the target visits next, and would replay the
+   * config and build meta of the moment it was registered. The bridge re-injects on
+   * Page.domContentEventFired instead, with a bundle assembled from the then-current state.
+   *
+   * Rejects with CdpInjectionError when the bundle throws inside the page.
+   */
   async inject(bundleSource, isHotReload = false) {
-    if (!isHotReload) {
-      await this.send('Runtime.enable');
-      await this.send('Page.enable');
-      await this.send('Runtime.addBinding', { name: '__agHolidayFrostSaveConfig' });
-      await this.send('Runtime.addBinding', { name: '__agHolidayFrostAction' });
+    if (!isHotReload || !this._prepared) {
+      await this.prepare();
     }
-    if (this._newDocScriptId) {
-      try {
-        await this.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: this._newDocScriptId });
-      } catch {}
-      this._newDocScriptId = null;
-    }
-    const added = await this.send('Page.addScriptToEvaluateOnNewDocument', { source: bundleSource });
-    if (added && typeof added.identifier === 'string') {
-      this._newDocScriptId = added.identifier;
-    }
-    await this.send('Runtime.evaluate', {
+    const res = await this.send('Runtime.evaluate', {
       expression: bundleSource,
       awaitPromise: false,
       silent: true
     });
+    if (res && res.exceptionDetails) {
+      throw new CdpInjectionError(res.exceptionDetails);
+    }
   }
 
-  async evaluate(expression, returnByValue = false) {
-    return this.send('Runtime.evaluate', {
-      expression,
-      awaitPromise: false,
-      silent: true,
-      returnByValue
-    });
+  async evaluate(expression, returnByValue = false, timeoutMs = 4000) {
+    return this.send(
+      'Runtime.evaluate',
+      {
+        expression,
+        awaitPromise: false,
+        silent: true,
+        returnByValue
+      },
+      timeoutMs
+    );
   }
 
   close() {
@@ -275,6 +324,8 @@ export function createCdpBridge({
   WebSocketImpl = null,
   getBuildInfo = getLocalBuildInfo
 } = {}) {
+  const HEALTH_PROBE_TIMEOUT_MS = 2500;
+  const MAX_INJECT_SKIP_POLLS = 20;
   let currentConfig = readConfig(configPath);
   let lastConfigSig = getConfigMtimeSignature(configPath);
   let lastSourceSig = getSourceBundleSignature();
@@ -291,7 +342,120 @@ export function createCdpBridge({
   let hotReloadCount = 0;
   let cachedBuildMeta = null;
   const sessions = new Map();
+  const injectStates = new WeakMap(); // session -> { chain, failures, skipPolls }
   const watchers = [];
+
+  function injectStateOf(sess) {
+    let st = injectStates.get(sess);
+    if (!st) {
+      st = { chain: Promise.resolve(), failures: 0, skipPolls: 0 };
+      injectStates.set(sess, st);
+    }
+    return st;
+  }
+
+  function isInjectable(sess) {
+    return isEligibleAntigravityTarget({ type: 'page', url: sess.url, webSocketDebuggerUrl: sess.wsUrl });
+  }
+
+  /**
+   * Boot the bundle in one window. The bundle is assembled when the injection actually runs, from the
+   * config and build meta that are current then, and injections into the same window are serialised,
+   * so whichever runs last is never older than the one before it.
+   *
+   * Resolves true when the runtime booted and false when the bundle threw inside the page; rejects on
+   * transport errors (socket closed, CDP timeout). `meta` is only passed by hot reloads: every other
+   * boot drops lastReloadReason so a fresh document does not replay a "hot reloaded" notice.
+   */
+  function injectSession(sess, { firstAttach = false, meta = null } = {}) {
+    const st = injectStateOf(sess);
+    const run = async () => {
+      if (stopped) return false;
+      let bootMeta = meta;
+      if (!bootMeta) {
+        const { lastReloadReason: _dropped, ...rest } = cachedBuildMeta || (await refreshBuildMeta());
+        bootMeta = rest;
+      }
+      const bundle = buildInjectedBundle(currentConfig, bootMeta);
+      try {
+        await sess.inject(bundle, !firstAttach);
+      } catch (err) {
+        if (!(err instanceof CdpInjectionError)) throw err;
+        st.failures += 1;
+        // Retry on the next poll, then after 1, 3, 7, 15 and at most MAX_INJECT_SKIP_POLLS skipped polls
+        st.skipPolls = Math.min(MAX_INJECT_SKIP_POLLS, 2 ** (st.failures - 1) - 1);
+        if (st.failures === 1) {
+          logger?.(`[holiday-frost] ${err.message} (target ${sess.targetId}); will retry.`);
+        }
+        return false;
+      }
+      st.failures = 0;
+      st.skipPolls = 0;
+      return true;
+    };
+    const result = st.chain.then(run);
+    st.chain = result.then(
+      () => {},
+      () => {}
+    );
+    return result;
+  }
+
+  function handleDomReady(targetId) {
+    const sess = sessions.get(targetId);
+    if (stopped || !sess || !isInjectable(sess)) return;
+    injectSession(sess).then(
+      (booted) => {
+        if (booted) logger?.(`[holiday-frost] Re-injected target ${targetId} after a page load.`);
+      },
+      () => {}
+    );
+  }
+
+  async function probeRuntime(sess) {
+    try {
+      const res = await sess.evaluate(RUNTIME_HEALTH_EXPRESSION, true, HEALTH_PROBE_TIMEOUT_MS);
+      if (!res || res.exceptionDetails) return 'unknown';
+      return res.result?.value === 'object' ? 'alive' : 'missing';
+    } catch {
+      // Busy or closing renderer: not evidence that the runtime is gone
+      return 'unknown';
+    }
+  }
+
+  /**
+   * Health check that rides on the target poll (no timer of its own): one by-value `typeof` per attached
+   * window that discovery still lists as eligible. A window whose runtime is gone (DOM-ready event
+   * missed, earlier boot threw) gets the bundle again, so it heals within one poll.
+   */
+  async function repairAttachedSessions(targets) {
+    const due = [];
+    for (const target of targets) {
+      const sess = sessions.get(target.id);
+      if (!sess) continue;
+      if (typeof target.url === 'string' && target.url) sess.url = target.url;
+      const st = injectStateOf(sess);
+      if (st.skipPolls > 0) {
+        st.skipPolls -= 1;
+        continue;
+      }
+      due.push(sess);
+    }
+    if (due.length === 0) return 0;
+    const verdicts = await Promise.all(due.map(probeRuntime));
+    let repaired = 0;
+    for (let i = 0; i < due.length; i++) {
+      if (stopped) break;
+      if (verdicts[i] !== 'missing') continue;
+      try {
+        if (await injectSession(due[i])) repaired++;
+      } catch {}
+    }
+    if (repaired > 0) {
+      logger?.(`[holiday-frost] Restored the overlay in ${repaired} window(s).`);
+    }
+    return repaired;
+  }
 
   async function refreshBuildMeta() {
     const info = await getBuildInfo();
@@ -327,12 +491,12 @@ export function createCdpBridge({
       const meta = await refreshBuildMeta();
       meta.lastReloadReason = reason;
       if (sessions.size === 0) return 0;
-      const bundle = buildInjectedBundle(currentConfig, meta);
       let updated = 0;
-      for (const [, sess] of sessions.entries()) {
+      for (const sess of [...sessions.values()]) {
+        if (stopped) break;
+        if (!isInjectable(sess)) continue;
         try {
-          await sess.inject(bundle, true);
-          updated++;
+          if (await injectSession(sess, { meta })) updated++;
         } catch {}
       }
       if (updated > 0) {
@@ -442,14 +606,12 @@ export function createCdpBridge({
         logger?.(`[holiday-frost] Connected to Antigravity CDP on 127.0.0.1:${probe.port} (${probe.source})`);
       }
 
-      // Lazy bundle build: skip reading & assembling source files if all targets are already attached
-      const newTargets = probe.targets.filter((target) => !sessions.has(target.id));
-      if (newTargets.length === 0) return 0;
+      // Attached windows first: cheap liveness probe, bundle only where the runtime is gone
+      let injectedNow = await repairAttachedSessions(probe.targets);
+      if (stopped) return injectedNow;
 
-      const meta = cachedBuildMeta || (await refreshBuildMeta());
-      if (stopped) return 0;
-      const bundle = buildInjectedBundle(currentConfig, meta);
-      let injectedNow = 0;
+      // Lazy bundle build: source files are only read & assembled when a window really needs the bundle
+      const newTargets = probe.targets.filter((target) => !sessions.has(target.id));
       for (const target of newTargets) {
         if (stopped) break;
         const session = new CdpTargetSession(target, {
@@ -458,6 +620,7 @@ export function createCdpBridge({
           onAction: (payload, tid) => {
             void handleActionFromRenderer(payload, tid);
           },
+          onDomReady: handleDomReady,
           onClosed: (tid) => {
             sessions.delete(tid);
             if (!stopped && sessions.size === 0) {
@@ -472,14 +635,12 @@ export function createCdpBridge({
             session.close();
             break;
           }
-          await session.inject(bundle, false);
-          if (stopped) {
-            session.close();
-            break;
-          }
+          // Registered before the first boot so a DOM-ready event that lands meanwhile is not lost.
+          // A boot that throws in the page keeps the session: DOM-ready or the next poll retries it.
           sessions.set(target.id, session);
-          injectedNow++;
+          if (await injectSession(session, { firstAttach: true })) injectedNow++;
         } catch {
+          if (sessions.get(target.id) === session) sessions.delete(target.id);
           session.close();
         }
       }

@@ -240,3 +240,121 @@ test('removeLiveOverlay destroys the runtime only on targets returned by the inj
   assert.equal(page.runtime, null);
   assert.deepEqual(page.methods(), ['Runtime.evaluate']);
 });
+
+// --- cdp-1 / engine-lifecycle-1 / engine-lifecycle-3: surviving a window reload ---------------------
+
+test('a reloaded window is re-injected at DOM-ready with the config that is current at that moment', async (t) => {
+  const pageA = new FakePage('A');
+  const pageB = new FakePage('B');
+  const { bridge } = setupBridge(t, [pageA, pageB], { config: { enabled: true, snowDensity: 0.7 } });
+  await bridge.syncTargets();
+
+  // The user changes settings in window B after the daemon attached
+  pageB.bindingCalled('__agHolidayFrostSaveConfig', { enabled: false, snowDensity: 0.4 });
+  await waitFor(() => pageA.runtime.config.enabled === false, 'window A receives the new config');
+
+  // Ctrl+R / language-server restart: same target id, same socket, brand-new document
+  pageA.reload();
+  await waitFor(() => pageA.runtime !== null, 'window A gets the overlay back after the reload');
+
+  assert.equal(pageA.bundles.length, 2, 'one bundle at attach, one for the new document');
+  assert.equal(pageA.runtime.config.enabled, false, 'the new document boots with the saved config, not the attach-time one');
+  assert.equal(pageA.runtime.config.snowDensity, 0.4);
+  assert.equal(pageB.bundles.length, 1, 'the window that did not reload is left alone');
+});
+
+test('nothing is registered to run in future documents, so no stale config can be replayed', async (t) => {
+  const page = new FakePage('A');
+  const { bridge } = setupBridge(t, [page]);
+  await bridge.syncTargets();
+  await bridge.hotReloadAll('manual');
+
+  assert.equal(page.methods().includes('Page.addScriptToEvaluateOnNewDocument'), false);
+  assert.equal(page.bundles.length, 2, 'the bundle crosses the socket once per attach and once per hot reload');
+});
+
+test('a bundle that throws inside the page is not counted as injected and is retried by the next sync', async (t) => {
+  const page = new FakePage('A');
+  page.bundleFailuresLeft = 1; // e.g. attached while the document had no <html> yet
+  const { bridge } = setupBridge(t, [page]);
+
+  assert.equal(await bridge.syncTargets(), 0, 'a boot that threw is not reported as injected');
+  assert.equal(page.runtime, null);
+
+  assert.equal(await bridge.syncTargets(), 1, 'the next sync tries again');
+  assert.ok(page.runtime);
+  assert.equal(page.bundles.length, 2);
+});
+
+test('the periodic sync restores a window whose runtime vanished without any DOM-ready event', async (t) => {
+  const page = new FakePage('A');
+  const { bridge } = setupBridge(t, [page]);
+  await bridge.syncTargets();
+
+  page.runtime = null; // event missed, or the document was replaced while the socket was busy
+  assert.equal(await bridge.syncTargets(), 1);
+  assert.ok(page.runtime);
+  assert.equal(page.bundles.length, 2);
+
+  // Healthy window: the whole per-poll cost is one tiny by-value probe
+  const before = page.sent.length;
+  assert.equal(await bridge.syncTargets(), 0);
+  const extra = page.sent.slice(before);
+  assert.equal(extra.length, 1);
+  assert.equal(extra[0].method, 'Runtime.evaluate');
+  assert.match(extra[0].params.expression, HEALTH_RE);
+  assert.equal(extra[0].params.returnByValue, true);
+  assert.ok(extra[0].params.expression.length < 80);
+});
+
+test('a page that keeps throwing is retried with a growing gap, and a new document resets the gap', async (t) => {
+  const page = new FakePage('A');
+  page.bundleFailuresLeft = Infinity;
+  const { bridge } = setupBridge(t, [page]);
+
+  for (let cycle = 0; cycle < 16; cycle++) await bridge.syncTargets();
+  // attempts land on cycles 1, 2, 4, 8, 16 (0, 1, 3, 7 polls skipped in between)
+  assert.equal(page.bundles.length, 5);
+  const commandsBefore = page.sent.length;
+  await bridge.syncTargets();
+  assert.equal(page.sent.length, commandsBefore, 'while backing off, the window is not even probed');
+
+  page.bundleFailuresLeft = 0;
+  page.reload();
+  await waitFor(() => page.runtime !== null, 'a fresh document is injected at once, regardless of the back-off');
+  assert.equal(page.bundles.length, 6);
+});
+
+test('a window that navigated to a non-eligible URL is left alone until it comes back', async (t) => {
+  const hub = new FakePage('hub');
+  const tab = new FakePage('tab');
+  const { bridge, state } = setupBridge(t, [hub, tab]);
+  await bridge.syncTargets();
+
+  tab.reload('https://example.com/');
+  state.listed = [hub]; // discovery no longer reports it as eligible
+  await sleep(30);
+  assert.equal(await bridge.syncTargets(), 0);
+  assert.equal(tab.bundles.length, 1, 'no bundle follows the tab to a foreign site');
+  assert.equal(tab.runtime, null);
+
+  tab.reload('http://127.0.0.1:41234/');
+  await waitFor(() => tab.runtime !== null, 'back on an eligible URL the overlay returns');
+  assert.equal(tab.bundles.length, 2);
+});
+
+test('a hot reload marks its reason once; a later page load does not replay the notice', async (t) => {
+  const page = new FakePage('A');
+  const { bridge } = setupBridge(t, [page]);
+  await bridge.syncTargets();
+  assert.equal(page.runtime.meta.lastReloadReason, undefined);
+
+  assert.equal(await bridge.hotReloadAll('manual'), 1);
+  assert.equal(page.runtime.meta.lastReloadReason, 'manual');
+  assert.equal(page.runtime.meta.hotReloadCount, 1);
+
+  page.reload();
+  await waitFor(() => page.runtime !== null, 'reloaded window is injected');
+  assert.equal(page.runtime.meta.lastReloadReason, undefined);
+  assert.equal(page.runtime.meta.hotReloadCount, 1);
+});
