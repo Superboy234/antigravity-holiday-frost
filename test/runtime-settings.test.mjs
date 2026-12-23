@@ -9,6 +9,7 @@ import {
   navButton,
   openPluginTab,
   pane,
+  pressKey,
   setupSettingsDom
 } from '../test-support/settings-harness.mjs';
 import { injectRuntime } from '../test-support/runtime-loader.mjs';
@@ -221,4 +222,48 @@ test('entries of other plugins in the same group are left alone, whoever comes f
   openPluginTab(env);
   otherButton.click();
   assert.equal(ui.dialog.hasAttribute('data-ag-hf-settings-open'), false, "another plugin's entry closes our tab");
+});
+
+// ---------------------------------------------------------------------------------------------------
+// Leaving the panel through the settings search
+// ---------------------------------------------------------------------------------------------------
+
+function bootWithOpenTabAndQuery(t) {
+  const booted = bootSettings(t, { dialog: { search: true } });
+  openPluginTab(booted.env);
+  booted.ui.typeSearch('theme');
+  booted.env.settle(DOM_SYNC_DEBOUNCE_MS);
+  return { ...booted, isOpen: () => booted.ui.dialog.hasAttribute('data-ag-hf-settings-open') };
+}
+
+test('clicking a search result shows the native page it leads to', (t) => {
+  const { ui, isOpen } = bootWithOpenTabAndQuery(t);
+  ui.searchResult.click();
+  assert.equal(ui.currentScreen(), 'Appearance');
+  assert.equal(isOpen(), false, 'the native page is no longer covered by the panel');
+});
+
+test('Enter in the search box shows the native page, but only when it navigates', (t) => {
+  const { ui, isOpen } = bootWithOpenTabAndQuery(t);
+  pressKey(ui.searchInput, 'a');
+  pressKey(ui.searchInput, 'Enter', { isComposing: true });
+  assert.equal(ui.currentScreen(), 'General');
+  assert.equal(isOpen(), true, 'typing and confirming an IME composition do not navigate');
+
+  pressKey(ui.searchInput, 'Enter');
+  assert.equal(ui.currentScreen(), 'Appearance');
+  assert.equal(isOpen(), false);
+});
+
+test('Enter without a result and the clear button of the search box leave the panel open', (t) => {
+  const { env, ui, isOpen } = bootWithOpenTabAndQuery(t);
+  ui.searchResult.remove();
+  ui.searchResult = null;
+  pressKey(ui.searchInput, 'Enter');
+  assert.equal(isOpen(), true);
+
+  ui.searchResult = ui.searchResults.appendChild(el(env.document, 'li', { role: 'option' }));
+  ui.searchClear.click();
+  assert.equal(ui.currentScreen(), 'General');
+  assert.equal(isOpen(), true);
 });

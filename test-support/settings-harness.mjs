@@ -265,3 +265,8 @@ export function openPluginTab(env) {
   button.click();
   env.settle(DOM_SYNC_DEBOUNCE_MS);
 }
+
+/** Keyboard event on the element (bubbles, like the real one). */
+export function pressKey(target, key, extra = {}) {
+  target.dispatchEvent({ type: 'keydown', key, bubbles: true, ...extra });
+}

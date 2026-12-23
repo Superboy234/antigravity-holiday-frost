@@ -1429,7 +1429,10 @@ ${alignNativeSnowOnCodex}
   function cleanupSettingsUi() {
     settingsTabOpen = false;
     destroyPreviewController();
-    if (activeDlg && boundSidebarClick) activeDlg.removeEventListener('click', boundSidebarClick, true);
+    if (activeDlg && boundSidebarClick) {
+      activeDlg.removeEventListener('click', boundSidebarClick, true);
+      activeDlg.removeEventListener('keydown', boundSidebarClick, true);
+    }
     boundSidebarClick = null;
     if (dlgAttrObserver) {
       dlgAttrObserver.disconnect();
@@ -2305,6 +2308,22 @@ ${alignNativeSnowOnCodex}
     return pane && pane.tagName === 'DIV' && !(sidebar && pane.contains(sidebar)) ? pane : null;
   }
 
+  /** Does this sidebar event make the app show another page? Search results are <li role="option">. */
+  function isSidebarNavigation(ev, sidebar) {
+    const searchInput = sidebar.querySelector('input[data-settings-search]');
+    if (ev.type === 'keydown') {
+      return (
+        ev.key === 'Enter' &&
+        !ev.isComposing &&
+        ev.target === searchInput &&
+        Boolean(sidebar.querySelector('[role="option"]'))
+      );
+    }
+    const item = ev.target.closest('button, a, [role="option"]');
+    // The button next to the search input only clears the query.
+    return Boolean(item) && item.id !== SETTINGS_NAV_BTN_ID && !searchInput?.parentElement.contains(item);
+  }
+
   function bindSettingsDialog(dlg) {
     if (activeDlg === dlg) return;
     // Another dialog than the one the panel was opened in: settings were closed and opened again.
@@ -2312,17 +2331,11 @@ ${alignNativeSnowOnCodex}
     activeDlg = dlg;
     // Bound to the dialog rather than to the sidebar, which is re-mounted each time the drawer opens.
     boundSidebarClick = (ev) => {
-      const clickedBtn = ev.target?.closest?.('button');
-      if (
-        settingsTabOpen &&
-        clickedBtn &&
-        clickedBtn.id !== SETTINGS_NAV_BTN_ID &&
-        clickedBtn.closest(SETTINGS_SIDEBAR_SELECTOR)
-      ) {
-        setSettingsTabOpen(false);
-      }
+      const sidebar = settingsTabOpen && ev.target?.closest?.(SETTINGS_SIDEBAR_SELECTOR);
+      if (sidebar && isSidebarNavigation(ev, sidebar)) setSettingsTabOpen(false);
     };
     dlg.addEventListener('click', boundSidebarClick, true);
+    dlg.addEventListener('keydown', boundSidebarClick, true);
     if (typeof MutationObserver === 'function') {
       dlgAttrObserver = new MutationObserver(() => {
         if (
