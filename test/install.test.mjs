@@ -585,6 +585,13 @@ test('a Sidecar copy made by the installer is recognised and removed', async (t)
   fs.mkdirSync(empty);
   assert.equal((await removeInside(tmp, empty, { repoRoot })).removed, true);
 
+  // Looking into the folder with Finder or Explorer drops a metadata file into it.
+  const browsed = path.join(tmp, 'plugins', 'browsed');
+  installer.installSidecarTo(browsed);
+  for (const name of ['.DS_Store', 'Thumbs.db', 'desktop.ini']) fs.writeFileSync(path.join(browsed, name), 'x');
+  const browsedResult = await removeInside(tmp, browsed, { repoRoot });
+  assert.equal(browsedResult.removed, true, browsedResult.message);
+
   const missing = await removeInside(tmp, path.join(tmp, 'plugins', 'nope'), { repoRoot });
   assert.deepEqual(missing, { removed: false, reason: 'missing', message: '' });
 });

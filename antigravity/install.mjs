@@ -649,6 +649,9 @@ const SIDECAR_TOP_LEVEL_NAMES = new Set([
   SIDECAR_JSON_OUTPUT.split('/')[0]
 ]);
 
+/** Files that Finder and Explorer add to a folder on their own; they say nothing about who made it. */
+const OS_METADATA_NAMES = new Set(['.DS_Store', 'Thumbs.db', 'desktop.ini']);
+
 function isSameOrInside(parentDir, candidate) {
   const rel = path.relative(parentDir, candidate);
   if (rel === '') return true;
@@ -701,7 +704,7 @@ export function inspectSidecarPluginDir(pluginDir, { repoRoot = REPO_ROOT } = {}
     }
     if (name !== PLUGIN_NAME) return { owned: false, reason: 'other-plugin', detail: String(name) };
   }
-  const foreign = entries.filter((name) => !SIDECAR_TOP_LEVEL_NAMES.has(name));
+  const foreign = entries.filter((name) => !SIDECAR_TOP_LEVEL_NAMES.has(name) && !OS_METADATA_NAMES.has(name));
   if (foreign.length > 0) {
     return { owned: false, reason: 'unknown-content', detail: foreign.slice(0, 5).join(', ') };
   }
