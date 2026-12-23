@@ -381,3 +381,18 @@ test('a checkout that has both local and new remote commits is reported as diver
   assert.equal(res.message, check.message, 'an explanation, not raw git hints');
   assert.equal(head(dir), before);
 });
+
+test('concurrent update requests are serialized instead of colliding on git locks', needsGit, async () => {
+  const fx = getFixture();
+  const dir = cloneAt('v1');
+  const results = await Promise.all([applyUpdate(dir), checkForUpdates(dir), applyUpdate(dir), checkForUpdates(dir)]);
+  assert.deepEqual(results.filter((r) => !r.ok).map((r) => r.message), []);
+  assert.deepEqual(results.map((r) => r.status), ['updated', 'up_to_date', 'up_to_date', 'up_to_date']);
+  assert.equal(results[2].applied, false, 'the update is applied once');
+  assert.equal(head(dir), fx.shas.v3);
+});
+
+test('a request that throws does not block the ones after it', needsGit, async () => {
+  await assert.rejects(checkForUpdates(42));
+  assert.equal((await checkForUpdates(cloneAt('v3'))).status, 'up_to_date');
+});

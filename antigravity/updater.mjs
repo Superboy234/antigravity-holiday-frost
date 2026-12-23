@@ -107,7 +107,26 @@ async function fetchLatestRemoteCommitViaApi() {
   }
 }
 
-export async function checkForUpdates(repoRoot = REPO_ROOT) {
+/**
+ * One update request at a time in this process: two windows asking at once would otherwise run
+ * concurrent fetches and merges in the same checkout and fail on git's lock files.
+ */
+let lastRequest = Promise.resolve();
+function enqueue(task) {
+  const request = lastRequest.then(task);
+  lastRequest = request.catch(() => {});
+  return request;
+}
+
+export function checkForUpdates(repoRoot = REPO_ROOT) {
+  return enqueue(() => runCheck(repoRoot));
+}
+
+export function applyUpdate(repoRoot = REPO_ROOT) {
+  return enqueue(() => runApply(repoRoot));
+}
+
+async function runCheck(repoRoot) {
   const local = await getLocalBuildInfo(repoRoot);
   const checkedAt = new Date().toISOString();
 
@@ -198,8 +217,9 @@ export async function checkForUpdates(repoRoot = REPO_ROOT) {
   };
 }
 
-export async function applyUpdate(repoRoot = REPO_ROOT) {
-  const pre = await checkForUpdates(repoRoot);
+async function runApply(repoRoot) {
+  // Not checkForUpdates(): that would wait in the queue behind this very request.
+  const pre = await runCheck(repoRoot);
   if (!pre.ok) {
     return { ...pre, applied: false, needsDaemonRestart: false };
   }
