@@ -10,7 +10,8 @@
 // @match        https://gemini.google.com/*
 // @match        http://127.0.0.1:*/*
 // @match        http://localhost:*/*
-// @require      https://raw.githubusercontent.com/Superboy234/antigravity-holiday-frost/main/src/engine-core.js
+// @noframes
+// @require     https://raw.githubusercontent.com/Superboy234/antigravity-holiday-frost/main/src/engine-core.js
 // @grant        none
 // ==/UserScript==
 
@@ -98,45 +99,64 @@
       });
       attached.set(card, ctrl);
     }
+
+    syncFab();
   }
 
-  // Minimal floating button to cycle seasonal themes / toggle on web pages
-  const fab = document.createElement('button');
-  fab.type = 'button';
-  fab.textContent = '❄';
-  fab.title = 'Holiday Frost: Click to cycle theme · Shift+Click to toggle';
-  fab.style.cssText = [
-    'position:fixed',
-    'right:14px',
-    'bottom:14px',
-    'z-index:2147483000',
-    'width:30px',
-    'height:30px',
-    'border-radius:999px',
-    'border:1px solid rgba(148,163,184,0.35)',
-    'background:rgba(15,23,42,0.75)',
-    'color:#e0f2fe',
-    'cursor:pointer',
-    'font-size:14px',
-    'backdrop-filter:blur(8px)',
-    'opacity:0.55',
-    'transition:opacity 150ms ease'
-  ].join(';');
-  fab.addEventListener('mouseenter', () => {
-    fab.style.opacity = '1';
-  });
-  fab.addEventListener('mouseleave', () => {
-    fab.style.opacity = '0.55';
-  });
-  fab.addEventListener('click', (evt) => {
-    if (evt.shiftKey) {
-      saveConfig({ enabled: !cfg.enabled });
+  // Minimal floating button to cycle seasonal themes / toggle on web pages.
+  // It is only in the page while at least one composer is decorated: the @match list also covers every
+  // localhost page, and most of those have nothing to decorate. A disabled effect keeps its controller
+  // attached, so the button stays around for Shift+Click to switch the effect back on.
+  let fab = null;
+
+  function createFab() {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = '❄';
+    btn.title = 'Holiday Frost: Click to cycle theme · Shift+Click to toggle';
+    btn.style.cssText = [
+      'position:fixed',
+      'right:14px',
+      'bottom:14px',
+      'z-index:2147483000',
+      'width:30px',
+      'height:30px',
+      'border-radius:999px',
+      'border:1px solid rgba(148,163,184,0.35)',
+      'background:rgba(15,23,42,0.75)',
+      'color:#e0f2fe',
+      'cursor:pointer',
+      'font-size:14px',
+      'backdrop-filter:blur(8px)',
+      'opacity:0.55',
+      'transition:opacity 150ms ease'
+    ].join(';');
+    btn.addEventListener('mouseenter', () => {
+      btn.style.opacity = '1';
+    });
+    btn.addEventListener('mouseleave', () => {
+      btn.style.opacity = '0.55';
+    });
+    btn.addEventListener('click', (evt) => {
+      if (evt.shiftKey) {
+        saveConfig({ enabled: !cfg.enabled });
+        return;
+      }
+      const nextIdx = (THEMES.indexOf(cfg.theme) + 1) % THEMES.length;
+      saveConfig({ theme: THEMES[nextIdx], enabled: true });
+    });
+    return btn;
+  }
+
+  function syncFab() {
+    if (attached.size === 0) {
+      if (fab) fab.remove();
       return;
     }
-    const nextIdx = (THEMES.indexOf(cfg.theme) + 1) % THEMES.length;
-    saveConfig({ theme: THEMES[nextIdx], enabled: true });
-  });
-  document.body.appendChild(fab);
+    if (!fab) fab = createFab();
+    const body = document.body;
+    if (body && fab.parentNode !== body) body.appendChild(fab);
+  }
 
   sync();
   const observer = new MutationObserver(() => sync());
