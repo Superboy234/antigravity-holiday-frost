@@ -2113,7 +2113,9 @@
         const vis = getVisuals(ts / 1000);
         snowSim.stepAndDraw(snowCtx, ts / 1000, dt, vis.palette, vis.particleShape, {
           ridgeStyle: vis.ridgeStyle,
-          gradient: vis.gradient
+          gradient: vis.gradient,
+          // A keystroke can step the snow a second time in the same frame (dt = 0): repaint, not wipe.
+          keepParticles: true
         });
       }
       scheduleSnowNext();

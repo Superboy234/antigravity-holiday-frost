@@ -417,3 +417,37 @@ test('FrostCrystalRenderer builds one linear gradient per corner in gradient mod
     assert.equal(ctx.counts.linearGrad, corners, `${cornerLayout}: accent fill and fern stroke share one gradient per corner`);
   }
 });
+
+/** Records what each snow frame leaves on the canvas: number of circles painted since the last clear. */
+function traceVisibleCircles(snowCanvas) {
+  const ctx = snowCanvas.getContext('2d');
+  const { clearRect, arc } = ctx;
+  const state = { visible: 0 };
+  ctx.clearRect = (...a) => {
+    state.visible = 0;
+    return clearRect(...a);
+  };
+  ctx.arc = (...a) => {
+    state.visible++;
+    return arc(...a);
+  };
+  return state;
+}
+
+test('flakes never blink out when a keystroke shares its frame with an ambient snow tick', (t) => {
+  const { env, composer, snowCanvas } = setup(t);
+  env.runFrames(180);
+  const seen = traceVisibleCircles(snowCanvas);
+  env.runFrames(30);
+  let blanks = 0;
+  let text = '';
+  for (let key = 0; key < 20; key++) {
+    env.runFrames(240); // melt, grow and puffs have settled: only the ambient cadence is left
+    for (env.advance(1000 / 60); env.pending().raf === 0; env.advance(1000 / 60)); // the tick queues its frame ...
+    text = key % 5 === 4 ? '' : `${text}abcdef`;
+    env.typeInto(composer.input, text); // ... and the key arrives before that frame runs
+    env.runFrame();
+    if (seen.visible === 0) blanks++;
+  }
+  assert.equal(blanks, 0, `${blanks} of 20 keystrokes left a frame without flakes`);
+});
