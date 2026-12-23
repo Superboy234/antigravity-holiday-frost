@@ -499,3 +499,20 @@ test('every response forbids MIME sniffing', async (t) => {
   assert.match(responses['GET /engine-core.js'].headers['content-type'], /^application\/javascript; charset=utf-8$/);
   assert.match(responses['GET /api/config'].headers['content-type'], /^application\/json; charset=utf-8$/);
 });
+
+test('a standalone Studio page cannot be framed; the one embedded by Antigravity can', async (t) => {
+  // The page carries its own write token, so a click inside a foreign frame would be an authenticated save.
+  const standalone = await startStudio(t);
+  for (const pathName of ['/', '/?view=sidebar']) {
+    const page = await rawRequest(standalone.port, { pathName });
+    assert.equal(page.status, 200);
+    assert.equal(page.headers['content-security-policy'], "frame-ancestors 'none'", pathName);
+  }
+
+  // Antigravity shows the sidecar page inside a frame of its own: no framing rule may reach it.
+  const embedded = await startStudio(t, { embedded: true });
+  const page = await rawRequest(embedded.port);
+  assert.equal(page.status, 200);
+  assert.equal(page.headers['content-security-policy'], undefined);
+  assert.equal(page.headers['x-frame-options'], undefined);
+});

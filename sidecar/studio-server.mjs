@@ -7,6 +7,7 @@
  *   - Protects mutating API endpoints using ANTIGRAVITY_SIDECAR_UI_TOKEN (constant-time compare)
  *   - Answers only requests addressed to a loopback Host name (DNS-rebinding guard) and refuses writes
  *     that carry a foreign Origin
+ *   - Standalone, the page may not be framed; under Antigravity, which embeds it in a frame, it may
  *   - Minimal stdout logging to prevent task-log write amplification
  */
 import crypto from 'node:crypto';
@@ -720,6 +721,7 @@ export function createStudioServer({
   configPath = resolveConfigPath(),
   authToken = '',
   enableCdp = false,
+  embedded = false,
   cdpBridge: providedBridge = null,
   logError = (line) => console.error(line),
   errorLogIntervalMs = ERROR_LOG_INTERVAL_MS
@@ -741,6 +743,9 @@ export function createStudioServer({
       logError(`[sidecar] ${route} failed: ${detail}${more}`);
     } catch {}
   };
+  // The page carries its own write token, so one click in a hostile frame would be an authenticated save.
+  // Antigravity legitimately frames it from an origin that is not known here: `embedded` sends no rule.
+  const pageHeaders = embedded ? {} : { 'Content-Security-Policy': "frame-ancestors 'none'" };
   const engineSrc = fs.readFileSync(ENGINE_CORE_PATH, 'utf8');
   // `cdpBridge` lets a caller hand in the bridge object (tests use a stand-in); otherwise the real one
   // is built only when enableCdp is set.
@@ -773,7 +778,7 @@ export function createStudioServer({
       if (method === 'GET' && pathname === '/') {
         const isSidebar = url.searchParams.get('view') === 'sidebar';
         const html = renderStudioHtml({ csrfToken: token, isSidebar });
-        sendBody(res, 200, 'text/html; charset=utf-8', html);
+        sendBody(res, 200, 'text/html; charset=utf-8', html, pageHeaders);
         return;
       }
 
@@ -873,6 +878,15 @@ export function createStudioServer({
   return { server, token, cdpBridge };
 }
 
+/**
+ * Whether Antigravity started this process as a managed sidecar (it hands over the port and the UI token
+ * through the environment), as opposed to `npm run studio` in a terminal.
+ */
+export function isManagedSidecar(env = {}) {
+  const present = (name) => String(env[name] ?? '').trim() !== '';
+  return present('ANTIGRAVITY_SIDECAR_WEB_PORT') || present('ANTIGRAVITY_SIDECAR_UI_TOKEN');
+}
+
 function parsePort(raw, min) {
   const text = String(raw ?? '').trim();
   if (!/^\d{1,5}$/.test(text)) return null;
@@ -960,7 +974,11 @@ if (isEntrypoint) {
   }
   const envToken = (process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN || '').trim();
   const enableCdp = argv.includes('--with-cdp') || process.env.AG_HOLIDAY_FROST_WITH_CDP === '1';
-  const { server } = createStudioServer({ authToken: envToken, enableCdp });
+  const { server } = createStudioServer({
+    authToken: envToken,
+    enableCdp,
+    embedded: isManagedSidecar(process.env)
+  });
   let shuttingDown = false;
   const shutdown = () => {
     if (shuttingDown) process.exit(0); // a second Ctrl+C never waits

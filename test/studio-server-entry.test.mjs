@@ -225,3 +225,11 @@ test('a server that cannot bind its port never starts the CDP bridge', async (t)
     'the bridge attached to the app although the server never came up'
   );
 });
+
+test('isManagedSidecar: either variable of the Antigravity sidecar contract marks a managed process', () => {
+  const { isManagedSidecar } = studioModule;
+  assert.equal(isManagedSidecar({}), false);
+  assert.equal(isManagedSidecar({ ANTIGRAVITY_SIDECAR_WEB_PORT: ' ', ANTIGRAVITY_SIDECAR_UI_TOKEN: '' }), false);
+  assert.equal(isManagedSidecar({ ANTIGRAVITY_SIDECAR_WEB_PORT: '45123' }), true);
+  assert.equal(isManagedSidecar({ ANTIGRAVITY_SIDECAR_UI_TOKEN: 'x' }), true);
+});
