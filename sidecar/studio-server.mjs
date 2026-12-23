@@ -408,6 +408,13 @@ function renderStudioHtml({ csrfToken, isSidebar }) {
 
       let cfg = CORE.normalizeConfig(CORE.DEFAULT_CONFIG);
       let saveTimer = null;
+      // Fields edited on this page that the server has not accepted yet. Only these are ever POSTed:
+      // the server merges them into the file, so a setting changed elsewhere (the in-app settings tab,
+      // the other Studio view) is never written back from this page's older copy.
+      let pending = {};
+      let saving = false;
+      let resendAfterSave = false;
+      let editCount = 0;
 
       const demoComposer = document.getElementById('demoComposer');
       const demoCard = document.getElementById('demoCard');
@@ -493,28 +500,60 @@ function renderStudioHtml({ csrfToken, isSidebar }) {
         updateCharStat();
       }
 
+      // What the server holds, plus the edits still on their way there (so a control that was touched
+      // during a save does not jump back when the response of that save arrives).
+      function applyServerConfig(serverCfg, snap) {
+        cfg = CORE.normalizeConfig({ ...serverCfg, ...pending });
+        controller.updateConfig(cfg);
+        controller.setSnowpack(cfg.snowpackLevel, { snap: snap });
+        renderControls();
+      }
+
+      async function persistPending() {
+        saveTimer = null;
+        if (saving) {
+          // One request at a time keeps saves in order; this one goes out when the open one ends.
+          resendAfterSave = true;
+          return;
+        }
+        const payload = pending;
+        if (Object.keys(payload).length === 0) return;
+        pending = {};
+        saving = true;
+        try {
+          const res = await fetch('/api/config', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Sidecar-Token': TOKEN
+            },
+            body: JSON.stringify(payload)
+          });
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          const data = await res.json();
+          if (data && data.config) applyServerConfig(data.config, false);
+          saveStatus.textContent = 'Synced ✓';
+        } catch (err) {
+          // Not saved: keep it for the next request. Anything edited since then wins.
+          pending = { ...payload, ...pending };
+          saveStatus.textContent = 'Save failed: ' + err.message;
+        }
+        saving = false;
+        if (resendAfterSave) {
+          resendAfterSave = false;
+          persistPending();
+        }
+      }
+
       function schedulePersist() {
         if (saveTimer) clearTimeout(saveTimer);
         saveStatus.textContent = 'Saving…';
-        saveTimer = setTimeout(async () => {
-          try {
-            const res = await fetch('/api/config', {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                'X-Sidecar-Token': TOKEN
-              },
-              body: JSON.stringify(cfg)
-            });
-            if (!res.ok) throw new Error('HTTP ' + res.status);
-            saveStatus.textContent = 'Synced ✓';
-          } catch (err) {
-            saveStatus.textContent = 'Save failed: ' + err.message;
-          }
-        }, 120);
+        saveTimer = setTimeout(persistPending, 120);
       }
 
       function updateField(partial) {
+        editCount++;
+        pending = { ...pending, ...partial };
         cfg = CORE.normalizeConfig({ ...cfg, ...partial });
         controller.updateConfig(cfg);
         controller.setSnowpack(cfg.snowpackLevel, { snap: false });
@@ -539,10 +578,8 @@ function renderStudioHtml({ csrfToken, isSidebar }) {
           const [cfgRes, statusRes] = await Promise.all([fetch('/api/config'), fetch('/api/status')]);
           if (cfgRes.ok) {
             const data = await cfgRes.json();
-            cfg = CORE.normalizeConfig(data.config || CORE.DEFAULT_CONFIG);
             cfgPathInfo.textContent = data.configPath || '';
-            controller.updateConfig(cfg);
-            controller.setSnowpack(cfg.snowpackLevel, { snap: true });
+            applyServerConfig(data.config || CORE.DEFAULT_CONFIG, true);
           }
           if (statusRes.ok) {
             const st = await statusRes.json();
@@ -556,6 +593,26 @@ function renderStudioHtml({ csrfToken, isSidebar }) {
         } catch {}
         renderControls();
       }
+
+      // Another writer may have changed the file while this view was in the background: show its
+      // values instead of the copy read at load time.
+      async function refreshFromServer() {
+        if (saving || saveTimer) return; // a save is under way and its response carries the fresh config
+        const seenEdits = editCount;
+        try {
+          const res = await fetch('/api/config');
+          if (!res.ok) return;
+          const data = await res.json();
+          if (data && data.config && seenEdits === editCount && !saving && !saveTimer) {
+            applyServerConfig(data.config, false);
+          }
+        } catch {}
+      }
+
+      window.addEventListener('focus', refreshFromServer);
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) refreshFromServer();
+      });
 
       loadInitial();
     })();
