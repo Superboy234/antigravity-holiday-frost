@@ -2159,10 +2159,35 @@ ${alignNativeSnowOnCodex}
     updateState = {
       ...updateState,
       reloading: false,
-      message: res.message || '熱重載完成'
+      message: res.message || (res.ok ? '熱重載完成' : '熱重載失敗')
     };
     if (res.meta) buildMeta = { ...buildMeta, ...res.meta };
     if (settingsTabOpen) renderControlsSection();
+  }
+
+  function formatMetaTime(iso) {
+    const date = iso ? new Date(iso) : null;
+    if (!date || Number.isNaN(date.getTime())) return '';
+    return date.toLocaleString('zh-TW', {
+      month: 'numeric',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false
+    });
+  }
+
+  /** When the running code was hot-reloaded or, if it never was, loaded. */
+  function describeLoadedBuild() {
+    const { hotReloadCount, hotReloadedAt, injectedAt } = buildMeta;
+    if (!(hotReloadCount > 0)) {
+      const loaded = formatMetaTime(injectedAt);
+      return loaded ? `於 ${loaded} 載入 · ` : '';
+    }
+    // Daemons that do not send injectedAt also set hotReloadedAt at start-up and on every info request,
+    // so theirs is not the time of a reload.
+    const reloaded = injectedAt ? formatMetaTime(hotReloadedAt) : '';
+    return `已熱重載 ${hotReloadCount} 次${reloaded ? `（最近 ${reloaded}）` : ''} · `;
   }
 
   function renderControlsSection() {
@@ -2325,8 +2350,7 @@ ${alignNativeSnowOnCodex}
     ul.textContent = `版本 v${buildMeta.version || CORE.version}${buildMeta.commit ? ` (${buildMeta.commit})` : ''}`;
     const ud = document.createElement('div');
     ud.className = 'ag-hf-desc';
-    const reloadTag = buildMeta.hotReloadCount > 0 ? `已熱重載 ${buildMeta.hotReloadCount} 次 · ` : '';
-    ud.textContent = updateState.message || `${reloadTag}修改程式碼時背景守護程式會自動熱重載。`;
+    ud.textContent = updateState.message || `${describeLoadedBuild()}修改程式碼時背景守護程式會自動熱重載。`;
     updLeft.append(ul, ud);
 
     const updActions = document.createElement('div');

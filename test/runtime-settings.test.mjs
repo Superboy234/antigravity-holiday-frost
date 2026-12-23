@@ -453,3 +453,45 @@ test('the reserved slot does not promise that new official decorations are archi
   assert.doesNotMatch(slot.textContent, /自動/);
   assert.match(slot.textContent, /隨外掛更新/);
 });
+
+const DAEMON_STARTED = '2026-12-20T01:00:00.000Z';
+const INJECTED = '2026-12-21T02:10:00.000Z';
+const RELOADED = '2026-12-22T03:20:00.000Z';
+const shownTime = (iso) =>
+  new Date(iso).toLocaleString('zh-TW', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
+
+for (const [name, meta, expected] of [
+  ['no build info at all', null, ''],
+  ['older daemon, never reloaded (its hotReloadedAt is the start-up time)', { hotReloadCount: 0, hotReloadedAt: DAEMON_STARTED }, ''],
+  ['older daemon, reloaded (the time may be later than the reload)', { hotReloadCount: 2, hotReloadedAt: RELOADED }, '已熱重載 2 次 · '],
+  [
+    'new daemon, never reloaded',
+    { hotReloadCount: 0, daemonStartedAt: DAEMON_STARTED, injectedAt: INJECTED, hotReloadedAt: null },
+    `於 ${shownTime(INJECTED)} 載入 · `
+  ],
+  [
+    'new daemon, reloaded',
+    { hotReloadCount: 3, daemonStartedAt: DAEMON_STARTED, injectedAt: RELOADED, hotReloadedAt: RELOADED },
+    `已熱重載 3 次（最近 ${shownTime(RELOADED)}） · `
+  ],
+  ['unreadable times', { hotReloadCount: 1, injectedAt: 'x', hotReloadedAt: 'y' }, '已熱重載 1 次 · ']
+]) {
+  test(`reload wording: ${name}`, (t) => {
+    const { env } = bootSettings(t, { runtime: { meta: meta && { version: '9.9.9', commit: null, ...meta } } });
+    openPluginTab(env);
+    const rows = pane(env).querySelectorAll('.ag-hf-row');
+    const text = rows[rows.length - 1].querySelector('.ag-hf-desc').textContent;
+    assert.equal(text, `${expected}修改程式碼時背景守護程式會自動熱重載。`);
+  });
+}
+
+test('a hot reload that fails without a message is not reported as done', async (t) => {
+  const requests = [];
+  const { env, runtime } = bootSettings(t, { runtime: { onAction: (json) => requests.push(JSON.parse(json)) } });
+  openPluginTab(env);
+  buttonByText(env, '熱重載').click();
+  runtime.onHostActionResult({ reqId: requests[0].reqId, result: { ok: false } });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.match(pane(env).textContent, /熱重載失敗/);
+  assert.doesNotMatch(pane(env).textContent, /熱重載完成/);
+});
