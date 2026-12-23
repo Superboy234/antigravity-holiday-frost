@@ -11,6 +11,8 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 export const REPO_ROOT = path.resolve(__dirname, '..');
 const GITHUB_REPO = 'Superboy234/antigravity-holiday-frost';
+const REMOTE_REF = 'refs/remotes/origin/main';
+const REMOTE_FETCH_REFSPEC = `+refs/heads/main:${REMOTE_REF}`;
 
 function runGit(args, { cwd = REPO_ROOT, timeoutMs = 12000 } = {}) {
   return new Promise((resolve) => {
@@ -112,34 +114,44 @@ export async function checkForUpdates(repoRoot = REPO_ROOT) {
     };
   }
 
-  const fetchRes = await runGit(['fetch', 'origin', 'main', '--quiet'], { cwd: repoRoot, timeoutMs: 15000 });
+  const failed = (message) => ({
+    ok: false,
+    status: 'error',
+    checkedAt,
+    localVersion: local.version,
+    localCommit: local.commit,
+    remoteCommit: null,
+    remoteSubject: '',
+    behindCount: 0,
+    dirty: local.dirty,
+    canAutoUpdate: false,
+    message
+  });
+
+  // Name the destination ref: a bare `git fetch origin main` only updates origin/main when the
+  // clone's own refspec covers it, which a single-branch or tag clone (`--branch v1.6.0`) does not.
+  const fetchRes = await runGit(['fetch', '--quiet', 'origin', REMOTE_FETCH_REFSPEC], {
+    cwd: repoRoot,
+    timeoutMs: 15000
+  });
   if (!fetchRes.ok) {
-    return {
-      ok: false,
-      status: 'error',
-      checkedAt,
-      localVersion: local.version,
-      localCommit: local.commit,
-      remoteCommit: null,
-      remoteSubject: '',
-      behindCount: 0,
-      dirty: local.dirty,
-      canAutoUpdate: false,
-      message: fetchRes.stderr || 'git fetch 失敗（請檢查網路連線）'
-    };
+    return failed(fetchRes.stderr || 'git fetch 失敗（請檢查網路連線）');
   }
 
-  const [remoteHead, behindRes, aheadRes, subjRes] = await Promise.all([
-    runGit(['rev-parse', '--short', 'origin/main'], { cwd: repoRoot }),
-    runGit(['rev-list', '--count', 'HEAD..origin/main'], { cwd: repoRoot }),
-    runGit(['rev-list', '--count', 'origin/main..HEAD'], { cwd: repoRoot }),
-    runGit(['log', '-1', '--pretty=%s', 'origin/main'], { cwd: repoRoot })
+  const [countRes, remoteRes] = await Promise.all([
+    runGit(['rev-list', '--left-right', '--count', `HEAD...${REMOTE_REF}`], { cwd: repoRoot }),
+    runGit(['log', '-1', '--format=%h%n%s', REMOTE_REF], { cwd: repoRoot })
   ]);
 
-  const behindCount = behindRes.ok ? Number.parseInt(behindRes.stdout, 10) || 0 : 0;
-  const aheadCount = aheadRes.ok ? Number.parseInt(aheadRes.stdout, 10) || 0 : 0;
-  const remoteCommit = remoteHead.ok ? remoteHead.stdout : null;
-  const remoteSubject = subjRes.ok ? subjRes.stdout : '';
+  // A comparison that could not be made is an error, never "0 commits behind".
+  const counts = countRes.ok ? /^(\d+)\s+(\d+)$/.exec(countRes.stdout) : null;
+  const [remoteCommit = '', remoteSubject = ''] = remoteRes.ok ? remoteRes.stdout.split(/\r?\n/) : [];
+  if (!counts || !remoteCommit) {
+    const detail = (countRes.stderr || remoteRes.stderr).split(/\r?\n/)[0];
+    return failed(`無法比對本機與遠端的提交（git 查詢失敗）${detail ? `：${detail}` : ''}`);
+  }
+  const aheadCount = Number.parseInt(counts[1], 10);
+  const behindCount = Number.parseInt(counts[2], 10);
 
   let status = 'up_to_date';
   let message = `已是最新版本 (${local.commit || local.version})`;
@@ -184,7 +196,7 @@ export async function applyUpdate(repoRoot = REPO_ROOT) {
   }
 
   const prevHead = pre.localCommit;
-  const diffRes = await runGit(['diff', '--name-only', 'HEAD..origin/main'], { cwd: repoRoot });
+  const diffRes = await runGit(['diff', '--name-only', `HEAD..${REMOTE_REF}`], { cwd: repoRoot });
   const changedFiles = diffRes.ok ? diffRes.stdout.split(/\r?\n/).filter(Boolean) : [];
 
   const pullRes = await runGit(['pull', '--ff-only', 'origin', 'main'], { cwd: repoRoot, timeoutMs: 20000 });

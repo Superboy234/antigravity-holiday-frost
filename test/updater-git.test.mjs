@@ -10,7 +10,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { applyUpdate, getLocalBuildInfo } from '../antigravity/updater.mjs';
+import { pathToFileURL } from 'node:url';
+import { applyUpdate, checkForUpdates, getLocalBuildInfo } from '../antigravity/updater.mjs';
 
 const WORK = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-hf-updater-'));
 
@@ -203,4 +204,74 @@ test('applyUpdate leaves a checkout with modified tracked files alone', needsGit
   assert.match(res.message, /未提交變更/);
   assert.equal(head(dir), fx.shas.v1);
   assert.equal(fs.readFileSync(path.join(dir, 'README.md'), 'utf8'), 'local edit\n');
+});
+
+test('checkForUpdates reports how far a clean clone is behind origin', needsGit, async () => {
+  const fx = getFixture();
+  const res = await checkForUpdates(cloneAt('v1'));
+  assert.equal(res.ok, true, res.message);
+  assert.equal(res.status, 'update_available');
+  assert.equal(res.behindCount, 2);
+  assert.equal(res.aheadCount, 0);
+  assert.equal(res.dirty, false);
+  assert.equal(res.canAutoUpdate, true);
+  assert.equal(res.localVersion, '1.0.0');
+  assert.equal(res.remoteSubject, 'v3');
+  assert.ok(res.localCommit && fx.shas.v1.startsWith(res.localCommit));
+  assert.ok(res.remoteCommit && fx.shas.v3.startsWith(res.remoteCommit));
+});
+
+test('checkForUpdates reports up to date, then ahead after a local commit', needsGit, async () => {
+  const dir = cloneAt('v3');
+  const upToDate = await checkForUpdates(dir);
+  assert.equal(upToDate.ok, true, upToDate.message);
+  assert.equal(upToDate.status, 'up_to_date');
+  assert.equal(upToDate.behindCount, 0);
+  assert.equal(upToDate.canAutoUpdate, false);
+
+  write(dir, 'local.txt', 'x\n');
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '--quiet', '-m', 'local work');
+  const ahead = await checkForUpdates(dir);
+  assert.equal(ahead.ok, true, ahead.message);
+  assert.equal(ahead.status, 'ahead');
+  assert.equal(ahead.aheadCount, 1);
+  assert.equal(ahead.behindCount, 0);
+  assert.equal(ahead.canAutoUpdate, false);
+});
+
+test('checkForUpdates sees new commits from a single-branch clone of a release tag', needsGit, async () => {
+  const fx = getFixture();
+  // `git clone --depth 1 --branch v1.0.0`: the clone's refspec only maps the tag, so a plain
+  // `git fetch origin main` never creates origin/main there.
+  const dir = path.join(WORK, 'pinned to tag');
+  git(WORK, 'clone', '--quiet', '--depth', '1', '--branch', 'v1.0.0', pathToFileURL(fx.origin).href, dir);
+  const before = spawnSync('git', ['rev-parse', '--verify', '--quiet', 'refs/remotes/origin/main'], {
+    cwd: dir,
+    windowsHide: true
+  });
+  assert.notEqual(before.status, 0, 'precondition: the clone has no origin/main yet');
+
+  const res = await checkForUpdates(dir);
+  assert.equal(res.ok, true, res.message);
+  assert.equal(res.status, 'update_available', res.message);
+  assert.equal(res.behindCount, 2);
+  assert.equal(res.canAutoUpdate, true);
+  assert.ok(res.remoteCommit && fx.shas.v3.startsWith(res.remoteCommit));
+});
+
+test('checkForUpdates reports an error when it cannot compare with origin', needsGit, async () => {
+  const fx = getFixture();
+  // A Release ZIP turned into a repository by hand: `git init` + `git remote add`, no commit yet.
+  const dir = path.join(WORK, 'unborn head');
+  write(dir, 'package.json', pkg('1.0.0'));
+  git(dir, 'init', '--quiet');
+  git(dir, 'remote', 'add', 'origin', fx.origin);
+
+  const res = await checkForUpdates(dir);
+  assert.equal(res.ok, false, 'a failed comparison must not be reported as "up to date"');
+  assert.equal(res.status, 'error');
+  assert.equal(res.canAutoUpdate, false);
+  assert.equal(res.behindCount, 0);
+  assert.match(res.message, /無法比對/);
 });
