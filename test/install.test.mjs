@@ -438,6 +438,44 @@ test('status calls the daemon running only when it was verified', () => {
   assert.match(installer.describeDaemonState({ state: 'unknown', pid: 4 }), /^unverified \(PID 4 /);
 });
 
+test('the Node gate mirrors package.json engines and requires the built-in WebSocket', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
+  assert.equal(pkg.engines.node, `>=${installer.MIN_NODE_VERSION}`);
+
+  assert.equal(installer.isSupportedNode('18.19.1', false), false);
+  assert.equal(installer.isSupportedNode('20.11.1', true), false);
+  assert.equal(installer.isSupportedNode('22.12.0', true), false);
+  assert.equal(installer.isSupportedNode('22.13.0', true), true);
+  assert.equal(installer.isSupportedNode('22.13.1', true), true);
+  assert.equal(installer.isSupportedNode('23.0.0', true), true);
+  assert.equal(installer.isSupportedNode('v24.21.0', true), true);
+  assert.equal(installer.isSupportedNode('24.21.0', false), false, 'a new Node without WebSocket cannot attach either');
+  assert.equal(installer.isSupportedNode('100.0.0', true), true);
+  assert.equal(installer.isSupportedNode('not-a-version', true), false);
+  assert.equal(installer.isSupportedNode(), true, 'the test runner itself must satisfy engines');
+});
+
+test('an unsupported Node gets an explanation, a supported one gets none', () => {
+  assert.equal(installer.describeNodeRequirement('24.21.0', true), '');
+  const tooOld = installer.describeNodeRequirement('20.11.1', true);
+  assert.match(tooOld, /20\.11\.1/);
+  assert.match(tooOld, new RegExp(`>= ?${installer.MIN_NODE_VERSION.replaceAll('.', '\\.')}`));
+  assert.match(installer.describeNodeRequirement('24.21.0', false), /WebSocket/);
+});
+
+test('install checks the Node version before it changes anything', () => {
+  const start = INSTALL_SOURCE.indexOf("if (cmd === 'install') {");
+  const end = INSTALL_SOURCE.indexOf("if (cmd === 'uninstall') {");
+  assert.ok(start >= 0 && end > start, 'install branch of main() not found');
+  const branch = INSTALL_SOURCE.slice(start, end);
+  const gate = branch.indexOf('describeNodeRequirement()');
+  assert.ok(gate >= 0, 'install does not check the Node version');
+  for (const sideEffect of ['writeConfig(', 'installAndStartDaemonService(', 'installOptionalSidecar(', 'removeSidecarPlugin(']) {
+    assert.ok(gate < branch.indexOf(sideEffect), `Node check must come before ${sideEffect}`);
+  }
+  assert.match(branch.slice(gate, branch.indexOf('writeConfig(')), /process\.exit\(1\)/);
+});
+
 test('the installed sidecar has no dangling relative import', (t) => {
   const pluginDir = path.join(makeTempDir(t, 'graph'), 'antigravity-holiday-frost');
   installer.installSidecarTo(pluginDir);

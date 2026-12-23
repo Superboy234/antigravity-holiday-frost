@@ -36,6 +36,45 @@ const WIN_VBS_PATH = path.join(RUNTIME_DATA_DIR, 'holiday-frost-daemon.vbs');
 const SIDECAR_PLUGIN_DIR = path.join(os.homedir(), '.gemini', 'config', 'plugins', 'antigravity-holiday-frost');
 const DAEMON_SCRIPT = path.join(REPO_ROOT, 'antigravity', 'cdp-daemon.mjs');
 
+/** Same floor as package.json "engines"; test/install.test.mjs keeps the two in step. */
+export const MIN_NODE_VERSION = '22.13.0';
+
+function parseNodeVersion(version) {
+  const match = /^v?(\d+)\.(\d+)\.(\d+)/.exec(String(version ?? '').trim());
+  return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : null;
+}
+
+/**
+ * Whether a Node runtime can run the daemon: at least MIN_NODE_VERSION and with the built-in WebSocket
+ * client the CDP bridge connects through. The launchers pin the installing Node, so this is the runtime
+ * the daemon will get.
+ */
+export function isSupportedNode(
+  version = process.versions.node,
+  hasWebSocket = typeof globalThis.WebSocket === 'function'
+) {
+  const have = parseNodeVersion(version);
+  const need = parseNodeVersion(MIN_NODE_VERSION);
+  if (!have || !hasWebSocket) return false;
+  for (let i = 0; i < need.length; i++) {
+    if (have[i] !== need[i]) return have[i] > need[i];
+  }
+  return true;
+}
+
+/** Empty for a supported runtime, otherwise the reason `install` refuses to continue. */
+export function describeNodeRequirement(
+  version = process.versions.node,
+  hasWebSocket = typeof globalThis.WebSocket === 'function'
+) {
+  if (isSupportedNode(version, hasWebSocket)) return '';
+  const cause = hasWebSocket ? '' : ' with the built-in WebSocket client enabled';
+  return (
+    `Node.js ${version} cannot run the Holiday Frost daemon: it requires Node.js >= ${MIN_NODE_VERSION}${cause}. ` +
+    `The daemon would start but could never attach to Antigravity. Install a supported Node.js and run the installer with it (this one is ${process.execPath}).`
+  );
+}
+
 function getWindowsStartupVbsPath() {
   const appData = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
   return path.join(
@@ -613,6 +652,12 @@ async function main() {
   }
 
   if (cmd === 'install') {
+    // The launchers pin this very Node, so an unsupported one would yield a daemon that never injects.
+    const nodeProblem = describeNodeRequirement();
+    if (nodeProblem) {
+      console.error(`[holiday-frost] ${nodeProblem}`);
+      process.exit(1);
+    }
     const cfgPath = resolveConfigPath();
     if (!fs.existsSync(cfgPath)) {
       writeConfig({}, cfgPath);
