@@ -338,3 +338,32 @@ test('a daemon that lost the pid file does not touch the status of the running o
   bridge.reportError(new Error('late'));
   assert.deepEqual(written, []);
 });
+
+// --- cdp-9 / updater-installer-8: self-restart after an update ------------------------------------------
+
+test('a self-restart keeps the options the daemon was started with', () => {
+  const script = 'C:\\frost\\antigravity\\cdp-daemon.mjs';
+  // What install.mjs writes: Run """<node>"" ""<script>"" --quiet"
+  const vbsContent = `WshShell.Run """C:\\node.exe"" ""${script}"" --quiet", 0, False\r\n`;
+  const build = (argv, options = {}) =>
+    daemon.buildRespawnCommand(argv, { platform: 'win32', env: {}, vbsContent, script, ...options });
+
+  // The installed launcher, only when nothing would be lost
+  assert.deepEqual(build(['--quiet']), { launcher: 'vbs', args: ['--quiet'] });
+  assert.equal(build(['--quiet'], { vbsContent: null }).launcher, 'node');
+  assert.equal(build(['--quiet'], { platform: 'linux' }).launcher, 'node');
+  assert.equal(build(['--quiet'], { script: 'D:\\other\\antigravity\\cdp-daemon.mjs' }).launcher, 'node', 'another checkout');
+  assert.equal(build(['--quiet'], { env: { AG_HOLIDAY_FROST_CONFIG: 'D:\\work.json' } }).launcher, 'node', 'WMI drops it');
+
+  const argv = ['--config', 'D:\\frost\\work.json', '--port', '9333', '--channel=insiders', '--allow-default-port'];
+  for (const platform of ['win32', 'darwin', 'linux']) {
+    assert.deepEqual(build(argv, { platform }), { launcher: 'node', args: [...argv, '--quiet'] }, platform);
+  }
+  assert.deepEqual(build(['--once', '--uninstall-live']).args, ['--quiet'], 'one-shot modes are never passed on');
+});
+
+test('a daemon owned by launchd or systemd starts no copy of itself', () => {
+  for (const serviceManager of ['launchd', 'systemd']) {
+    assert.equal(daemon.buildRespawnCommand(['--quiet'], { env: {}, serviceManager }).launcher, 'service');
+  }
+});

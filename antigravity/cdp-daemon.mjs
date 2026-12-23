@@ -308,8 +308,44 @@ export function parseCliArgs(argv = process.argv.slice(2)) {
   };
 }
 
+/**
+ * How to replace this daemon after an update: { launcher, args }.
+ *   'service' - launchd / systemd owns the process and restarts it; a copy started here would survive
+ *               next to the restarted job.
+ *   'vbs'     - the installed Windows launcher, started through WMI so that it leaves our job object. It
+ *               hard-codes "--quiet" and does not get our environment, so it is only used when neither
+ *               matters and when it starts this very script (it is shared by all checkouts).
+ *   'node'    - a detached copy with the same options.
+ */
+export function buildRespawnCommand(
+  argv,
+  { platform = process.platform, env = process.env, vbsContent = null, script = __filename, serviceManager = null } = {}
+) {
+  const args = argv.filter((arg) => !['--quiet', '--once', '--uninstall-live'].includes(arg));
+  args.push('--quiet'); // the replacement has no console
+  if (serviceManager) return { launcher: 'service', args };
+  const customEnv = Object.keys(env).some((key) => key.startsWith('AG_HOLIDAY_FROST_') && env[key]);
+  const vbsStartsThisScript =
+    typeof vbsContent === 'string' && vbsContent.toLowerCase().includes(`"${script}"`.toLowerCase());
+  if (platform === 'win32' && args.length === 1 && !customEnv && vbsStartsThisScript) return { launcher: 'vbs', args };
+  return { launcher: 'node', args };
+}
+
+function readWinLauncher() {
+  try {
+    return fs.readFileSync(WIN_VBS_PATH, 'utf8');
+  } catch {
+    return null;
+  }
+}
+
 function respawnDaemonSelf() {
-  if (process.platform === 'win32' && fs.existsSync(WIN_VBS_PATH)) {
+  const { launcher, args } = buildRespawnCommand(process.argv.slice(2), {
+    vbsContent: process.platform === 'win32' ? readWinLauncher() : null,
+    serviceManager: getServiceManager()
+  });
+  if (launcher === 'service') return;
+  if (launcher === 'vbs') {
     const escaped = WIN_VBS_PATH.replace(/'/g, "''");
     const psCmd = `Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = 'wscript.exe //B //NoLogo "${escaped}"' } | Out-Null`;
     const res = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psCmd], {
@@ -319,7 +355,7 @@ function respawnDaemonSelf() {
     });
     if (res.status === 0) return;
   }
-  const child = spawn(process.execPath, [__filename, '--quiet'], {
+  const child = spawn(process.execPath, [__filename, ...args], {
     detached: true,
     stdio: 'ignore',
     windowsHide: true
