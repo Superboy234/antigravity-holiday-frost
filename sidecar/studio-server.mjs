@@ -30,6 +30,9 @@ const DEFAULT_STANDALONE_PORT = 8791;
 // anything longer (or declared longer) is cut off.
 const MAX_BODY_BYTES = 64 * 1024;
 const HARD_BODY_CAP_BYTES = 4 * 1024 * 1024;
+// Server-side failures go to stderr, at most one line per interval (the file header's promise of
+// minimal logging: a save that keeps failing during a slider drag must not flood the task log).
+const ERROR_LOG_INTERVAL_MS = 5000;
 
 const LOOPBACK_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '[::1]']);
 
@@ -100,6 +103,13 @@ function httpError(statusCode, message, { closeConnection = false } = {}) {
   const err = new Error(message);
   err.statusCode = statusCode;
   err.closeConnection = closeConnection;
+  return err;
+}
+
+/** A failure on our side. `message` is what the client may see; `cause` only ever reaches the log. */
+function serverError(message, cause) {
+  const err = new Error(message, { cause });
+  err.statusCode = 500;
   return err;
 }
 
@@ -696,9 +706,27 @@ function renderStudioHtml({ csrfToken, isSidebar }) {
 export function createStudioServer({
   configPath = resolveConfigPath(),
   authToken = '',
-  enableCdp = false
+  enableCdp = false,
+  logError = (line) => console.error(line),
+  errorLogIntervalMs = ERROR_LOG_INTERVAL_MS
 } = {}) {
   const token = authToken || crypto.randomBytes(24).toString('hex');
+  let lastFailureLogAt = -Infinity;
+  let unreportedFailures = 0;
+  const reportFailure = (route, cause) => {
+    const now = Date.now();
+    if (now - lastFailureLogAt < errorLogIntervalMs) {
+      unreportedFailures++;
+      return;
+    }
+    const detail = (cause && cause.message) || String(cause);
+    const more = unreportedFailures ? ` (${unreportedFailures} more since the last report)` : '';
+    lastFailureLogAt = now;
+    unreportedFailures = 0;
+    try {
+      logError(`[sidecar] ${route} failed: ${detail}${more}`);
+    } catch {}
+  };
   const engineSrc = fs.readFileSync(ENGINE_CORE_PATH, 'utf8');
   const cdpBridge = enableCdp ? createCdpBridge({ configPath }) : null;
   if (cdpBridge) {
@@ -706,10 +734,17 @@ export function createStudioServer({
   }
 
   const server = http.createServer(async (req, res) => {
+    const method = (req.method || 'GET').toUpperCase();
+    let route = method;
     try {
-      const url = new URL(req.url || '/', `http://${LOOPBACK_HOST}`);
+      let url;
+      try {
+        url = new URL(req.url || '/', `http://${LOOPBACK_HOST}`);
+      } catch {
+        throw httpError(400, 'Bad request');
+      }
       const pathname = url.pathname;
-      const method = (req.method || 'GET').toUpperCase();
+      route = `${method} ${pathname}`;
 
       // DNS-rebinding guard: the page embeds the write token, so nothing at all is served to a request
       // that was addressed to a non-loopback name.
@@ -790,7 +825,12 @@ export function createStudioServer({
           sendJson(res, 200, { ok: true, config: readConfig(configPath), rejected });
           return;
         }
-        const saved = writeConfig(patch, configPath);
+        let saved;
+        try {
+          saved = writeConfig(patch, configPath);
+        } catch (cause) {
+          throw serverError('Could not save configuration', cause);
+        }
         if (cdpBridge) {
           await cdpBridge.broadcastConfig(saved);
         }
@@ -800,6 +840,12 @@ export function createStudioServer({
 
       sendJson(res, 404, { error: 'Not found' });
     } catch (err) {
+      // Errors raised with httpError()/serverError() carry a status and a message written in this file.
+      // Anything else is an unexpected failure whose text may hold local paths: the client gets a
+      // generic 500 and the detail goes to the log only.
+      const known = Boolean(err && err.statusCode);
+      const status = known ? err.statusCode : 500;
+      if (status >= 500) reportFailure(route, (err && err.cause) || err);
       if (res.headersSent) {
         res.destroy();
         return;
@@ -808,7 +854,7 @@ export function createStudioServer({
         // The rest of an oversized upload is not read: say so and end the connection after the reply.
         res.setHeader('Connection', 'close');
       }
-      sendJson(res, (err && err.statusCode) || 400, { error: (err && err.message) || 'Bad request' });
+      sendJson(res, status, { error: known ? err.message : 'Internal server error' });
     }
   });
 

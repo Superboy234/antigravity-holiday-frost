@@ -417,3 +417,64 @@ test('POST /api/config answers an oversized body with 413 instead of resetting t
   assert.equal(ok.status, 200);
   assert.equal(readConfig(cfgPath).theme, 'sakura-drift');
 });
+
+test('a failed save is a generic 500 for the client and a detailed line in the server log', async (t) => {
+  // A regular file where the config directory should be: nothing can ever be written below it,
+  // however the store goes about saving.
+  const blockerDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-hf-studio-blocked-'));
+  t.after(() => fs.rmSync(blockerDir, { recursive: true, force: true }));
+  const blocker = path.join(blockerDir, 'not-a-directory');
+  fs.writeFileSync(blocker, 'x');
+  const logged = [];
+  const { port } = await startStudio(t, {
+    configPath: path.join(blocker, 'holiday-frost.json'),
+    logError: (line) => logged.push(line)
+  });
+  const secretDirName = path.basename(blockerDir);
+
+  const failed = await postConfig(port, { snowDensity: 1.2 });
+  assert.equal(failed.status, 500, 'a server-side failure is not a client error');
+  assert.deepEqual(JSON.parse(failed.text), { error: 'Could not save configuration' });
+  for (const leak of [secretDirName, 'not-a-directory', os.homedir(), '.tmp', 'mkdir', 'rename']) {
+    assert.equal(failed.text.includes(leak), false, `response leaks ${leak}`);
+  }
+
+  // The operator still gets the real reason, path included, on the server side.
+  assert.equal(logged.length, 1);
+  assert.match(logged[0], /^\[sidecar\] POST \/api\/config failed: /);
+  assert.ok(logged[0].includes(secretDirName), logged[0]);
+
+  // A save that keeps failing (slider drag) does not flood the log.
+  for (let i = 0; i < 5; i++) assert.equal((await postConfig(port, { snowDensity: 1.3 })).status, 500);
+  assert.equal(logged.length, 1);
+
+  // Client errors keep their own status and message, and are not logged.
+  const badUrl = await rawRequest(port, { pathName: '//[' });
+  assert.equal(badUrl.status, 400);
+  const bad = await postConfig(port, '[1]');
+  assert.equal(bad.status, 400);
+  assert.equal(JSON.parse(bad.text).error, 'Config payload must be a JSON object');
+  const noToken = await postConfig(port, { snowDensity: 1.2 }, { 'X-Sidecar-Token': 'wrong' });
+  assert.equal(noToken.status, 403);
+  assert.equal(logged.length, 1);
+});
+
+test('suppressed failures are counted in the next log line', async (t) => {
+  const blockerDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-hf-studio-blocked-'));
+  t.after(() => fs.rmSync(blockerDir, { recursive: true, force: true }));
+  const blocker = path.join(blockerDir, 'not-a-directory');
+  fs.writeFileSync(blocker, 'x');
+  const logged = [];
+  const { port } = await startStudio(t, {
+    configPath: path.join(blocker, 'holiday-frost.json'),
+    logError: (line) => logged.push(line),
+    errorLogIntervalMs: 40
+  });
+
+  for (let i = 0; i < 3; i++) await postConfig(port, { snowDensity: 1.2 });
+  assert.equal(logged.length, 1);
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  await postConfig(port, { snowDensity: 1.2 });
+  assert.equal(logged.length, 2);
+  assert.match(logged[1], /2 more since the last report/);
+});
