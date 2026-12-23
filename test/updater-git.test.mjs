@@ -396,3 +396,14 @@ test('a request that throws does not block the ones after it', needsGit, async (
   await assert.rejects(checkForUpdates(42));
   assert.equal((await checkForUpdates(cloneAt('v3'))).status, 'up_to_date');
 });
+
+test('reading the build info does not take the index lock', needsGit, async () => {
+  const dir = cloneAt('v3');
+  git(dir, 'status'); // settle the index first
+  const index = path.join(dir, '.git', 'index');
+  const before = fs.readFileSync(index);
+  // A new mtime makes a plain `git status` refresh and rewrite the index.
+  fs.utimesSync(path.join(dir, 'README.md'), new Date(2001, 1, 1), new Date(2001, 1, 1));
+  assert.equal((await getLocalBuildInfo(dir)).dirty, false);
+  assert.ok(before.equals(fs.readFileSync(index)), 'git status rewrote .git/index');
+});

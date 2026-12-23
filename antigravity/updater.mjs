@@ -26,7 +26,10 @@ function gitEnv() {
     // would appear out of nowhere. Credentials that are already stored keep working.
     GIT_TERMINAL_PROMPT: '0',
     GIT_ASKPASS: '',
-    GCM_INTERACTIVE: 'never'
+    GCM_INTERACTIVE: 'never',
+    // `git status` must not lock and rewrite the index just to cache file times: the build info is
+    // also read while an update, or the user's own git command, is running in the checkout.
+    GIT_OPTIONAL_LOCKS: '0'
   };
 }
 
