@@ -107,6 +107,7 @@
   let scanTimer = null;
   let themeTimer = null;
   let contextTimer = null;
+  let removeQuickMenuListener = null;
   let domObserver = null;
   let attrObserver = null;
   let domReadyListener = null;
@@ -1114,6 +1115,8 @@ ${alignNativeSnowOnCodex}
   }
 
   function closeQuickMenu() {
+    removeQuickMenuListener?.();
+    removeQuickMenuListener = null;
     document.getElementById(POPOVER_ID)?.remove();
   }
 
@@ -1159,12 +1162,10 @@ ${alignNativeSnowOnCodex}
 
     document.body.appendChild(menu);
     const onOutside = (e) => {
-      if (!menu.contains(e.target)) {
-        closeQuickMenu();
-        window.removeEventListener('pointerdown', onOutside, true);
-      }
+      if (!menu.contains(e.target)) closeQuickMenu();
     };
     window.addEventListener('pointerdown', onOutside, true);
+    removeQuickMenuListener = () => window.removeEventListener('pointerdown', onOutside, true);
   }
 
   // The collapsed floating pill reuses .surface-composer for a 42px trigger button. The official effect

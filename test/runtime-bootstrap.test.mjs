@@ -332,3 +332,26 @@ test('composer targeting: the collapsed floating pill is left alone and the card
   assert.ok(bare.card.querySelector('[data-ag-hf-role="frost"]'));
   assert.equal(runtime.getStats().attachedCount, 1);
 });
+
+/** Right-click the snow ridge and press the first quick-menu item (toggles the master switch). */
+function toggleFromQuickMenu(env, composer) {
+  const ridgeHit = composer.outer.querySelector('[data-ag-hf-role="ridge-hit"]');
+  ridgeHit.dispatchEvent({ type: 'contextmenu', clientX: 200, clientY: 300 });
+  env.document.getElementById('ag-hf-quick-menu').querySelector('button').click();
+}
+
+test('closing the quick menu from one of its items leaves no listener behind', (t) => {
+  const env = setupDom(t);
+  const composer = env.createComposer();
+  const runtime = injectRuntime();
+
+  // The menu's own buttons are garbage once the menu is detached; only the window listener can leak.
+  const before = env.window.listenerCount('pointerdown');
+  for (let i = 0; i < 4; i++) toggleFromQuickMenu(env, composer);
+  assert.equal(env.document.getElementById('ag-hf-quick-menu'), null, 'the menu is closed');
+  assert.equal(env.window.listenerCount('pointerdown'), before, 'the outside-click listener is removed with the menu');
+
+  toggleFromQuickMenu(env, composer);
+  runtime.destroy();
+  assert.equal(env.window.listenerCount(), 0);
+});
