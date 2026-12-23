@@ -273,3 +273,21 @@ test('an update that needs a restart ends a managed sidecar with a failure and o
   assert.equal(standalone[0][0], 'log');
   assert.match(standalone[0][1], /restart/i);
 });
+
+test('isEntryScript recognises the server when it is started through a junction or symlink', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-hf-studio-link-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const realDir = path.join(dir, 'real');
+  const linkDir = path.join(dir, 'link');
+  fs.mkdirSync(realDir);
+  fs.writeFileSync(path.join(realDir, 'entry.mjs'), '// probe\n', 'utf8');
+  // 'junction' needs no privilege on Windows and is an ordinary directory symlink elsewhere.
+  fs.symlinkSync(realDir, linkDir, 'junction');
+  const moduleFile = fs.realpathSync(path.join(realDir, 'entry.mjs')); // what import.meta.url resolves to
+
+  const { isEntryScript } = studioModule;
+  assert.equal(isEntryScript(path.join(linkDir, 'entry.mjs'), moduleFile), true);
+  assert.equal(isEntryScript(moduleFile, moduleFile), true);
+  assert.equal(isEntryScript(path.join(realDir, 'other.mjs'), moduleFile), false);
+  assert.equal(isEntryScript(undefined, moduleFile), false);
+});

@@ -1004,8 +1004,24 @@ export function createRestartHandler({ managed, stop, logError = (line) => conso
   };
 }
 
-const isEntrypoint = process.argv[1] && path.resolve(process.argv[1]) === __filename;
-if (isEntrypoint) {
+/**
+ * Whether `argv1` (process.argv[1]) is this module file. Node resolves junctions and symlinks for
+ * import.meta.url but not for argv[1], so real paths are compared: with a plain comparison the server
+ * started through a linked directory exited with code 0 without listening.
+ */
+export function isEntryScript(argv1, moduleFile) {
+  if (!argv1) return false;
+  const canonical = (file) => {
+    try {
+      return fs.realpathSync.native(file); // also settles letter case on Windows
+    } catch {
+      return path.resolve(file);
+    }
+  };
+  return canonical(argv1) === canonical(moduleFile);
+}
+
+if (isEntryScript(process.argv[1], __filename)) {
   const argv = process.argv.slice(2);
   // stdout stays quiet (see the header); problems go to stderr.
   const { port, warning, error } = resolveStudioPort({ argv, env: process.env });
