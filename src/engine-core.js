@@ -2173,7 +2173,7 @@
           level = clamp01(external);
         }
       }
-      snowSim.setSnowpack(level, { snap: snap || !isAnimatingAllowed() });
+      snowSim.setSnowpack(level, { snap: snap || reducedMotion || document.hidden || !isIntersecting });
     }
 
     function setDismissVisible(visible) {
@@ -2467,11 +2467,13 @@
         handleTextLengthChange(len);
       },
       setSnowpack(fraction, opts = {}) {
-        // When nothing can animate (reduced motion, hidden, off-screen, unfocused) the ridge would never
-        // settle and avalanche puffs would never expire: snap to the new height and repaint once.
-        const snap = Boolean(opts.snap) || !isAnimatingAllowed();
-        snowSim.setSnowpack(fraction, { ...opts, snap });
-        if (snap) drawStaticSnow();
+        // Same rule as the internal context sync and the official effect: snap when the ridge could never
+        // settle (reduced motion, hidden document, off-screen), otherwise avalanche puffs would never
+        // expire. A merely unfocused window keeps the transition for when its loop resumes, but the
+        // parked picture is repainted now.
+        const snap = Boolean(opts && opts.snap) || reducedMotion || document.hidden || !isIntersecting;
+        snowSim.setSnowpack(fraction, { ...(opts || {}), snap });
+        if (snap || !isAnimatingAllowed()) drawStaticSnow();
         else scheduleSnowNext();
       },
       triggerBurst(count = 22, collapseBase = false) {

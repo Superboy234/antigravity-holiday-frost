@@ -328,3 +328,25 @@ test('config changes that do not affect the frost picture do not repaint the fro
   ctrl.updateConfig({ frostEnabled: true });
   assert.equal(frostRenders(frost), renders);
 });
+
+test('an unfocused window is repainted on setSnowpack but keeps the transition (and its avalanche) for the user', (t) => {
+  const { env, ctrl, snow } = setup(t);
+  env.runFrames(60);
+  ctrl.setSnowpack(0.9, { snap: true });
+  env.setFocused(false);
+
+  // Same rule as the official effect: only reduced motion, a hidden document or an off-screen composer
+  // snap. A drop of 0.15 or more in a merely unfocused window still queues its avalanche.
+  const fills = snow.fill;
+  ctrl.setSnowpack(0.2, { snap: false });
+  assert.ok(snow.fill > fills, 'the parked picture is repainted right away');
+  assert.deepEqual(env.pending(), IDLE, 'without starting a loop');
+
+  env.setFocused(true);
+  env.runFrames(3);
+  assert.deepEqual(
+    { raf: env.pending().raf > 0, timeouts: env.pending().timeouts },
+    { raf: true, timeouts: 0 },
+    'the avalanche plays at full frame rate once the user is back'
+  );
+});
