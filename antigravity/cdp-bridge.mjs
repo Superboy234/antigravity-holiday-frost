@@ -112,6 +112,8 @@ export class CdpTargetSession {
     this.wsUrl = target.webSocketDebuggerUrl;
     // Main-frame URL; kept current from Page.frameNavigated so eligibility can be re-checked later
     this.url = target.url;
+    // How the port was found: 'explicit' | 'app' | 'default' (see discoverCandidatePorts), set by the bridge
+    this.portTrust = null;
     this._onSaveConfig = onSaveConfig;
     this._onAction = onAction;
     this._onClosed = onClosed;
@@ -363,10 +365,11 @@ export class CdpTargetSession {
 export async function removeLiveOverlay({
   channel = 'auto',
   explicitPort = null,
+  allowDefaultPort = false,
   probe: probeTargets = probeActiveTargets,
   WebSocketImpl = null
 } = {}) {
-  const probe = await probeTargets({ channel, explicitPort });
+  const probe = await probeTargets({ channel, explicitPort, allowDefaultPort });
   if (probe.targets.length === 0) {
     return { port: null, cleaned: 0 };
   }
@@ -390,6 +393,7 @@ export function createCdpBridge({
   configPath = resolveConfigPath(),
   channel = 'auto',
   explicitPort = null,
+  allowDefaultPort = false,
   pollTargetMs = 15000,
   idleRetryMinMs = 3000,
   idleRetryMaxMs = 12000,
@@ -399,7 +403,8 @@ export function createCdpBridge({
   // Injection seams (tests / embedders); the defaults keep the production behaviour
   probe: probeTargets = probeActiveTargets,
   WebSocketImpl = null,
-  getBuildInfo = getLocalBuildInfo
+  getBuildInfo = getLocalBuildInfo,
+  updater = { checkForUpdates, applyUpdate }
 } = {}) {
   const HEALTH_PROBE_TIMEOUT_MS = 2500;
   const MAX_INJECT_SKIP_POLLS = 20;
@@ -686,12 +691,22 @@ export function createCdpBridge({
         return;
       }
       if (action === 'checkUpdate') {
-        const res = await checkForUpdates();
+        const res = await updater.checkForUpdates();
         await reply(res);
         return;
       }
       if (action === 'applyUpdate') {
-        const res = await applyUpdate();
+        // The opt-in 9222 / 9223 guess is good enough to draw snow, not to let the page start a git pull
+        if (sessions.get(sourceTargetId)?.portTrust === 'default') {
+          await reply({
+            ok: false,
+            applied: false,
+            status: 'error',
+            message: '目前連線使用預設除錯埠（--allow-default-port），已停用一鍵更新；請以 --port 指定 Antigravity 的除錯埠後再試'
+          });
+          return;
+        }
+        const res = await updater.applyUpdate();
         if (res.ok && res.applied) {
           await hotReloadAll('git-update');
           await reply(res);
@@ -739,7 +754,7 @@ export function createCdpBridge({
     if (stopped || syncing) return 0;
     syncing = true;
     try {
-      const probe = await probeTargets({ channel, explicitPort });
+      const probe = await probeTargets({ channel, explicitPort, allowDefaultPort });
       if (stopped || probe.targets.length === 0) return 0;
 
       if (probe.port !== activePort) {
@@ -774,6 +789,7 @@ export function createCdpBridge({
             }
           }
         });
+        session.portTrust = probe.trust || null;
         try {
           await session.connect();
           if (stopped) {

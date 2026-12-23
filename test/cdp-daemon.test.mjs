@@ -281,3 +281,8 @@ test('a service-managed loser stands by until the holder exits instead of exitin
   assert.equal(polls, 4);
   assert.deepEqual(sleeps, [10000, 10000, 10000]);
 });
+
+test('--allow-default-port is off unless given', () => {
+  assert.equal(daemon.parseCliArgs(['--quiet']).allowDefaultPort, false);
+  assert.equal(daemon.parseCliArgs(['--quiet', '--allow-default-port']).allowDefaultPort, true);
+});

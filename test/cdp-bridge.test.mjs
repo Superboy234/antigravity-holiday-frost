@@ -453,3 +453,31 @@ test('the host check runs again after a navigation: a dev page on the same targe
   assert.equal(page.methods().filter((method) => method === 'Runtime.removeBinding').length, 2);
   assert.equal(JSON.parse(fs.readFileSync(configPath, 'utf8')).enabled, true, 'its binding call was refused');
 });
+
+// --- the opt-in default-port guess may not start updates ----------------------------------------------
+
+const ACTION_RESULT_RE = /onHostActionResult\((\{.*\})\); \}$/;
+const actionResults = (page) =>
+  page.sent.map((msg) => ACTION_RESULT_RE.exec(String(msg.params?.expression || ''))).filter(Boolean).map((m) => JSON.parse(m[1]));
+
+test('applyUpdate is refused when the port came from the default-port fallback, and served otherwise', async (t) => {
+  for (const [trust, allowed] of [['app', true], ['explicit', true], ['default', false]]) {
+    const page = new FakePage('A');
+    let pulls = 0;
+    const { bridge } = setupBridge(t, [page], {
+      probe: async () => ({ port: 9222, source: 'fake', trust, targets: [page.target] }),
+      updater: {
+        checkForUpdates: async () => ({ ok: true }),
+        applyUpdate: async () => {
+          pulls += 1;
+          return { ok: true, applied: false, status: 'up_to_date' };
+        }
+      }
+    });
+    await bridge.syncTargets();
+    page.bindingCalled('__agHolidayFrostAction', { reqId: 'r1', action: 'applyUpdate' });
+    await waitFor(() => actionResults(page).length === 1, `reply for ${trust}`);
+    assert.equal(pulls, allowed ? 1 : 0, trust);
+    assert.equal(actionResults(page)[0].result.ok, allowed, trust);
+  }
+});

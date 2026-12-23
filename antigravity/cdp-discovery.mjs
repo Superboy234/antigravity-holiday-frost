@@ -1,6 +1,11 @@
 /**
  * Cross-platform local CDP discovery for Antigravity App (antigravity/cdp-discovery.mjs).
  * Read-only discovery: inspects DevToolsActivePort & argv.json without modifying any app files.
+ *
+ * Only ports that belong to Antigravity are contacted: an explicit --port / AG_HOLIDAY_FROST_CDP_PORT,
+ * else the ports its own files name. The conventional 9222 / 9223 are a guess (any Chromium uses them)
+ * and need an opt-in. Every port that was not given explicitly must identify itself as Antigravity in
+ * /json/version before its page list is read.
  */
 import fs from 'node:fs';
 import http from 'node:http';
@@ -100,7 +105,7 @@ export function readPortFile(portFilePath) {
   }
 }
 
-export function getChannelCandidates(channel = 'auto', platform = process.platform, homeDir = os.homedir()) {
+export function getChannelCandidates(channel = 'auto', platform = process.platform, homeDir = os.homedir(), env = process.env) {
   const channels = channel === 'stable' || channel === 'insiders' ? [channel] : ['stable', 'insiders'];
   return channels.map((ch) => {
     const isInsiders = ch === 'insiders';
@@ -109,10 +114,10 @@ export function getChannelCandidates(channel = 'auto', platform = process.platfo
     if (platform === 'darwin') {
       portFile = path.join(homeDir, 'Library', 'Application Support', appDirName, 'DevToolsActivePort');
     } else if (platform === 'win32') {
-      const appData = process.env.APPDATA || path.join(homeDir, 'AppData', 'Roaming');
+      const appData = env.APPDATA || path.join(homeDir, 'AppData', 'Roaming');
       portFile = path.join(appData, appDirName, 'DevToolsActivePort');
     } else {
-      const xdg = process.env.XDG_CONFIG_HOME || path.join(homeDir, '.config');
+      const xdg = env.XDG_CONFIG_HOME || path.join(homeDir, '.config');
       portFile = path.join(xdg, appDirName, 'DevToolsActivePort');
     }
     const argvFile = path.join(homeDir, isInsiders ? '.antigravity-insiders' : '.antigravity', 'argv.json');
@@ -125,58 +130,80 @@ export function getChannelCandidates(channel = 'auto', platform = process.platfo
   });
 }
 
-export function discoverCandidatePorts({ channel = 'auto', explicitPort = null } = {}) {
+/** Opt-in for the 9222 / 9223 guess: --allow-default-port, or AG_HOLIDAY_FROST_ALLOW_DEFAULT_PORT=1. */
+export function isDefaultPortAllowed(option = false, env = process.env) {
+  return option === true || (env.AG_HOLIDAY_FROST_ALLOW_DEFAULT_PORT || '').trim() === '1';
+}
+
+/**
+ * Ports to try, in order: [{ port, source, trust }].
+ *   trust 'explicit' - given by the user (cli, env). When there is one, nothing else is tried.
+ *   trust 'app'      - named by a file in Antigravity's own directories; may be stale.
+ *   trust 'default'  - the opt-in 9222 / 9223 guess, after everything else.
+ */
+export function discoverCandidatePorts({
+  channel = 'auto',
+  explicitPort = null,
+  allowDefaultPort = false,
+  env = process.env,
+  platform = process.platform,
+  homeDir = os.homedir()
+} = {}) {
   const ports = [];
-  const addPort = (port, source) => {
+  const addPort = (port, source, trust) => {
     const p = Number(port);
-    if (!Number.isFinite(p) || p <= 0 || p > 65535) return;
+    if (!Number.isInteger(p) || p <= 0 || p > 65535) return;
     if (!ports.some((item) => item.port === p)) {
-      ports.push({ port: p, source });
+      ports.push({ port: p, source, trust });
     }
   };
 
-  if (explicitPort) addPort(explicitPort, 'cli');
-  const envPort = Number.parseInt(process.env.AG_HOLIDAY_FROST_CDP_PORT || '', 10);
-  if (Number.isFinite(envPort) && envPort > 0) addPort(envPort, 'env');
+  if (explicitPort) addPort(explicitPort, 'cli', 'explicit');
+  const envPort = Number.parseInt(env.AG_HOLIDAY_FROST_CDP_PORT || '', 10);
+  if (Number.isFinite(envPort)) addPort(envPort, 'env', 'explicit');
+  if (ports.length > 0) return ports;
 
-  for (const cand of getChannelCandidates(channel)) {
+  const candidates = getChannelCandidates(channel, platform, homeDir, env);
+  for (const cand of candidates) {
     const activePort = readPortFile(cand.portFile);
-    if (activePort) addPort(activePort, `DevToolsActivePort(${cand.channel})`);
+    if (activePort) addPort(activePort, `DevToolsActivePort(${cand.channel})`, 'app');
     if (fs.existsSync(cand.argvFile)) {
       try {
         const argvPort = extractJsoncPort(fs.readFileSync(cand.argvFile, 'utf8'));
-        if (argvPort) addPort(argvPort, `argv.json(${cand.channel})`);
+        if (argvPort) addPort(argvPort, `argv.json(${cand.channel})`, 'app');
       } catch {}
     }
-    addPort(cand.fallbackPort, `default(${cand.channel})`);
+  }
+  if (isDefaultPortAllowed(allowDefaultPort, env)) {
+    for (const cand of candidates) addPort(cand.fallbackPort, `default(${cand.channel})`, 'default');
   }
   return ports;
 }
 
 // A real /json/list is a few hundred bytes per target; anything near this size is not a DevTools endpoint
-const MAX_TARGET_LIST_CHARS = 2 * 1024 * 1024;
+const MAX_REPLY_CHARS = 2 * 1024 * 1024;
 
 /**
- * GET http://127.0.0.1:<port>/json/list. Always settles, with [] on any failure:
+ * GET http://127.0.0.1:<port><path> as JSON. Always settles, with undefined on any failure:
  *   - `timeoutMs` is the socket idle timeout (connect / no bytes flowing);
  *   - the whole exchange is capped at 3 x timeoutMs, for a peer that keeps trickling bytes;
  *   - a response cut after the headers ('aborted' / 'close' without 'end') counts as a failure
  *     instead of leaving the promise pending, which used to wedge the bridge's target poll for good.
  */
-export function fetchJsonTargets(port, timeoutMs = 600) {
+function fetchJson(port, path, timeoutMs) {
   return new Promise((resolve) => {
     let settled = false;
     let req = null;
     let deadline = null;
-    const finish = (targets) => {
+    const finish = (value) => {
       if (settled) return;
       settled = true;
       clearTimeout(deadline);
-      resolve(targets);
+      resolve(value);
     };
     const fail = () => {
       if (settled) return;
-      finish([]);
+      finish(undefined);
       try {
         req?.destroy();
       } catch {}
@@ -186,17 +213,17 @@ export function fetchJsonTargets(port, timeoutMs = 600) {
     deadline = setTimeout(fail, Math.max(1, timeoutMs) * 3);
 
     try {
-      req = http.get({ host: '127.0.0.1', port, path: '/json/list', timeout: timeoutMs }, (res) => {
+      req = http.get({ host: '127.0.0.1', port, path, timeout: timeoutMs }, (res) => {
         if (res.statusCode !== 200) {
           res.resume();
-          finish([]);
+          finish(undefined);
           return;
         }
         let body = '';
         res.setEncoding('utf8');
         res.on('data', (chunk) => {
           body += chunk;
-          if (body.length > MAX_TARGET_LIST_CHARS) fail();
+          if (body.length > MAX_REPLY_CHARS) fail();
         });
         res.on('end', () => {
           if (!res.complete) {
@@ -204,10 +231,9 @@ export function fetchJsonTargets(port, timeoutMs = 600) {
             return;
           }
           try {
-            const parsed = JSON.parse(body);
-            finish(Array.isArray(parsed) ? parsed : []);
+            finish(JSON.parse(body));
           } catch {
-            finish([]);
+            finish(undefined);
           }
         });
         res.on('aborted', fail);
@@ -223,6 +249,34 @@ export function fetchJsonTargets(port, timeoutMs = 600) {
   });
 }
 
+async function fetchTargetList(port, timeoutMs = 600) {
+  const list = await fetchJson(port, '/json/list', timeoutMs);
+  return Array.isArray(list) ? list : null;
+}
+
+/** /json/list of a DevTools endpoint; [] when it cannot be read. */
+export async function fetchJsonTargets(port, timeoutMs = 600) {
+  return (await fetchTargetList(port, timeoutMs)) || [];
+}
+
+/** /json/version of a DevTools endpoint; null when it cannot be read. */
+export async function fetchJsonVersion(port, timeoutMs = 600) {
+  const info = await fetchJson(port, '/json/version', timeoutMs);
+  return info && typeof info === 'object' && !Array.isArray(info) ? info : null;
+}
+
+/**
+ * App version when /json/version describes Antigravity, else null. Electron puts "<app name>/<version>"
+ * (spaces removed) into the User-Agent; Chrome and other Electron apps have no such token.
+ */
+export function parseAntigravityVersion(versionInfo) {
+  for (const key of ['User-Agent', 'Browser']) {
+    const match = /(?:^|\s)Antigravity(?:-Insiders)?\/(\S+)/.exec(String(versionInfo?.[key] || ''));
+    if (match) return match[1].slice(0, 40);
+  }
+  return null;
+}
+
 export function isEligibleAntigravityTarget(target) {
   if (!target || typeof target !== 'object') return false;
   if (target.type !== 'page') return false;
@@ -230,18 +284,23 @@ export function isEligibleAntigravityTarget(target) {
   return isAllowedTargetUrl(target.url);
 }
 
-export async function probeActiveTargets(options = {}) {
-  const candidates = discoverCandidatePorts(options);
-  for (const cand of candidates) {
-    const list = await fetchJsonTargets(cand.port);
-    const eligible = list.filter(isEligibleAntigravityTarget);
-    if (eligible.length > 0) {
-      return {
-        port: cand.port,
-        source: cand.source,
-        targets: eligible
-      };
+/**
+ * First candidate port with eligible pages: { port, source, trust, appVersion, targets }.
+ * `fetchVersion` and `fetchList` (null = not reachable) are test seams.
+ */
+export async function probeActiveTargets({
+  fetchVersion = fetchJsonVersion,
+  fetchList = fetchTargetList,
+  ...options
+} = {}) {
+  for (const cand of discoverCandidatePorts(options)) {
+    const appVersion = parseAntigravityVersion(await fetchVersion(cand.port));
+    // A port file outlives the app, and its port may belong to another program by now
+    if (!appVersion && cand.trust !== 'explicit') continue;
+    const targets = ((await fetchList(cand.port)) || []).filter(isEligibleAntigravityTarget);
+    if (targets.length > 0) {
+      return { port: cand.port, source: cand.source, trust: cand.trust, appVersion, targets };
     }
   }
-  return { port: null, source: null, targets: [] };
+  return { port: null, source: null, trust: null, appVersion: null, targets: [] };
 }

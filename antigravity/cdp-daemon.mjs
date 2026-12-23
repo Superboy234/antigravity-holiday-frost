@@ -6,7 +6,11 @@
  *
  * Usage:
  *   node antigravity/cdp-daemon.mjs [--once] [--uninstall-live] [--port 9222] [--channel auto] [--quiet]
- *                                   [--config <file>] [--pid-file <file>]
+ *                                   [--config <file>] [--pid-file <file>] [--allow-default-port]
+ *
+ * The debugging port comes from Antigravity's own files; --port (or AG_HOLIDAY_FROST_CDP_PORT) names it
+ * instead. --allow-default-port (or AG_HOLIDAY_FROST_ALLOW_DEFAULT_PORT=1) also tries 9222 / 9223 when
+ * they identify themselves as Antigravity; in-app updates stay disabled on a port found that way.
  *
  * Only one long-running daemon runs per pid file: a second one exits (or, under launchd / systemd,
  * stands by) instead of taking over the pid file. `--pid-file` gives a deliberately separate instance
@@ -244,7 +248,7 @@ export function isMainModule(argv1, moduleFile, { realpath = fs.realpathSync, pl
   return canonical(argv1) === canonical(modulePath);
 }
 
-function parseCliArgs(argv = process.argv.slice(2)) {
+export function parseCliArgs(argv = process.argv.slice(2)) {
   const has = (flag) => argv.includes(flag);
   const get = (flag, fallback = null) => {
     for (let i = 0; i < argv.length; i++) {
@@ -259,6 +263,7 @@ function parseCliArgs(argv = process.argv.slice(2)) {
     uninstallLive: has('--uninstall-live'),
     quiet: has('--quiet'),
     port: rawPort ? Number.parseInt(rawPort, 10) : null,
+    allowDefaultPort: has('--allow-default-port'),
     channel: get('--channel', 'auto'),
     configPath: get('--config', ''),
     pidFile: get('--pid-file', '')
@@ -290,7 +295,11 @@ async function main() {
   const log = opts.quiet ? null : (msg) => console.log(msg);
 
   if (opts.uninstallLive) {
-    const res = await removeLiveOverlay({ channel: opts.channel, explicitPort: opts.port });
+    const res = await removeLiveOverlay({
+      channel: opts.channel,
+      explicitPort: opts.port,
+      allowDefaultPort: opts.allowDefaultPort
+    });
     if (log) {
       if (res.port) {
         log(`[holiday-frost] Removed live overlay from ${res.cleaned} target(s) on port ${res.port}.`);
@@ -317,6 +326,7 @@ async function main() {
     configPath,
     channel: opts.channel,
     explicitPort: opts.port,
+    allowDefaultPort: opts.allowDefaultPort,
     onRestartRequested: () => cleanupAndExit(true),
     logger: log
   });

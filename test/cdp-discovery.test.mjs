@@ -8,7 +8,12 @@ import {
   extractJsoncPort,
   readPortFile,
   isEligibleAntigravityTarget,
-  fetchJsonTargets
+  fetchJsonTargets,
+  fetchJsonVersion,
+  discoverCandidatePorts,
+  getChannelCandidates,
+  parseAntigravityVersion,
+  probeActiveTargets
 } from '../antigravity/cdp-discovery.mjs';
 
 /**
@@ -211,4 +216,118 @@ test('fetchJsonTargets refuses a body far larger than any real target list', asy
   const huge = `[${new Array(4000).fill(entry).join(',')}]`; // ~4 MB of valid JSON
   const port = await startScriptedServer(t, (socket) => socket.end(httpReply(huge)));
   assert.deepEqual(await settlesWithin(fetchJsonTargets(port, 2000), 6000, 'oversized fetch'), []);
+});
+
+// --- cdp-2: only ports that belong to Antigravity ----------------------------------------------------
+
+const APP_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Antigravity/2.43.0 Chrome/140.0.0.0 Electron/38.0.0 Safari/537.36';
+const CHROME_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
+const PAGE = { id: 'T1', type: 'page', url: 'http://127.0.0.1:41234/', webSocketDebuggerUrl: 'ws://127.0.0.1:1/devtools/page/T1' };
+
+/** Empty home directory and environment, plus a fake network that records which ports were contacted. */
+function setupDiscovery(t, endpoints = {}) {
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-hf-home-'));
+  t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
+  const env = {};
+  const contacted = [];
+  const options = {
+    homeDir,
+    env,
+    fetchVersion: async (port) => {
+      contacted.push(port);
+      return endpoints[port] ? { Browser: 'Chrome/140.0.0.0', 'User-Agent': endpoints[port].ua } : null;
+    },
+    fetchList: async (port) => {
+      contacted.push(`list:${port}`);
+      return endpoints[port] ? endpoints[port].targets : null;
+    }
+  };
+  const writePortFile = (channel, port) => {
+    const { portFile } = getChannelCandidates(channel, process.platform, homeDir, env)[0];
+    fs.mkdirSync(path.dirname(portFile), { recursive: true });
+    fs.writeFileSync(portFile, `${port}\n/devtools/browser/x\n`, 'utf8');
+  };
+  return { options, env, contacted, writePortFile };
+}
+
+test('9222 / 9223 are not contacted by default when the port file is missing or stale', async (t) => {
+  const { options, env, contacted, writePortFile } = setupDiscovery(t, {
+    9222: { ua: CHROME_UA, targets: [PAGE] },
+    9223: { ua: APP_UA, targets: [PAGE] }
+  });
+
+  assert.deepEqual((await probeActiveTargets(options)).targets, [], 'no port file');
+  assert.deepEqual(contacted, []);
+
+  writePortFile('stable', 50001); // nothing listens there any more
+  assert.deepEqual((await probeActiveTargets(options)).targets, [], 'stale port file');
+  assert.deepEqual(contacted, [50001]);
+
+  // Opt-in: tried last, and Chrome on 9222 is still refused
+  contacted.length = 0;
+  const viaFlag = await probeActiveTargets({ ...options, allowDefaultPort: true });
+  assert.deepEqual(contacted, [50001, 9222, 9223, 'list:9223']);
+  assert.deepEqual([viaFlag.port, viaFlag.source, viaFlag.trust], [9223, 'default(insiders)', 'default']);
+
+  env.AG_HOLIDAY_FROST_ALLOW_DEFAULT_PORT = '1';
+  assert.equal((await probeActiveTargets(options)).port, 9223);
+  env.AG_HOLIDAY_FROST_ALLOW_DEFAULT_PORT = '0';
+  assert.equal((await probeActiveTargets(options)).port, null);
+});
+
+test('a port file that now points at another program is refused without reading its page list', async (t) => {
+  const { options, contacted, writePortFile } = setupDiscovery(t, { 50001: { ua: CHROME_UA, targets: [PAGE] } });
+  writePortFile('stable', 50001);
+  assert.deepEqual(await probeActiveTargets(options), {
+    port: null,
+    source: null,
+    trust: null,
+    appVersion: null,
+    targets: []
+  });
+  assert.deepEqual(contacted, [50001]);
+});
+
+test('the port file of the running app is used, with the app version from /json/version', async (t) => {
+  const { options, writePortFile } = setupDiscovery(t, { 50001: { ua: APP_UA, targets: [PAGE] } });
+  writePortFile('insiders', 50001);
+  assert.deepEqual(await probeActiveTargets(options), {
+    port: 50001,
+    source: 'DevToolsActivePort(insiders)',
+    trust: 'app',
+    appVersion: '2.43.0',
+    targets: [PAGE]
+  });
+});
+
+test('an explicit port is the only one tried and needs no identity', async (t) => {
+  const { options, env, contacted, writePortFile } = setupDiscovery(t, { 50002: { ua: CHROME_UA, targets: [PAGE] } });
+  writePortFile('stable', 50001);
+  const viaCli = await probeActiveTargets({ ...options, explicitPort: 50002, allowDefaultPort: true });
+  assert.deepEqual([viaCli.port, viaCli.source, viaCli.trust, viaCli.appVersion], [50002, 'cli', 'explicit', null]);
+  assert.deepEqual(contacted, [50002, 'list:50002']);
+
+  env.AG_HOLIDAY_FROST_CDP_PORT = '50003';
+  assert.deepEqual(
+    discoverCandidatePorts({ ...options, explicitPort: 50002 }).map((cand) => [cand.port, cand.source]),
+    [[50002, 'cli'], [50003, 'env']]
+  );
+});
+
+test('parseAntigravityVersion accepts only the product token of the app', () => {
+  assert.equal(parseAntigravityVersion({ 'User-Agent': APP_UA }), '2.43.0');
+  assert.equal(parseAntigravityVersion({ Browser: 'Antigravity/2.43.0' }), '2.43.0');
+  assert.equal(parseAntigravityVersion({ 'User-Agent': APP_UA.replace('Antigravity/', 'Antigravity-Insiders/') }), '2.43.0');
+  for (const info of [null, {}, { 'User-Agent': CHROME_UA }, { 'User-Agent': 'NotAntigravity/1.0' }, { 'User-Agent': 'Antigravity' }]) {
+    assert.equal(parseAntigravityVersion(info), null, JSON.stringify(info));
+  }
+});
+
+test('fetchJsonVersion reads an object and answers null otherwise', async (t) => {
+  const good = await startScriptedServer(t, (socket) => socket.end(httpReply(JSON.stringify({ 'User-Agent': APP_UA }))));
+  assert.deepEqual(await settlesWithin(fetchJsonVersion(good), 3000, 'version'), { 'User-Agent': APP_UA });
+  const list = await startScriptedServer(t, (socket) => socket.end(httpReply('[]')));
+  assert.equal(await settlesWithin(fetchJsonVersion(list), 3000, 'array reply'), null);
 });
