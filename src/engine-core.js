@@ -1682,6 +1682,10 @@
     }
   }
 
+  // Frost grow/melt redraw gate (see stepFrost). 9.5 ms keeps every frame on displays up to ~105 Hz.
+  const FROST_MIN_DRAW_INTERVAL_MS = 9.5;
+  const FROST_MIN_DRAW_DELTA = 0.002;
+
   function attachHolidayFrost({
     outerEl,
     cardEl,
@@ -1795,6 +1799,9 @@
     let frostRaf = 0;
     let frostTimer = null;
     let frostLastTs = 0;
+    // Redraw gate for the grow/melt loop (see stepFrost).
+    let frostLastDrawTs = 0;
+    let frostDrawnGrowth = -1;
 
     let snowCtx = null;
     let snowDpr = getDevicePixelRatio();
@@ -1880,6 +1887,7 @@
         cornerLayout: vis.cornerLayout,
         gradient: vis.gradient
       });
+      frostDrawnGrowth = currentGrowth;
     }
 
     function stopFrostLoop() {
@@ -1910,7 +1918,20 @@
       } else if (currentGrowth !== targetGrowth) {
         currentGrowth = targetGrowth;
       }
-      drawFrostFrame(ts / 1000);
+      // The growth is integrated on every frame, but a full repaint of the layer (~2,600 canvas calls)
+      // is only worth it when the picture can differ: at most one repaint per FROST_MIN_DRAW_INTERVAL_MS
+      // (so 120/144/240 Hz panels do not repaint a multi-second fade faster than ~60-80 fps) and only
+      // once the growth has moved by FROST_MIN_DRAW_DELTA (0.002 = a quarter pixel of reach and half an
+      // 8-bit alpha step, which trims the long sub-perceptual tail of the exponential approach). The
+      // settling frame (!melting) is always painted, exactly on target.
+      if (
+        !melting ||
+        (ts - frostLastDrawTs >= FROST_MIN_DRAW_INTERVAL_MS &&
+          Math.abs(currentGrowth - frostDrawnGrowth) >= FROST_MIN_DRAW_DELTA)
+      ) {
+        drawFrostFrame(ts / 1000);
+        frostLastDrawTs = ts;
+      }
 
       if (melting) {
         frostRaf = window.requestAnimationFrame(stepFrost);

@@ -156,3 +156,55 @@ test('setSnowpack repaints the ridge at once when nothing can animate (reduced m
   const low = peak();
   assert.ok(low > 2.5 && low < tall, `the ridge settles at the 20% height instead of collapsing (got ${low.toFixed(2)}px)`);
 });
+
+/** Record the growth value of every frost render the controller performs. */
+function traceFrostGrowth(t) {
+  const proto = CORE.FrostCrystalRenderer.prototype;
+  const original = proto.render;
+  const growths = [];
+  proto.render = function tracedRender(opts) {
+    growths.push(opts.growth);
+    return original.call(this, opts);
+  };
+  t.after(() => {
+    proto.render = original;
+  });
+  return growths;
+}
+
+function maxStep(growths) {
+  let max = 0;
+  for (let i = 1; i < growths.length; i++) max = Math.max(max, Math.abs(growths[i] - growths[i - 1]));
+  return max;
+}
+
+for (const hz of [60, 144, 240]) {
+  test(`frost grow-in and melt repaint only when the picture can differ (${hz} Hz display)`, (t) => {
+    const growths = traceFrostGrowth(t);
+    const { env, ctrl } = setup(t);
+    const frameMs = 1000 / hz;
+    // One 60 Hz frame at the fastest point of each curve: the redraw gate must never be coarser than that.
+    const GROW_STEP_60HZ = 1.0 * (1 / 60) * 1.1;
+    const MELT_STEP_60HZ = 1.0 * (1 / 60) * 3.4;
+
+    env.runFrames(Math.ceil(7000 / frameMs), frameMs);
+    const growRenders = growths.length;
+    assert.equal(growths.at(-1), 1, 'the last frame of the grow-in is painted at exactly the target');
+    // Measured with the gate: 163 @60 Hz, 191 @144 Hz, 207 @240 Hz. Ungated: 316, 759, 1264.
+    assert.ok(growRenders <= 215, `grow-in took ${growRenders} full renders`);
+    assert.ok(growRenders >= 120, `grow-in still animates smoothly (${growRenders} renders over ~5 s)`);
+    assert.ok(maxStep(growths) <= GROW_STEP_60HZ + 1e-9, 'no painted step is larger than one 60 Hz frame of growth');
+    assert.equal(env.pending().raf, 0, 'the frost loop has stopped');
+
+    growths.length = 0;
+    ctrl.setTextLength(1000);
+    env.runFrames(Math.ceil(3000 / frameMs), frameMs);
+    const meltRenders = growths.length;
+    const target = CORE.computeWarmthRetention(1000, CORE.DEFAULT_CONFIG.meltCharCount, CORE.DEFAULT_CONFIG.typingMelt);
+    assert.equal(growths.at(-1), target, 'the melt ends exactly on its target');
+    // Measured with the gate: 70 @60 Hz, 83 @144 Hz, 91 @240 Hz. Ungated: 100, 241, 401.
+    assert.ok(meltRenders <= 95, `melt took ${meltRenders} full renders`);
+    assert.ok(maxStep([1, ...growths]) <= MELT_STEP_60HZ + 1e-9, 'no painted melt step is larger than one 60 Hz frame');
+    assert.equal(env.pending().raf, 0);
+  });
+}
