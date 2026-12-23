@@ -4,15 +4,21 @@ import {
   PRESET_SCHEMA_ID,
   MAX_PRESET_BYTES,
   exportPresetJson,
-  importPresetJson
+  importPresetJson,
+  sanitizeMetaText
 } from '../src/preset-io.mjs';
 import '../src/engine-core.js';
 
 const CORE = globalThis.__AG_HOLIDAY_FROST_CORE__;
 
 const CODECS = [
-  { name: 'node:src/preset-io.mjs', exportFn: exportPresetJson, importFn: importPresetJson },
-  { name: 'browser:src/engine-core.js', exportFn: CORE.exportPresetJson, importFn: CORE.importPresetJson }
+  { name: 'node:src/preset-io.mjs', exportFn: exportPresetJson, importFn: importPresetJson, sanitizeFn: sanitizeMetaText },
+  {
+    name: 'browser:src/engine-core.js',
+    exportFn: CORE.exportPresetJson,
+    importFn: CORE.importPresetJson,
+    sanitizeFn: CORE.sanitizeMetaText
+  }
 ];
 
 for (const codec of CODECS) {
@@ -244,6 +250,59 @@ for (const codec of CODECS) {
     assert.equal(deliberate.ok, true);
     assert.equal(deliberate.config.theme, 'sakura-drift');
     assert.equal(deliberate.config.nativeBehavior, 'yield');
+  });
+}
+
+// Text taken from a preset file ends up in the import notice of the settings tab. It is rendered as plain
+// text, so this is not about markup: it is about length, line breaks and invisible / direction-changing characters.
+for (const codec of CODECS) {
+  const wrap = (extra) => JSON.stringify({ $schema: PRESET_SCHEMA_ID, settings: { theme: 'winter-frost' }, ...extra });
+
+  test(`[${codec.name}] the version error never echoes long, multi-line or free-form preset text`, () => {
+    const resLong = codec.importFn(wrap({ formatVersion: 'A'.repeat(15000) }));
+    assert.equal(resLong.ok, false);
+    assert.ok(resLong.error.length < 100, `error text is ${resLong.error.length} chars long`);
+
+    const spoofText = '1）\n\n已安全導入 32 項設定 · 官方設定檔';
+    const resSpoof = codec.importFn(wrap({ formatVersion: spoofText }));
+    assert.equal(resSpoof.ok, false);
+    assert.equal(/[\r\n]/.test(resSpoof.error), false, 'error text must stay on one line');
+    assert.equal(resSpoof.error.includes('已安全導入'), false, 'preset-supplied sentences must not appear in the notice');
+    assert.ok(resSpoof.error.length < 100);
+
+    // JSON literals for other versions nobody should see echoed: bidi override, markup, wrong types, Infinity.
+    for (const literal of ['"\\u202E1"', '"2 "', '"<b>2</b>"', '""', '{}', 'null', 'true', '1e999']) {
+      const res = codec.importFn(`{"$schema":"${PRESET_SCHEMA_ID}","formatVersion":${literal},"settings":{"theme":"winter-frost"}}`);
+      assert.equal(res.ok, false, literal);
+      assert.match(res.error, /^[^\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069<>]{1,99}$/u, literal);
+    }
+    assert.equal(codec.importFn(wrap({})).ok, false, 'a wrapped preset without formatVersion is still rejected');
+
+    // An ordinary unsupported version is still named, so the user can tell it is a newer file.
+    assert.ok(codec.importFn(wrap({ formatVersion: 2 })).error.includes('formatVersion=2'));
+    assert.ok(codec.importFn(wrap({ formatVersion: '1.1-beta' })).error.includes('formatVersion=1.1-beta'));
+  });
+
+  test(`[${codec.name}] meta.name drops invisible / bidi / control characters and is never cut mid-character`, () => {
+    const res = codec.importFn(wrap({ formatVersion: 1, meta: { name: '\u202Eab\u2066c\u200B\u0085\u2069\uFEFF\u00AD\u{E0041}\u2028' } }));
+    assert.equal(res.ok, true);
+    assert.equal(res.meta.name, 'abc');
+
+    // Truncation counts characters (code points) and never leaves half of a surrogate pair behind.
+    const cut = codec.sanitizeFn('x'.repeat(47) + '\u{1F600}' + 'tail', 48);
+    assert.equal(cut, 'x'.repeat(47) + '\u{1F600}');
+    assert.equal(cut.isWellFormed(), true);
+    assert.equal(codec.sanitizeFn('\u{1F600}'.repeat(60)), '\u{1F600}'.repeat(48));
+
+    // A lone surrogate that arrives as a JSON escape is dropped instead of being shown as a replacement box.
+    const lone = codec.importFn(wrap({ formatVersion: 1 }).replace('"settings"', '"meta":{"name":"Snow\\ud83d Night\\udc00"},"settings"'));
+    assert.equal(lone.ok, true);
+    assert.equal(lone.meta.name, 'Snow Night');
+
+    // Ordinary names, including CJK and emoji, are untouched apart from trimming and the HTML-special strip.
+    assert.equal(codec.sanitizeFn('  Winter Aurora 冬日極光 \u2744\uFE0F  '), 'Winter Aurora 冬日極光 \u2744\uFE0F');
+    assert.equal(codec.sanitizeFn('Sakura <script>x</script> "Mix"'), 'Sakura scriptx/script Mix');
+    assert.equal(codec.sanitizeFn(42), '');
   });
 }
 

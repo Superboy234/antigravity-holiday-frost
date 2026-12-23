@@ -124,12 +124,28 @@ function isCustomLook(cfg) {
   );
 }
 
+// Characters that must never reach the UI from a preset file: C0/C1 controls (Cc), invisible format
+// characters such as bidi overrides, zero-width joiners, BOM and tag characters (Cf), private-use code
+// points (Co), line / paragraph separators (Zl, Zp), lone surrogates (Cs; with the `u` flag a valid
+// pair is one code point and is kept) and the HTML-special characters.
+const UNSAFE_META_CHARS_RE = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}<>'"`\\]/gu;
+const SAFE_VERSION_TOKEN_RE = /^[0-9A-Za-z._+-]{1,16}$/;
+
+/** Clean a short display string taken from a preset. `maxLen` counts code points, so no character is cut in half. */
 export function sanitizeMetaText(raw, maxLen = 48) {
   if (typeof raw !== 'string') return '';
-  return raw
-    .replace(/[\u0000-\u001f\u007f<>'"`\\]/g, '')
-    .trim()
-    .slice(0, maxLen);
+  const cleaned = raw.replace(UNSAFE_META_CHARS_RE, '').trim();
+  return Array.from(cleaned).slice(0, maxLen).join('');
+}
+
+/**
+ * The preset's formatVersion as it may be shown in an error: a finite number or a short plain token.
+ * Anything else (long text, sentences, markup, control characters) is not echoed at all.
+ */
+function describeFormatVersion(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  if (typeof value === 'string' && SAFE_VERSION_TOKEN_RE.test(value)) return value;
+  return '';
 }
 
 /**
@@ -235,7 +251,13 @@ export function importPresetJson(rawText, baseConfig = DEFAULT_CONFIG) {
       return { ok: false, error: `不支援的設定檔格式標頭（預期 ${PRESET_SCHEMA_ID}）` };
     }
     if (parsed.formatVersion !== PRESET_FORMAT_VERSION) {
-      return { ok: false, error: `不支援的設定檔版本（formatVersion=${String(parsed.formatVersion)}）` };
+      const shownVersion = describeFormatVersion(parsed.formatVersion);
+      return {
+        ok: false,
+        error: shownVersion
+          ? `不支援的設定檔版本（formatVersion=${shownVersion}）`
+          : '不支援的設定檔版本（formatVersion 缺漏或格式不正確）'
+      };
     }
     if (!parsed.settings || typeof parsed.settings !== 'object' || Array.isArray(parsed.settings)) {
       return { ok: false, error: '設定檔缺少合法的 settings 物件' };
