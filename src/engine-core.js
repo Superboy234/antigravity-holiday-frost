@@ -2540,10 +2540,11 @@
       },
       setSnowpack(fraction, opts = {}) {
         // Same rule as the internal context sync and the official effect: snap when the ridge could never
-        // settle (reduced motion, hidden document, off-screen), otherwise avalanche puffs would never
+        // settle (reduced motion, hidden document, off-screen, layer switched off or yielding), otherwise avalanche puffs would never
         // expire. A merely unfocused window keeps the transition for when its loop resumes, but the
         // parked picture is repainted now.
-        const snap = Boolean(opts && opts.snap) || reducedMotion || document.hidden || !isIntersecting;
+        const layerOff = !config.enabled || !config.snowEnabled;
+        const snap = Boolean(opts && opts.snap) || reducedMotion || document.hidden || !isIntersecting || layerOff;
         snowSim.setSnowpack(fraction, { ...(opts || {}), snap });
         if (snap || !isAnimatingAllowed()) drawStaticSnow();
         else scheduleSnowNext();

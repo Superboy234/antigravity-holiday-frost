@@ -77,8 +77,15 @@ test('SnowRidgeSimulation: a zero-dt draw with keepParticles repaints flakes and
 
   arcs = ctx.counts.arc;
   sim.stepAndDraw(ctx, 4.5, 0, palette, 'flake', { keepParticles: true });
-  assert.ok(ctx.counts.arc >= arcs + 12, 'flakes and the 12 puffs are painted');
+  const withPuffs = ctx.counts.arc - arcs;
   assert.equal(snapshot(), before, 'nothing moved, landed, aged or settled');
+
+  sim.clearPuffs();
+  arcs = ctx.counts.arc;
+  sim.stepAndDraw(ctx, 4.5, 0, palette, 'flake', { keepParticles: true });
+  const flakesOnly = ctx.counts.arc - arcs;
+  assert.ok(flakesOnly > 0, 'the flakes are painted');
+  assert.equal(withPuffs - flakesOnly, 12, 'and so is each of the 12 puffs');
 });
 
 test('an unfocused window never runs the frost loop: a text change is applied with one static draw', (t) => {
@@ -249,12 +256,14 @@ test('a disabled or yielding effect never reads the composer text, and catches u
   const { env, composer, ctrl } = setup(t, { config: { enabled: false } });
 
   const reads = env.counters.innerTextReads;
+  const frames = env.counters.rafRequested;
   for (let i = 1; i <= 20; i++) {
     env.typeInto(composer.input, 'x'.repeat(i * 10));
+    assert.deepEqual(env.pending(), IDLE, 'nothing is queued by the keystroke');
     env.runFrames(1);
   }
   assert.equal(env.counters.innerTextReads, reads, 'no reads while disabled (was 60 for 20 keystrokes)');
-  assert.deepEqual(env.pending(), IDLE, 'and no frames requested');
+  assert.equal(env.counters.rafRequested, frames, 'and no frames requested');
 
   ctrl.updateConfig({ enabled: true });
   assert.equal(env.counters.innerTextReads, reads + 1, 'exactly one catch-up read when the effect comes back');
@@ -599,4 +608,49 @@ test('frost keeps melting when the box is back before anyone could notice it was
   env.typeInto(composer.input, 'x'.repeat(60));
   env.runFrames(120);
   assert.ok(frost.fillRect > before + 500, 'the melt is painted');
+});
+
+test('a snowpack drop while the snow layer is off queues no avalanche for the moment it is switched on', (t) => {
+  for (const off of [{ enabled: false }, { snowEnabled: false }]) {
+    const { env, ctrl } = setup(t, { config: { snowpackLevel: 0.9 } });
+    env.runFrames(30);
+    ctrl.updateConfig(off);
+    const largest = largestPuff(t, () => {
+      // The runtime's context poll keeps reporting to a controller that yields to the official effect.
+      ctrl.setSnowpack(0.6, { snap: false });
+      ctrl.setSnowpack(0.3, { snap: false });
+    });
+    assert.equal(largest, 0, JSON.stringify(off));
+    env.uninstall();
+  }
+});
+
+test('switching the frost layer back on repaints exactly when something visible changed meanwhile', async (t) => {
+  const gradient = { customColorEnabled: true, colorMode: 'gradient', gradientShiftSpeed: 0 };
+  const cases = {
+    'nothing changed': [{}, {}, false],
+    'only the snow changed': [{}, { snowDensity: 1.8, fallSpeed: 2 }, false],
+    theme: [{}, { theme: 'sakura-drift' }, true],
+    frostIntensity: [{}, { frostIntensity: 0.4 }, true],
+    cornerStyle: [{}, { cornerStyle: 'sparkle-burst' }, true],
+    cornerLayout: [{}, { cornerLayout: 'all-corners' }, true],
+    'solid colour': [{ customColorEnabled: true }, { primaryColor: '#ff0000' }, true],
+    'gradient on': [{ customColorEnabled: true }, gradient, true],
+    'gradient angle': [gradient, { gradientAngle: 10 }, true],
+    'gradient type': [gradient, { gradientType: 'radial' }, true],
+    'text length (growth)': [{}, {}, true, (ctrl) => ctrl.setTextLength(40)]
+  };
+  for (const [name, [start, change, repaints, act]] of Object.entries(cases)) {
+    await t.test(name, (st) => {
+      const { env, ctrl, frost } = setup(st, { config: start });
+      env.runFrames(600);
+      env.setFocused(false); // no loop: every render below is caused by the switch itself
+      ctrl.updateConfig({ frostEnabled: false });
+      ctrl.updateConfig(change);
+      act?.(ctrl);
+      const before = frostRenders(frost);
+      ctrl.updateConfig({ frostEnabled: true });
+      assert.equal(frostRenders(frost) - before > 0, repaints);
+    });
+  }
 });
