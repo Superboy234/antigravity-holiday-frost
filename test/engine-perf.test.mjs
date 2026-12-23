@@ -30,8 +30,11 @@ function setup(t, { dom = {}, config = {}, attach = {} } = {}) {
   };
 }
 
-/** Number of full frost-layer renders so far (every render clears the canvas exactly once). */
-const frostRenders = (counts) => counts.clearRect;
+/**
+ * Number of full frost-layer renders so far. Every controller-driven render clears twice: once in device
+ * pixels (clearCanvas, exact for fractional DPR) and once more inside FrostCrystalRenderer.render().
+ */
+const frostRenders = (counts) => counts.clearRect / 2;
 
 test('a config change while snow is falling repaints the flakes instead of wiping them until the next tick', (t) => {
   const { env, ctrl, snow } = setup(t);
@@ -76,4 +79,80 @@ test('SnowRidgeSimulation: a zero-dt draw with keepParticles repaints flakes and
   sim.stepAndDraw(ctx, 4.5, 0, palette, 'flake', { keepParticles: true });
   assert.ok(ctx.counts.arc >= arcs + 12, 'flakes and the 12 puffs are painted');
   assert.equal(snapshot(), before, 'nothing moved, landed, aged or settled');
+});
+
+test('an unfocused window never runs the frost loop: a text change is applied with one static draw', (t) => {
+  const { env, ctrl, frost } = setup(t);
+  env.runFrames(420);
+  env.setFocused(false);
+  assert.deepEqual(env.pending(), IDLE);
+
+  const rafBefore = env.counters.rafRequested;
+  const rendersBefore = frostRenders(frost);
+  ctrl.setTextLength(40);
+  assert.equal(env.counters.rafRequested, rafBefore, 'no animation frame is requested while unfocused');
+  assert.equal(frostRenders(frost), rendersBefore + 1, 'the melted state is painted once');
+  env.runFrames(120);
+  assert.equal(frostRenders(frost), rendersBefore + 1);
+  assert.deepEqual(env.pending(), IDLE);
+
+  // Nothing is left to animate when the user comes back: the frost is already at its target.
+  env.setFocused(true);
+  env.runFrames(5);
+  assert.equal(frostRenders(frost), rendersBefore + 1);
+});
+
+test('a composer attached while the window is unfocused shows grown frost without running the grow-in', (t) => {
+  const { env, frost, snow } = setup(t, { dom: { focused: false } });
+  assert.equal(env.counters.rafRequested, 0, 'attach does not start a loop in a background window');
+  assert.deepEqual(env.pending(), IDLE);
+  assert.ok(frost.fillRect > 500, 'the corners are painted fully grown, not left empty');
+  assert.ok(snow.fill > 0, 'the ridge is painted');
+
+  env.runFrames(600);
+  assert.equal(env.counters.rafRequested, 0);
+  assert.equal(frostRenders(frost), 1, 'exactly one frost render in total');
+});
+
+test('bursts and typing puffs are not queued while animation is parked', (t) => {
+  const { env, ctrl } = setup(t);
+  env.runFrames(60);
+  env.setFocused(false);
+
+  for (let i = 0; i < 10; i++) ctrl.triggerBurst(22, false);
+  ctrl.setTextLength(5);
+  ctrl.setTextLength(0);
+
+  // Active puffs force the snow loop to full frame rate; without puffs it returns to the ambient timer.
+  env.setFocused(true);
+  env.runFrames(3);
+  assert.equal(env.pending().timeouts, 1, 'the loop is on its ambient timer, so no puffs were waiting to be animated');
+});
+
+test('setSnowpack repaints the ridge at once when nothing can animate (reduced motion)', (t) => {
+  const { ctrl, snow, snowCanvas } = setup(t, { dom: { reducedMotion: true } });
+  const ctx = snowCanvas.getContext('2d');
+  let ridgeTop = Infinity;
+  const lineTo = ctx.lineTo;
+  ctx.lineTo = (x, y) => {
+    ridgeTop = Math.min(ridgeTop, y);
+    return lineTo.call(ctx, x, y);
+  };
+  const peak = () => 96 - ridgeTop; // the composer's top edge sits at y = 96 inside the snow canvas
+
+  // This is what the runtime's 4 s context poll sends.
+  let fills = snow.fill;
+  ridgeTop = Infinity;
+  ctrl.setSnowpack(0.9, { snap: false });
+  assert.ok(snow.fill > fills, 'the ridge is repainted immediately');
+  const tall = peak();
+  assert.ok(tall > 8, `a 90% snowpack is drawn tall (got ${tall.toFixed(2)}px)`);
+
+  // A drop of 0.15 or more used to collapse the ridge and queue avalanche puffs that could never play.
+  fills = snow.fill;
+  ridgeTop = Infinity;
+  ctrl.setSnowpack(0.2, { snap: false });
+  assert.ok(snow.fill > fills);
+  const low = peak();
+  assert.ok(low > 2.5 && low < tall, `the ridge settles at the 20% height instead of collapsing (got ${low.toFixed(2)}px)`);
 });

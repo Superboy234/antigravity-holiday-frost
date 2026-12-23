@@ -1929,8 +1929,23 @@
       }
     }
 
+    /**
+     * An unfocused window never animates. Jump straight to the settled growth so the corners show the
+     * right picture (a composer attached in the background would otherwise stay empty) without a loop.
+     * Returns true when the growth changed and the frost needs one repaint.
+     */
+    function settleFrostIfUnfocused() {
+      if (windowFocused || reducedMotion || currentGrowth === targetGrowth) return false;
+      currentGrowth = targetGrowth;
+      return true;
+    }
+
     function scheduleFrostAnim() {
       if (disposed || reducedMotion || document.hidden || !isIntersecting || !config.enabled || !config.frostEnabled) {
+        return;
+      }
+      if (!windowFocused) {
+        if (settleFrostIfUnfocused()) drawFrostFrame();
         return;
       }
       const needsLoop = Math.abs(targetGrowth - currentGrowth) > 0.003 || (isLiveGradientActive() && windowFocused);
@@ -1960,6 +1975,7 @@
         frostCanvas.style.transition = '';
         frostCanvas.style.opacity = '1';
       }
+      settleFrostIfUnfocused();
       drawFrostFrame();
       scheduleFrostAnim();
     }
@@ -2089,7 +2105,7 @@
           level = clamp01(external);
         }
       }
-      snowSim.setSnowpack(level, { snap: snap || reducedMotion || document.hidden || !isIntersecting });
+      snowSim.setSnowpack(level, { snap: snap || !isAnimatingAllowed() });
     }
 
     function setDismissVisible(visible) {
@@ -2119,7 +2135,9 @@
         }
       }
 
-      if (!reducedMotion && !document.hidden && isIntersecting && config.enabled && config.snowEnabled) {
+      // Puffs are only queued while they can actually play (same rule as the official effect); queued
+      // while parked they would never be stepped and would all fire at once on the next focus.
+      if (isAnimatingAllowed() && config.enabled && config.snowEnabled) {
         const now = performance.now();
         if (textLen === 0 && prevLen >= 2 && config.submitBurst) {
           snowSim.triggerPuff(22, 0.04, false);
@@ -2160,6 +2178,7 @@
         if (forceLayout || frostW === 0) {
           syncFrostLayout();
         } else {
+          settleFrostIfUnfocused();
           drawFrostFrame();
           scheduleFrostAnim();
         }
@@ -2347,12 +2366,15 @@
         handleTextLengthChange(len);
       },
       setSnowpack(fraction, opts = {}) {
-        snowSim.setSnowpack(fraction, opts);
-        if (!opts.snap) scheduleSnowNext();
-        else drawStaticSnow();
+        // When nothing can animate (reduced motion, hidden, off-screen, unfocused) the ridge would never
+        // settle and avalanche puffs would never expire: snap to the new height and repaint once.
+        const snap = Boolean(opts.snap) || !isAnimatingAllowed();
+        snowSim.setSnowpack(fraction, { ...opts, snap });
+        if (snap) drawStaticSnow();
+        else scheduleSnowNext();
       },
       triggerBurst(count = 22, collapseBase = false) {
-        if (!config.enabled || !config.snowEnabled) return;
+        if (!config.enabled || !config.snowEnabled || !isAnimatingAllowed()) return;
         snowSim.triggerPuff(count, collapseBase ? 0.14 : 0.04, collapseBase);
         scheduleSnowNext();
       },
