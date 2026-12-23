@@ -161,6 +161,8 @@ function createFakeWebSocket(pages) {
   };
 }
 
+const bindingCommands = (page) => page.methods().filter((method) => /Binding$/.test(method));
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function waitFor(predicate, label, timeoutMs = 2000) {
@@ -330,22 +332,79 @@ test('a page that keeps throwing is retried with a growing gap, and a new docume
   assert.equal(page.bundles.length, 6);
 });
 
-test('a window that navigated to a non-eligible URL is left alone until it comes back', async (t) => {
+test('a window that navigates away loses its bindings and session, and is attached again once it is back', async (t) => {
   const hub = new FakePage('hub');
   const tab = new FakePage('tab');
-  const { bridge, state } = setupBridge(t, [hub, tab]);
+  const { bridge, configPath, state } = setupBridge(t, [hub, tab], { config: { enabled: true } });
   await bridge.syncTargets();
 
   tab.reload('https://example.com/');
-  state.listed = [hub]; // discovery no longer reports it as eligible
-  await sleep(30);
-  assert.equal(await bridge.syncTargets(), 0);
+  // Same tick, before any reply: the page that replaced the app calls a binding
+  tab.bindingCalled('__agHolidayFrostSaveConfig', { enabled: false });
+  tab.bindingCalled('__agHolidayFrostAction', { reqId: 'x', action: 'getMeta' });
+  assert.equal(bridge.getStatus().connectedTargets, 1, 'dropped as soon as the navigation is reported');
+  await waitFor(() => tab.sockets.size === 0, 'the connection is closed');
+
+  assert.deepEqual(
+    tab.sent.filter((msg) => msg.method === 'Runtime.removeBinding').map((msg) => msg.params.name),
+    ['__agHolidayFrostSaveConfig', '__agHolidayFrostAction']
+  );
+  assert.equal(tab.methods().includes('Page.addScriptToEvaluateOnNewDocument'), false, 'there is no script to remove');
   assert.equal(tab.bundles.length, 1, 'no bundle follows the tab to a foreign site');
-  assert.equal(tab.runtime, null);
+  assert.equal(JSON.parse(fs.readFileSync(configPath, 'utf8')).enabled, true);
+  assert.equal(await bridge.hotReloadAll('manual'), 1, 'only the remaining window');
+
+  state.listed = [hub]; // discovery no longer reports it as eligible
+  assert.equal(await bridge.syncTargets(), 0);
 
   tab.reload('http://127.0.0.1:41234/');
-  await waitFor(() => tab.runtime !== null, 'back on an eligible URL the overlay returns');
-  assert.equal(tab.bundles.length, 2);
+  state.listed = [hub, tab];
+  assert.equal(await bridge.syncTargets(), 1);
+  assert.ok(tab.runtime);
+});
+
+test('a session is dropped when its port no longer lists the page, and kept when the port did not answer', async (t) => {
+  const pageA = new FakePage('A');
+  const pageB = new FakePage('B');
+  let endpoints = null;
+  const { bridge } = setupBridge(t, [pageA, pageB], {
+    probe: async () => ({ port: endpoints[0]?.port ?? null, targets: endpoints.flatMap((e) => e.targets), endpoints })
+  });
+  endpoints = [{ port: 1, trust: 'app', targets: [pageA.target] }, { port: 2, trust: 'app', targets: [pageB.target] }];
+  assert.equal(await bridge.syncTargets(), 2);
+
+  endpoints = []; // both timed out once: no evidence that anything is gone
+  await bridge.syncTargets();
+  assert.equal(bridge.getStatus().connectedTargets, 2);
+
+  endpoints = [{ port: 1, trust: 'app', targets: [] }]; // port 1 answers without the page, port 2 is silent
+  await bridge.syncTargets();
+  assert.equal(bridge.getStatus().connectedTargets, 1);
+  await waitFor(() => pageA.sockets.size === 0, 'window A is released');
+  assert.equal(pageB.sockets.size, 1);
+  assert.deepEqual(bindingCommands(pageA).slice(2), ['Runtime.removeBinding', 'Runtime.removeBinding']);
+});
+
+test('a window that goes through a data: splash, and one re-created under a new id, end with one session each', async (t) => {
+  const page = new FakePage('A');
+  const next = new FakePage('A2');
+  const { bridge, state } = setupBridge(t, [page, next]);
+  state.listed = [page];
+  await bridge.syncTargets();
+
+  page.reload('data:text/html,<p>splash</p>');
+  assert.equal(bridge.getStatus().connectedTargets, 0);
+  page.reload('http://127.0.0.1:41235/'); // the language server came back on another port
+  await bridge.syncTargets();
+  assert.equal(bridge.getStatus().connectedTargets, 1);
+  await waitFor(() => page.sockets.size === 1, 'the first connection is gone, the second serves the page');
+  assert.ok(page.runtime);
+
+  for (const socket of [...page.sockets]) socket.close(); // target destroyed by the app
+  await waitFor(() => bridge.getStatus().connectedTargets === 0, 'the closed target is forgotten');
+  state.listed = [next];
+  assert.equal(await bridge.syncTargets(), 1);
+  assert.ok(next.runtime);
 });
 
 test('a hot reload marks its reason once; a later page load does not replay the notice', async (t) => {
@@ -394,8 +453,6 @@ test('a hot reload requested while another is in flight runs once more afterward
 });
 
 // --- cdp-2 / app-compat-4: only the app's own UI gets the bindings and the bundle ---------------------
-
-const bindingCommands = (page) => page.methods().filter((method) => /Binding$/.test(method));
 
 test('the host check recognises the app by its preload bridges, before anything is rendered', () => {
   const run = (globals) => vm.runInNewContext(HOST_CHECK_EXPRESSION, globals);

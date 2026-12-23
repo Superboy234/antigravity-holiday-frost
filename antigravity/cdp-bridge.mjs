@@ -107,17 +107,19 @@ export class CdpInjectionError extends Error {
 }
 
 export class CdpTargetSession {
-  constructor(target, { onSaveConfig, onAction, onClosed, onDomReady, WebSocketImpl = null } = {}) {
+  constructor(target, { onSaveConfig, onAction, onClosed, onDomReady, onNavigated, WebSocketImpl = null } = {}) {
     this.targetId = target.id;
     this.wsUrl = target.webSocketDebuggerUrl;
     // Main-frame URL; kept current from Page.frameNavigated so eligibility can be re-checked later
     this.url = target.url;
-    // How the port was found: 'explicit' | 'app' | 'default' (see discoverCandidatePorts), set by the bridge
+    // Set by the bridge. portTrust: 'explicit' | 'app' | 'default' (see discoverCandidatePorts)
+    this.port = null;
     this.portTrust = null;
     this._onSaveConfig = onSaveConfig;
     this._onAction = onAction;
     this._onClosed = onClosed;
     this._onDomReady = onDomReady;
+    this._onNavigated = onNavigated;
     // Optional WebSocket constructor (tests); the Node >= 22 built-in is looked up at connect time
     this._WebSocketImpl = typeof WebSocketImpl === 'function' ? WebSocketImpl : null;
     this._ws = null;
@@ -178,7 +180,7 @@ export class CdpTargetSession {
         this._cleanupPending();
         if (!this._closed) {
           this._closed = true;
-          this._onClosed?.(this.targetId);
+          this._onClosed?.(this);
         }
       });
     });
@@ -214,7 +216,7 @@ export class CdpTargetSession {
 
     if (msg.method === 'Runtime.bindingCalled') {
       // The bindings survive navigations inside the target; whoever calls them now may not be the app
-      if (!this.hostVerified || this._revoked) return;
+      if (!this.trusted) return;
       const name = msg.params?.name;
       if (name === '__agHolidayFrostSaveConfig') {
         try {
@@ -236,6 +238,7 @@ export class CdpTargetSession {
         this.url = frame.url;
         this._documentSeq += 1;
         this.hostVerified = false;
+        this._onNavigated?.(this);
       }
       return;
     }
@@ -269,6 +272,11 @@ export class CdpTargetSession {
         reject(err);
       }
     });
+  }
+
+  /** The current main-frame document is the Antigravity UI: it may be served and may receive config. */
+  get trusted() {
+    return this.hostVerified && !this._revoked && !this._closed && isAllowedTargetUrl(this.url);
   }
 
   /**
@@ -521,6 +529,27 @@ export function createCdpBridge({
     return result;
   }
 
+  /**
+   * The main frame has a new document. On an eligible URL the DOM-ready event does the rest (host check,
+   * bundle). Anywhere else (a website, a data: splash, an error page) this target is no longer ours: take
+   * the bindings back and let go of it now, and look again soon in case it is only passing through.
+   */
+  function handleNavigated(sess) {
+    if (stopped || sessions.get(sess.targetId) !== sess || isInjectable(sess)) return;
+    logger?.(`[holiday-frost] Target ${sess.targetId} left the Antigravity UI; detached.`);
+    dropSession(sess);
+    idleRetryDelayMs = idleRetryMinMs;
+    scheduleNextTargetSync(1500);
+  }
+
+  /** Let go of windows whose own port answered and no longer lists them as an eligible page. */
+  function dropUnlistedSessions(endpoints) {
+    for (const sess of [...sessions.values()]) {
+      const endpoint = endpoints.find((item) => item.port === sess.port);
+      if (endpoint && !endpoint.targets.some((target) => target.id === sess.targetId)) dropSession(sess);
+    }
+  }
+
   function handleDomReady(targetId) {
     const sess = sessions.get(targetId);
     if (stopped || !sess || !isInjectable(sess)) return;
@@ -553,7 +582,6 @@ export function createCdpBridge({
     for (const target of targets) {
       const sess = sessions.get(target.id);
       if (!sess) continue;
-      if (typeof target.url === 'string' && target.url) sess.url = target.url;
       const st = injectStateOf(sess);
       if (st.skipPolls > 0) {
         st.skipPolls -= 1;
@@ -593,7 +621,8 @@ export function createCdpBridge({
     if (sessions.size === 0) return;
     const snippet = buildConfigSyncSnippet(cfg);
     for (const [tid, sess] of sessions.entries()) {
-      if (tid === skipTargetId) continue;
+      // A window between two documents gets the current config with its next boot
+      if (tid === skipTargetId || !sess.trusted) continue;
       try {
         await sess.evaluate(snippet);
       } catch {}
@@ -672,7 +701,8 @@ export function createCdpBridge({
     const action = String(payload?.action || '');
     const reply = async (result) => {
       const sess = sessions.get(sourceTargetId);
-      if (!sess || !reqId) return;
+      // The action may have taken long enough for the page to navigate away
+      if (!sess || !sess.trusted || !reqId) return;
       try {
         await sess.evaluate(buildActionResultSnippet(reqId, result));
       } catch {}
@@ -755,7 +785,10 @@ export function createCdpBridge({
     syncing = true;
     try {
       const probe = await probeTargets({ channel, explicitPort, allowDefaultPort });
-      if (stopped || probe.targets.length === 0) return 0;
+      if (stopped) return 0;
+      const endpoints = probe.endpoints || (probe.port ? [probe] : []);
+      dropUnlistedSessions(endpoints);
+      if (probe.targets.length === 0) return 0;
 
       if (probe.port !== activePort) {
         activePort = probe.port;
@@ -768,8 +801,8 @@ export function createCdpBridge({
       if (stopped) return injectedNow;
 
       // Lazy bundle build: source files are only read & assembled when a window really needs the bundle
-      const trustOf = new Map(
-        (probe.endpoints || [probe]).flatMap((endpoint) => endpoint.targets.map((target) => [target.id, endpoint.trust]))
+      const endpointOf = new Map(
+        endpoints.flatMap((endpoint) => endpoint.targets.map((target) => [target.id, endpoint]))
       );
       const newTargets = probe.targets.filter((target) => !sessions.has(target.id) && isForeignPageDue(target));
       for (const id of [...foreignPages.keys()]) {
@@ -784,15 +817,18 @@ export function createCdpBridge({
             void handleActionFromRenderer(payload, tid);
           },
           onDomReady: handleDomReady,
-          onClosed: (tid) => {
-            sessions.delete(tid);
+          onNavigated: handleNavigated,
+          onClosed: (closed) => {
+            // A late close of a replaced connection must not unregister its successor
+            if (sessions.get(closed.targetId) === closed) sessions.delete(closed.targetId);
             if (!stopped && sessions.size === 0) {
               idleRetryDelayMs = idleRetryMinMs;
               scheduleNextTargetSync(1500);
             }
           }
         });
-        session.portTrust = trustOf.get(target.id) || null;
+        session.port = endpointOf.get(target.id)?.port ?? null;
+        session.portTrust = endpointOf.get(target.id)?.trust ?? null;
         try {
           await session.connect();
           if (stopped) {
