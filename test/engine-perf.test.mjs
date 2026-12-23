@@ -542,3 +542,39 @@ test('losing focus half-way through a melt settles the frost instead of freezing
   assert.equal(growths.at(-1), 1, 'the unfocused window shows the settled picture');
   assert.deepEqual(env.pending(), IDLE);
 });
+
+test('a forced refresh while the composer has no box is made up for when the box returns', (t) => {
+  let surface = 'dark';
+  const { env, composer, frostCanvas, frost } = setup(t, { attach: { getSurfaceMode: () => surface } });
+  env.runFrames(600);
+  const [resize] = env.activeObservers('resize');
+  const wrap = composer.card.querySelector('[data-ag-hf-role="frost"]');
+  const setBox = (w, h) => {
+    for (const el of [composer.card, wrap]) {
+      el.clientWidth = w;
+      el.clientHeight = h;
+    }
+    resize.trigger([]);
+  };
+  setBox(600, 110);
+  env.runFrames(10);
+
+  // An ancestor is display:none while the page is hidden, the theme changes and the page comes back.
+  setBox(0, 0);
+  env.setHidden(true);
+  surface = 'light';
+  env.setHidden(false);
+  env.runFrames(10);
+  const before = frost.fillRect;
+  setBox(600, 110);
+  env.runFrames(10);
+  assert.ok(frost.fillRect > before + 500, 'repainted in the new surface colours at the unchanged size');
+
+  // Same for the opacity that stands in for the melt under reduced motion.
+  env.typeInto(composer.input, 'x'.repeat(60));
+  env.runFrames(400);
+  setBox(0, 0);
+  env.setReducedMotion(true);
+  setBox(600, 110);
+  assert.ok(Number(frostCanvas.style.opacity) < 0.1, `opacity ${frostCanvas.style.opacity}`);
+});

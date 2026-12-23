@@ -2014,7 +2014,12 @@
     function syncFrostLayout(force = false) {
       const w = frostWrap.clientWidth || cardEl.clientWidth;
       const h = frostWrap.clientHeight || cardEl.clientHeight;
-      if (w <= 0 || h <= 0) return;
+      if (w <= 0 || h <= 0) {
+        // No box right now (an ancestor is hidden). Make sure a forced refresh happens once it is back,
+        // even if it comes back at the same size.
+        if (force) frostCtx = null;
+        return;
+      }
       const cs = window.getComputedStyle(cardEl);
       const tl = parseRadiusPx(cs, 'borderTopLeftRadius', 18);
       const tr = parseRadiusPx(cs, 'borderTopRightRadius', 18);
