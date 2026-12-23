@@ -75,6 +75,23 @@ export function describeNodeRequirement(
   );
 }
 
+/**
+ * Path of this Node to write into launchers. process.execPath is a real path, for Homebrew a versioned
+ * `<prefix>/Cellar/<formula>/<version>` folder that the next upgrade deletes; `<prefix>/opt/<formula>` is
+ * Homebrew's stable link to it. Other aliases on PATH are not used: some, such as fnm's per-shell links, are
+ * gone at the next login.
+ */
+export function resolvePinnedNodePath(execPath = process.execPath, realpath = fs.realpathSync) {
+  const cellar = /^(.*)\/Cellar\/([^/]+)\/[^/]+(\/bin\/node)$/.exec(execPath);
+  if (!cellar) return execPath;
+  const stable = `${cellar[1]}/opt/${cellar[2]}${cellar[3]}`;
+  try {
+    return realpath(stable) === execPath ? stable : execPath;
+  } catch {
+    return execPath;
+  }
+}
+
 function getWindowsStartupVbsPath() {
   const appData = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
   return path.join(
@@ -309,7 +326,7 @@ export function escapeXmlText(value) {
   return String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-export function buildMacPlist(nodeExePath = process.execPath, scriptPath = DAEMON_SCRIPT) {
+export function buildMacPlist(nodeExePath = resolvePinnedNodePath(), scriptPath = DAEMON_SCRIPT) {
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -340,7 +357,7 @@ export function quoteSystemdExecWord(value, { isExecutable = false } = {}) {
   return `"${word}"`;
 }
 
-export function buildLinuxUnit(nodeExePath = process.execPath, scriptPath = DAEMON_SCRIPT) {
+export function buildLinuxUnit(nodeExePath = resolvePinnedNodePath(), scriptPath = DAEMON_SCRIPT) {
   return `[Unit]
 Description=Antigravity Holiday Frost CDP Daemon
 After=default.target
@@ -353,6 +370,40 @@ RestartSec=3
 [Install]
 WantedBy=default.target
 `;
+}
+
+/** [node, script] that a launcher written by this installer starts, or null for any other content. */
+function readLauncherPaths(platform, bytes) {
+  if (platform === 'win32') {
+    const text = bytes[0] === 0xff && bytes[1] === 0xfe ? bytes.toString('utf16le', 2) : bytes.toString('utf8');
+    return /WshShell\.Run """([^"]+)"" ""([^"]+)""/.exec(text)?.slice(1, 3) ?? null;
+  }
+  const text = bytes.toString('utf8');
+  if (platform === 'darwin') {
+    const found = /<key>ProgramArguments<\/key>\s*<array>\s*<string>([^<]*)<\/string>\s*<string>([^<]*)<\/string>/.exec(text);
+    const unescape = (s) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+    return found ? found.slice(1, 3).map(unescape) : null;
+  }
+  const found = /^ExecStart="((?:[^"\\]|\\.)*)" "((?:[^"\\]|\\.)*)"/m.exec(text);
+  if (!found) return null;
+  const [node, script] = found.slice(1, 3).map((word) => word.replace(/\\(.)/g, '$1').replace(/%%/g, '%'));
+  return [node, script.replace(/\$\$/g, () => '$')];
+}
+
+/**
+ * Why an autostart launcher cannot start the daemon although it is registered, or '' when nothing is wrong
+ * with it. Launchers pin absolute paths, so replacing Node or moving the checkout breaks them, and neither
+ * wscript nor launchd reports that anywhere.
+ */
+export function describeLauncherProblem(platform, bytes, exists = fs.existsSync) {
+  const paths = readLauncherPaths(platform, bytes);
+  if (!paths) return '';
+  const gone = paths.filter((file) => !exists(file));
+  if (gone.length > 0) return `the launcher points to a missing file (${gone.join(', ')}); run install again`;
+  if (platform === 'win32' && bytes[0] !== 0xff && bytes.some((byte) => byte > 0x7f)) {
+    return 'the launcher was written by an older version and Windows misreads its non-ASCII path; run install again';
+  }
+  return '';
 }
 
 // The wait ends as soon as the daemon's pid file shows a live PID, so the full time is only spent on a failure.
@@ -592,7 +643,7 @@ export function shouldSidecarManageCdp({ sidecarOnly = false, daemonPresent = fa
  */
 export function installSidecarTo(
   pluginDir,
-  { repoRoot = REPO_ROOT, nodeExe = process.execPath, withCdp = false } = {}
+  { repoRoot = REPO_ROOT, nodeExe = resolvePinnedNodePath(), withCdp = false } = {}
 ) {
   if (typeof pluginDir !== 'string' || !pluginDir.trim()) {
     throw new TypeError('installSidecarTo: a destination plugin directory is required');
@@ -834,6 +885,21 @@ function describeAutostart() {
   return fs.existsSync(getLinuxUnitPath()) ? `systemd user (${LINUX_UNIT})` : 'not registered';
 }
 
+function findAutostartProblem() {
+  const launcher =
+    process.platform === 'win32'
+      ? [WIN_VBS_PATH, getWindowsStartupVbsPath()].find((file) => fs.existsSync(file))
+      : process.platform === 'darwin'
+        ? getMacLaunchAgentPath()
+        : getLinuxUnitPath();
+  if (!launcher) return 'the launcher file is missing; run install again';
+  try {
+    return describeLauncherProblem(process.platform, fs.readFileSync(launcher));
+  } catch {
+    return '';
+  }
+}
+
 function isDaemonPresent() {
   return describeAutostart() !== 'not registered' || Boolean(readRunningDaemonPid());
 }
@@ -866,11 +932,14 @@ async function printStatus({ trustedDaemonPid = null } = {}) {
   const probe = await probeActiveTargets();
   const sidecarInstalled = fs.existsSync(path.join(SIDECAR_PLUGIN_DIR, 'sidecars', 'studio', 'sidecar.json'));
   const serviceInfo = describeAutostart();
+  const autostartProblem = serviceInfo === 'not registered' ? '' : findAutostartProblem();
 
   console.log('=== Antigravity Holiday Frost Status ===');
   console.log(`Config file     : ${cfgPath} (${fs.existsSync(cfgPath) ? 'exists' : 'using defaults'})`);
   console.log(`Enabled / Theme : ${cfg.enabled ? 'ON' : 'OFF'} / ${cfg.theme} (native=${cfg.nativeBehavior})`);
-  console.log(`Daemon service  : ${describeDaemonState(daemon)} · autostart: ${serviceInfo}`);
+  const daemonLines = [`${describeDaemonState(daemon)} · autostart: ${serviceInfo}`];
+  if (autostartProblem) daemonLines.push(`Warning: ${autostartProblem}.`);
+  console.log(formatStatusEntry('Daemon service', daemonLines));
   console.log(formatStatusEntry('CDP endpoint', describeCdpEndpoint(probe)));
   console.log(`Left-bar Studio : ${sidecarInstalled ? 'installed (optional)' : 'none (Settings-only mode)'}`);
 }

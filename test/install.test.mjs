@@ -835,6 +835,69 @@ test('status tells the user how to open the debugging port when no CDP endpoint 
   }
 });
 
+test('status notices a launcher whose pinned Node or daemon script is gone', () => {
+  const build = {
+    win32: (node, script) => installer.encodeWinVbs(installer.buildWinVbsContent(node, script)),
+    darwin: (node, script) => Buffer.from(installer.buildMacPlist(node, script)),
+    linux: (node, script) => Buffer.from(installer.buildLinuxUnit(node, script))
+  };
+  const winPath = ['C:\\Users\\王小明\\node-v24.21.0-win-x64\\node.exe', 'D:\\AGY reverse&Plugin\\antigravity\\cdp-daemon.mjs'];
+  const cases = [['win32', ...winPath]];
+  for (const paths of AWKWARD_PATHS) cases.push(['darwin', ...paths], ['linux', ...paths]);
+
+  for (const [platform, node, script] of cases) {
+    const launcher = build[platform](node, script);
+    const problemWhenOnly = (...present) =>
+      installer.describeLauncherProblem(platform, launcher, (file) => present.includes(file));
+    assert.equal(problemWhenOnly(node, script), '', `${platform}: ${script}`);
+
+    const noNode = problemWhenOnly(script);
+    assert.ok(noNode.includes(node) && !noNode.includes(script), `${platform}: ${noNode}`);
+    assert.match(noNode, /run install again/);
+    const noScript = problemWhenOnly(node);
+    assert.ok(noScript.includes(script) && !noScript.includes(node), `${platform}: ${noScript}`);
+    assert.match(noScript, /run install again/);
+  }
+
+  // Nothing is claimed about a launcher in a form this installer never wrote.
+  for (const platform of ['win32', 'darwin', 'linux']) {
+    assert.equal(installer.describeLauncherProblem(platform, Buffer.from('something else'), () => false), '');
+  }
+});
+
+test('status notices a Windows launcher from an older version that wscript cannot read', () => {
+  const legacy = (script) => Buffer.from(installer.buildWinVbsContent('C:\\node\\node.exe', script), 'utf8');
+  assert.equal(installer.describeLauncherProblem('win32', legacy('C:\\hf\\cdp-daemon.mjs'), () => true), '');
+  assert.match(
+    installer.describeLauncherProblem('win32', legacy('C:\\Users\\王小明\\cdp-daemon.mjs'), () => true),
+    /older version.*run install again/
+  );
+});
+
+test('a Homebrew Node is pinned through the path that survives an upgrade', () => {
+  const realpaths = {
+    '/opt/homebrew/opt/node/bin/node': '/opt/homebrew/Cellar/node/24.1.0/bin/node',
+    '/opt/homebrew/opt/node@22/bin/node': '/opt/homebrew/Cellar/node@22/22.14.0_1/bin/node'
+  };
+  const realpath = (file) => {
+    if (realpaths[file]) return realpaths[file];
+    throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+  };
+  const pin = (file) => installer.resolvePinnedNodePath(file, realpath);
+  assert.equal(pin('/opt/homebrew/Cellar/node/24.1.0/bin/node'), '/opt/homebrew/opt/node/bin/node');
+  assert.equal(pin('/opt/homebrew/Cellar/node@22/22.14.0_1/bin/node'), '/opt/homebrew/opt/node@22/bin/node');
+
+  for (const unchanged of [
+    '/opt/homebrew/Cellar/node/23.0.0/bin/node', // opt/node points to another version
+    '/usr/local/Cellar/node/24.1.0/bin/node', // no opt link
+    '/home/u/.nvm/versions/node/v24.1.0/bin/node',
+    '/usr/bin/node',
+    'D:\\Programs\\node-v24.21.0-win-x64\\node.exe'
+  ]) {
+    assert.equal(pin(unchanged), unchanged);
+  }
+});
+
 test('install reports a started daemon only when a live PID showed up', () => {
   const started = (platform, target) => installer.describeDaemonStart({ platform, pid: 4242, target, waitedMs: 10000 });
   assert.deepEqual(started('win32', 'C:\\x\\holiday-frost-daemon.vbs'), {
