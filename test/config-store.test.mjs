@@ -140,6 +140,17 @@ function mockRename(t, shouldFail) {
   return counter;
 }
 
+/** Record the waits writeConfig asks for instead of sleeping; `onWait` runs in their place. */
+function mockWaits(t, onWait = () => {}) {
+  const waits = [];
+  t.mock.method(Atomics, 'wait', (_cell, _index, _value, ms) => {
+    waits.push(ms);
+    onWait(ms);
+    return 'timed-out';
+  });
+  return waits;
+}
+
 test('writeConfig rides out a short lock on the config file and leaves no temp file', (t) => {
   const { dir, cfgPath } = makeTempConfig(t);
   writeConfig({ theme: 'sakura-drift' }, cfgPath);
@@ -161,26 +172,45 @@ test('writeConfig gives up after a short while, keeps the old config and removes
   const before = fs.readFileSync(cfgPath);
 
   const counter = mockRename(t, () => fsError('EPERM'));
-  const startedAt = performance.now();
+  const waits = mockWaits(t);
   assert.throws(() => writeConfig({ theme: 'aurora-ice' }, cfgPath), { code: 'EPERM' });
-  const elapsed = performance.now() - startedAt;
   t.mock.restoreAll();
 
   assert.ok(counter.calls >= 2, `expected several attempts, saw ${counter.calls}`);
-  // The call is synchronous and blocks its caller's event loop, so the wait has to stay small (budget: 250 ms).
-  assert.ok(elapsed < 1000, `gave up after ${Math.round(elapsed)} ms`);
+  // The call is synchronous and blocks its caller's event loop, so the waits have to stay small.
+  assert.equal(waits.reduce((sum, ms) => sum + ms, 0), 250, `waited ${waits.join(' + ')} ms`);
   assert.deepEqual(fs.readFileSync(cfgPath), before, 'the previous config is still in place');
   assert.deepEqual(fs.readdirSync(dir), ['holiday-frost.json'], 'no orphan .tmp file');
+});
+
+test('a slow disk does not use up the time set aside for waiting out a lock', (t) => {
+  const { cfgPath } = makeTempConfig(t);
+  writeConfig({ theme: 'sakura-drift' }, cfgPath);
+
+  // Every look at the clock finds another second gone: a virus scanner stalls each file operation.
+  let now = performance.now();
+  t.mock.method(performance, 'now', () => (now += 1000));
+  mockWaits(t);
+  const counter = mockRename(t, (call) => (call <= 2 ? fsError('EPERM') : null));
+  assert.equal(writeConfig({ theme: 'aurora-ice' }, cfgPath).theme, 'aurora-ice');
+  assert.equal(counter.calls, 3);
 });
 
 test('writeConfig does not wait again on every save while a lock persists, and waits again after a successful save', (t) => {
   const { dir, cfgPath } = makeTempConfig(t);
   writeConfig({ theme: 'sakura-drift' }, cfgPath);
+  let now = performance.now(); // a clock of our own: how fast the test machine is must not matter
+  const useOwnClock = () => {
+    t.mock.method(performance, 'now', () => now);
+    mockWaits(t, (ms) => (now += ms));
+  };
+  useOwnClock();
 
   // First save against a long-lived lock (read-only file, a program keeping the file open): full wait.
   const first = mockRename(t, () => fsError('EPERM'));
   assert.throws(() => writeConfig({ snowDensity: 1.1 }, cfgPath), { code: 'EPERM' });
   t.mock.restoreAll();
+  useOwnClock();
   assert.ok(first.calls >= 2);
 
   // The saves that follow (a slider drag sends dozens per second) fail fast: one attempt each.
@@ -188,8 +218,17 @@ test('writeConfig does not wait again on every save while a lock persists, and w
     const next = mockRename(t, () => fsError('EPERM'));
     assert.throws(() => writeConfig({ snowDensity: 1.2 }, cfgPath), { code: 'EPERM' });
     t.mock.restoreAll();
+    now += 100;
+    useOwnClock();
     assert.equal(next.calls, 1, 'no second wait while the lock is known to persist');
   }
+  // After a quiet spell the lock is no longer taken for granted.
+  now += 5000;
+  const afterPause = mockRename(t, () => fsError('EPERM'));
+  assert.throws(() => writeConfig({ snowDensity: 1.2 }, cfgPath), { code: 'EPERM' });
+  t.mock.restoreAll();
+  useOwnClock();
+  assert.ok(afterPause.calls >= 2);
 
   // One attempt is still made each time, so the first save after the lock is gone succeeds ...
   assert.equal(writeConfig({ snowDensity: 1.3 }, cfgPath).snowDensity, 1.3);

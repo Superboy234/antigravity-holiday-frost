@@ -86,15 +86,19 @@ function isLockError(err) {
   return LOCK_ERROR_CODES.has(err?.code);
 }
 
-/** Run `operation`; while it fails with a lock error and `deadline` (performance.now() based) is ahead, wait and repeat. */
-function retryWhileLocked(operation, deadline) {
+/**
+ * Run `operation`; while it fails with a lock error, wait and repeat until `budget.ms` has been spent waiting.
+ * Only the waits count: a slow disk or virus scan must not eat the retries.
+ */
+function retryWhileLocked(operation, budget) {
   for (let attempt = 1; ; attempt++) {
     try {
       return operation();
     } catch (err) {
-      const remaining = deadline - performance.now();
-      if (!isLockError(err) || remaining <= 0) throw err;
-      Atomics.wait(sleepCell, 0, 0, Math.min(remaining, LOCK_RETRY_STEP_MS * attempt));
+      if (!isLockError(err) || budget.ms <= 0) throw err;
+      const wait = Math.min(budget.ms, LOCK_RETRY_STEP_MS * attempt);
+      budget.ms -= wait;
+      Atomics.wait(sleepCell, 0, 0, wait);
     }
   }
 }
@@ -133,15 +137,14 @@ export function writeConfig(partialOrFull, configPath = resolveConfigPath()) {
   const merged = normalizeConfig({ ...stored.config, ...(partialOrFull || {}) });
   fs.mkdirSync(path.dirname(configPath), { recursive: true });
 
-  const startedAt = performance.now();
-  const coolingDown = startedAt < (lockCooldownUntil.get(configPath) ?? 0);
-  const deadline = coolingDown ? startedAt : startedAt + LOCK_RETRY_BUDGET_MS;
+  const coolingDown = performance.now() < (lockCooldownUntil.get(configPath) ?? 0);
+  const budget = { ms: coolingDown ? 0 : LOCK_RETRY_BUDGET_MS };
   const tmpPath = `${configPath}.${process.pid}.${Date.now()}.tmp`;
   let backupPath = '';
   try {
     fs.writeFileSync(tmpPath, JSON.stringify(merged, null, 2) + '\n', 'utf8');
     if (stored.status === 'corrupt') backupPath = backUpDamagedFile(configPath, stored.bytes);
-    retryWhileLocked(() => fs.renameSync(tmpPath, configPath), deadline);
+    retryWhileLocked(() => fs.renameSync(tmpPath, configPath), budget);
   } catch (err) {
     removeQuietly(tmpPath);
     if (backupPath) removeQuietly(backupPath); // the damaged original is still in place
