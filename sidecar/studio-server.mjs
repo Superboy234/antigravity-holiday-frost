@@ -568,7 +568,13 @@ function renderStudioHtml({ csrfToken, isSidebar }) {
           btn.className = 'theme-btn';
           btn.setAttribute('data-active', String(cfg.theme === t.id));
           btn.innerHTML = '<strong>' + t.labelZh + '</strong><span>' + t.label + '</span>';
-          btn.addEventListener('click', () => updateField({ theme: t.id, enabled: true }));
+          btn.addEventListener('click', () => {
+            const patch = { theme: t.id, enabled: true };
+            // Same rule as the theme cards of the in-app settings tab: under 'yield' the app's own effect
+            // hides the plugin for the whole official window, so a custom theme needs 'replace' to be seen.
+            if (cfg.theme !== t.id) patch.nativeBehavior = t.source === 'official' ? 'yield' : 'replace';
+            updateField(patch);
+          });
           grid.appendChild(btn);
         });
 

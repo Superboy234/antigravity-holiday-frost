@@ -11,6 +11,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import '../src/engine-core.js';
 import { createStudioServer } from '../sidecar/studio-server.mjs';
+import { THEME_CATALOG } from '../src/config.mjs';
 import { readConfig, writeConfig } from '../src/config-store.mjs';
 
 const CORE = globalThis.__AG_HOLIDAY_FROST_CORE__;
@@ -347,4 +348,32 @@ test('a value the server refuses is reported and the control returns to what is 
   const active = page.themeButtons().filter((btn) => btn.getAttribute('data-active') === 'true');
   assert.equal(active.length, 1);
   assert.ok(active[0].innerHTML.includes('Aurora Borealis'), 'the page keeps showing a theme that was not saved');
+});
+
+test('picking a theme sets nativeBehavior by the rule of the in-app settings tab', async (t) => {
+  const page = await bootPage(t);
+  assert.equal(readConfig(page.cfgPath).nativeBehavior, 'yield');
+  const button = (label) => page.themeButtons().find((btn) => btn.innerHTML.includes(label));
+
+  // With 'yield' the app keeps showing its own effect while the official window lasts, so a custom theme
+  // picked here would be previewed and saved but never appear in the composer.
+  button('Aurora Borealis').fire('click');
+  await page.flush();
+  assert.deepEqual(page.posts, [{ theme: 'aurora-ice', enabled: true, nativeBehavior: 'replace' }]);
+  assert.equal(readConfig(page.cfgPath).nativeBehavior, 'replace');
+
+  const official = Object.values(THEME_CATALOG).find((theme) => theme.source === 'official');
+  button(official.label).fire('click');
+  await page.flush();
+  assert.deepEqual(page.posts.at(-1), { theme: official.id, enabled: true, nativeBehavior: 'yield' });
+
+  // Clicking the theme that is already active changes no theme, so the strategy chosen in the settings
+  // tab (yield with a custom theme is a valid explicit choice) stays as it is.
+  writeConfig({ theme: 'aurora-ice', nativeBehavior: 'yield' }, page.cfgPath);
+  page.window.fire('focus');
+  await page.settle();
+  button('Aurora Borealis').fire('click');
+  await page.flush();
+  assert.deepEqual(page.posts.at(-1), { theme: 'aurora-ice', enabled: true });
+  assert.equal(readConfig(page.cfgPath).nativeBehavior, 'yield');
 });
