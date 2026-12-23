@@ -11,7 +11,7 @@
 // @match        http://127.0.0.1:*/*
 // @match        http://localhost:*/*
 // @noframes
-// @require     https://raw.githubusercontent.com/Superboy234/antigravity-holiday-frost/main/src/engine-core.js
+// @require      https://raw.githubusercontent.com/Superboy234/antigravity-holiday-frost/main/src/engine-core.js
 // @grant        none
 // ==/UserScript==
 

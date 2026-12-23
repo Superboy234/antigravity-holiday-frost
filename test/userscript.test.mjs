@@ -47,6 +47,12 @@ test('userscript header opts out of iframes and keeps its match list and engine 
     'https://raw.githubusercontent.com/Superboy234/antigravity-holiday-frost/main/src/engine-core.js'
   ]);
   assert.deepEqual(values('grant'), ['none']);
+
+  // Every `// @key value` line keeps its value in the block's shared column (no stray whitespace edits).
+  for (const line of lines) {
+    const keyAndPadding = /^(\/\/ @\S+\s+)\S/.exec(line);
+    if (keyAndPadding) assert.equal(keyAndPadding[1].length, 17, `metadata value is misaligned in: ${line}`);
+  }
 });
 
 test('userscript adds no floating button to a page without a chat composer', (t) => {
