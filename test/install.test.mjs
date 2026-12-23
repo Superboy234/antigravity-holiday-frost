@@ -62,6 +62,43 @@ function walkImportGraph(entryFile) {
   return { visited: [...visited], missing };
 }
 
+/**
+ * Files of the checkout that a module reads by path rather than imports, e.g. the engine source the bridge
+ * injects: string literals joined onto the module's own folder or onto the repo root.
+ */
+function listFilesReadByPath(file, repoRoot) {
+  const found = [];
+  const calls = fs.readFileSync(file, 'utf8').matchAll(/\bpath\.(?:join|resolve)\(\s*\w+((?:\s*,\s*'[^']+')+)\s*\)/g);
+  for (const [, literals] of calls) {
+    const parts = [...literals.matchAll(/'([^']+)'/g)].map((match) => match[1]);
+    for (const base of [path.dirname(file), repoRoot]) {
+      const target = path.join(base, ...parts);
+      if (fs.statSync(target, { throwIfNoEntry: false })?.isFile()) found.push(target);
+    }
+  }
+  return found;
+}
+
+// Read by path, but the code copes without them: the version is then shown as 0.0.0, and an installed copy is
+// no git checkout (.git is a file in a worktree).
+const OPTIONAL_SIDECAR_FILES = new Set(['package.json', '.git']);
+
+/** Every file (relative to `repoRoot`) the Studio server of that checkout needs at runtime. */
+function listFilesTheStudioNeeds(repoRoot) {
+  const { visited, missing } = walkImportGraph(path.join(repoRoot, 'sidecar', 'studio-server.mjs'));
+  assert.deepEqual(missing, [], 'the checkout itself has an unresolved import');
+  const files = new Set([...visited, ...visited.flatMap((file) => listFilesReadByPath(file, repoRoot))]);
+  return [...files]
+    .map((file) => path.relative(repoRoot, file).split(path.sep).join('/'))
+    .filter((rel) => !OPTIONAL_SIDECAR_FILES.has(rel))
+    .sort();
+}
+
+function listFilesMissingFromManifest(repoRoot) {
+  const listed = new Set(installer.SIDECAR_COPY_MANIFEST.map((entry) => entry.from));
+  return listFilesTheStudioNeeds(repoRoot).filter((rel) => !listed.has(rel));
+}
+
 test('isEntrypoint is false for anything but the installer itself', () => {
   assert.equal(installer.isEntrypoint(), false, 'importing from a test must not count as the entrypoint');
   assert.equal(installer.isEntrypoint(undefined, INSTALL_PATH), false);
@@ -836,11 +873,36 @@ test('the installed sidecar has no dangling relative import', (t) => {
   assert.deepEqual(missing, [], `installed sidecar imports files the installer does not copy: ${missing.join(', ')}`);
   assert.ok(visited.length >= 5, `import walk looks truncated: ${visited.map((f) => path.basename(f)).join(', ')}`);
 
-  // Same walk over the repo tree: every module the server reaches must be in the manifest.
-  const repoGraph = walkImportGraph(path.join(REPO_ROOT, 'sidecar', 'studio-server.mjs'));
-  const listed = new Set(installer.SIDECAR_COPY_MANIFEST.map((entry) => entry.from));
-  const unlisted = repoGraph.visited
-    .map((file) => path.relative(REPO_ROOT, file).split(path.sep).join('/'))
-    .filter((rel) => !listed.has(rel));
-  assert.deepEqual(unlisted, [], `modules reachable from studio-server.mjs but absent from the manifest: ${unlisted.join(', ')}`);
+  // Same walk over the repo tree: every file the server reaches must be in the manifest, and nothing else is.
+  const needed = listFilesTheStudioNeeds(REPO_ROOT);
+  assert.ok(needed.includes('src/engine-core.js') && needed.includes('antigravity/runtime-bootstrap.js'), needed.join(', '));
+  const unlisted = listFilesMissingFromManifest(REPO_ROOT);
+  assert.deepEqual(unlisted, [], `studio-server.mjs needs files that are absent from the manifest: ${unlisted.join(', ')}`);
+  const unused = installer.SIDECAR_COPY_MANIFEST.map((entry) => entry.from)
+    .filter((from) => /\.m?js$/.test(from) && !needed.includes(from));
+  assert.deepEqual(unused, [], `the manifest copies modules the server never uses: ${unused.join(', ')}`);
+});
+
+test('a new module or data file that is not in the manifest is noticed', (t) => {
+  const additions = {
+    'static import': "import { x } from './daemon-status.mjs';\n",
+    'multi-line import': "import {\n  x\n} from './daemon-status.mjs';\n",
+    're-export': "export { x } from './daemon-status.mjs';\n",
+    'side-effect import': "import './daemon-status.mjs';\n",
+    'dynamic import': "const later = () => import('./daemon-status.mjs');\n",
+    'file read by path': "const FILE = path.join(__dirname, 'daemon-status.mjs');\n"
+  };
+  const base = makeTempDir(t, 'manifest');
+  for (const [kind, line] of Object.entries(additions)) {
+    const checkout = path.join(base, kind);
+    for (const { from } of installer.SIDECAR_COPY_MANIFEST) {
+      fs.cpSync(path.join(REPO_ROOT, from), path.join(checkout, from), { recursive: true });
+    }
+    assert.deepEqual(listFilesMissingFromManifest(checkout), [], kind);
+
+    // Two levels below the entry: studio-server.mjs -> cdp-bridge.mjs -> updater.mjs -> daemon-status.mjs
+    fs.writeFileSync(path.join(checkout, 'antigravity', 'daemon-status.mjs'), 'export const x = 1;\n');
+    fs.appendFileSync(path.join(checkout, 'antigravity', 'updater.mjs'), `\n${line}`);
+    assert.deepEqual(listFilesMissingFromManifest(checkout), ['antigravity/daemon-status.mjs'], kind);
+  }
 });
