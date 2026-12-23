@@ -5,7 +5,18 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { createCdpBridge, removeLiveOverlay, HOST_CHECK_EXPRESSION } from '../antigravity/cdp-bridge.mjs';
-import { writeConfig } from '../src/config-store.mjs';
+import { readConfig, writeConfig } from '../src/config-store.mjs';
+import { installFakeDom } from '../test-support/fake-dom.mjs';
+import { STORAGE_KEY } from '../test-support/runtime-loader.mjs';
+import {
+  buttonByText,
+  mountSettingsDialog,
+  openDrawerOfActiveTheme,
+  openPluginTab,
+  pane,
+  rowByLabel,
+  toggleWithKeyboard
+} from '../test-support/settings-harness.mjs';
 
 /*
  * Everything in this file runs against an in-memory fake: createCdpBridge() gets an injected `probe`
@@ -121,6 +132,79 @@ class FakePage {
     const reply = JSON.stringify(refused ? { id: msg.id, error: { message: refused } } : { id: msg.id, result: this._execute(msg) });
     if (this.replyDelayMs > 0) setTimeout(() => socket._deliver(reply), this.replyDelayMs);
     else setImmediate(() => socket._deliver(reply));
+  }
+}
+
+/**
+ * A page that really runs what the bridge sends: the real bundle on the fake DOM, with bindings and with
+ * localStorage that outlives a reload. The page's globals (virtual timers included) are only in place
+ * while page code runs, so the bridge keeps Node's own timers.
+ */
+class LivePage extends FakePage {
+  constructor(id) {
+    super(id);
+    this.newDocumentScripts = [];
+    this.storage = null;
+    this.openDocument();
+  }
+
+  openDocument() {
+    const before = Object.getOwnPropertyDescriptors(globalThis);
+    this.env = installFakeDom({ autoMutationRecords: true, documentReady: false });
+    this.globals = {};
+    for (const [key, desc] of Object.entries(Object.getOwnPropertyDescriptors(globalThis))) {
+      if (before[key]?.value !== desc.value || before[key]?.get !== desc.get) this.globals[key] = desc;
+    }
+    this.env.uninstall();
+    this.run(() => {
+      globalThis.__agHolidayFrostSaveConfig = (raw) =>
+        this.bindingCalled('__agHolidayFrostSaveConfig', JSON.parse(raw));
+      globalThis.__agHolidayFrostAction = () => {};
+      if (this.storage !== null) localStorage.setItem(STORAGE_KEY, this.storage);
+      for (const source of this.newDocumentScripts) vm.runInThisContext(source);
+      this.env.finishDocumentLoad();
+      this.env.createComposer();
+      mountSettingsDialog(this.env);
+      this.env.settle(400);
+    });
+  }
+
+  /** Run `fn` as page code, then put Node's globals back and keep whatever the page defined. */
+  run(fn) {
+    const before = Object.getOwnPropertyDescriptors(globalThis);
+    Object.defineProperties(globalThis, this.globals);
+    try {
+      return fn();
+    } finally {
+      this.storage = localStorage.getItem(STORAGE_KEY);
+      const now = Object.getOwnPropertyDescriptors(globalThis);
+      this.globals = {};
+      for (const key of Object.keys(now)) {
+        if (before[key]?.value === now[key].value && before[key]?.get === now[key].get) continue;
+        this.globals[key] = now[key];
+        if (before[key]) Object.defineProperty(globalThis, key, before[key]);
+        else delete globalThis[key];
+      }
+    }
+  }
+
+  get liveConfig() {
+    return this.run(() => globalThis.__AG_HOLIDAY_FROST_RUNTIME__?.getConfig() ?? null);
+  }
+
+  reload() {
+    this.openDocument(); // the old document is gone without any teardown
+    super.reload();
+  }
+
+  _execute(msg) {
+    if (msg.method === 'Page.addScriptToEvaluateOnNewDocument') this.newDocumentScripts.push(msg.params.source);
+    if (msg.method !== 'Runtime.evaluate' || msg.params.expression === HOST_CHECK_EXPRESSION) return super._execute(msg);
+    return this.run(() => {
+      const value = vm.runInThisContext(msg.params.expression);
+      this.env.settle(400);
+      return { result: typeof value === 'string' ? { type: 'string', value } : { type: 'undefined' } };
+    });
   }
 }
 
@@ -274,6 +358,51 @@ test('a reloaded window is re-injected at DOM-ready with the config that is curr
   assert.equal(pageA.runtime.config.enabled, false, 'the new document boots with the saved config, not the attach-time one');
   assert.equal(pageA.runtime.config.snowDensity, 0.4);
   assert.equal(pageB.bundles.length, 1, 'the window that did not reload is left alone');
+});
+
+test('save, reload, one click: the file on disk keeps every saved setting', async (t) => {
+  const page = new LivePage('A');
+  const { bridge, configPath } = setupBridge(t, [page], {
+    config: { enabled: true, theme: 'winter-frost', frostIntensity: 1, typingMelt: true }
+  });
+  await bridge.syncTargets();
+  assert.equal(page.liveConfig.theme, 'winter-frost');
+
+  // The user picks a theme, a frost intensity and switches a layer off after the daemon attached.
+  const saved = { theme: 'sakura-drift', frostIntensity: 0.4, snowEnabled: false };
+  page.run(() => {
+    openPluginTab(page.env);
+    pane(page.env).querySelector('.ag-hf-disclosure').click(); // the custom themes are folded away
+    const label = globalThis.__AG_HOLIDAY_FROST_CORE__.THEMES['sakura-drift'].labelZh;
+    pane(page.env).querySelectorAll('.ag-hf-target-card').find((card) => card.textContent.includes(label)).click();
+    page.env.settle(400);
+    buttonByText(page.env, '樣式 / 速度').click();
+    const slider = rowByLabel(page.env, '角落濃郁度').querySelector('input');
+    slider.value = '0.4';
+    slider.dispatchEvent({ type: 'input', bubbles: true });
+    slider.dispatchEvent({ type: 'change', bubbles: true });
+    buttonByText(page.env, '互動 / 共存').click();
+    toggleWithKeyboard(rowByLabel(page.env, '頂部飄落與堆積層').querySelector('input'));
+    page.env.settle(400);
+  });
+  await waitFor(() => readConfig(configPath).snowEnabled === false, 'the changes reach the file');
+  const onDisk = readConfig(configPath);
+  for (const [key, value] of Object.entries(saved)) assert.equal(onDisk[key], value, key);
+
+  page.reload();
+  await waitFor(() => page.liveConfig !== null, 'the runtime is back after the reload');
+  await sleep(20); // a late second injection would show up here
+  assert.deepEqual(page.liveConfig, onDisk, 'the new document shows the saved settings');
+
+  // One click in the settings tab.
+  page.run(() => {
+    openDrawerOfActiveTheme(page.env);
+    buttonByText(page.env, '互動 / 共存').click();
+    toggleWithKeyboard(rowByLabel(page.env, '打字體溫融霜').querySelector('input'));
+    page.env.settle(400);
+  });
+  await waitFor(() => readConfig(configPath).typingMelt === false, 'the click reaches the file');
+  assert.deepEqual(readConfig(configPath), { ...onDisk, typingMelt: false }, 'and changes nothing else');
 });
 
 test('nothing is registered to run in future documents, so no stale config can be replayed', async (t) => {
