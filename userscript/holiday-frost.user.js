@@ -33,6 +33,7 @@
   }
 
   let cfg = loadConfig();
+  // card element -> { ctrl, outer, input }: the controller plus the nodes it was attached to
   const attached = new Map();
 
   function saveConfig(partial) {
@@ -40,8 +41,8 @@
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(cfg));
     } catch {}
-    for (const ctrl of attached.values()) {
-      ctrl.updateConfig(cfg);
+    for (const entry of attached.values()) {
+      entry.ctrl.updateConfig(cfg);
     }
   }
 
@@ -77,15 +78,22 @@
     const targets = findWebComposers();
     const activeCards = new Set(targets.map((t) => t.card));
 
-    for (const [card, ctrl] of attached.entries()) {
+    for (const [card, entry] of attached.entries()) {
       if (!activeCards.has(card) || !card.isConnected) {
-        ctrl.destroy();
+        entry.ctrl.destroy();
         attached.delete(card);
       }
     }
 
     for (const { outer, card, input } of targets) {
-      if (attached.has(card)) continue;
+      const entry = attached.get(card);
+      if (entry) {
+        if (entry.input === input && entry.outer === outer) continue;
+        // The page re-mounted the editor inside a card that stayed (or moved the card): the engine is still
+        // listening for typing on the detached editor and drawing into the old container. Start over.
+        entry.ctrl.destroy();
+        attached.delete(card);
+      }
       const ctrl = CORE.attachHolidayFrost({
         outerEl: outer,
         cardEl: card,
@@ -97,7 +105,7 @@
           saveConfig({ theme: THEMES[nextIdx], enabled: true });
         }
       });
-      attached.set(card, ctrl);
+      attached.set(card, { ctrl, outer, input });
     }
 
     syncFab();

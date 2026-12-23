@@ -8,7 +8,9 @@ import {
   runUserscript,
   floatingButtons,
   layerState,
-  countRescans
+  countRescans,
+  spyOnAttach,
+  remountEditor
 } from '../test-support/userscript-harness.mjs';
 import '../src/engine-core.js';
 
@@ -192,4 +194,57 @@ test('a removal-only mutation still triggers the debounced rescan that releases 
   env.settle(SYNC_SETTLE_MS);
   assert.equal(rescans.passes, 1);
   assert.deepEqual(layerState(composer), NONE, 'the controller of the removed composer is destroyed');
+});
+
+test('a re-mounted editor inside a persisting card gets a fresh controller bound to the new node', (t) => {
+  const env = setup(t);
+  const composer = env.createComposer();
+  const spy = spyOnAttach();
+  runUserscript(env, { core: spy.core });
+  env.settle(SYNC_SETTLE_MS);
+
+  const oldInput = composer.input;
+  assert.equal(spy.calls.length, 1);
+  assert.equal(spy.calls[0].options.inputEl, oldInput);
+  assert.ok(oldInput.listenerCount('input') > 0, 'typing melt is wired to the editor');
+
+  // The user picks another theme, then the page re-creates its editor (conversation switch, hydration);
+  // the card element itself stays.
+  floatingButtons(env)[0].dispatchEvent({ type: 'click', shiftKey: false });
+  const newInput = remountEditor(env, composer);
+  env.settle(SYNC_SETTLE_MS);
+
+  assert.equal(spy.calls.length, 2, 'the composer is attached again');
+  assert.equal(spy.calls[0].destroyed, 1, 'the controller bound to the detached editor is destroyed');
+  assert.equal(spy.calls[1].options.inputEl, newInput, 'the new controller follows the new editor');
+  assert.equal(spy.calls[1].options.config.theme, THEME_IDS[1], 'and starts from the current settings');
+  assert.equal(oldInput.listenerCount(), 0, 'the detached editor is released');
+  assert.ok(newInput.listenerCount('input') > 0 && newInput.listenerCount('keyup') > 0);
+  assert.deepEqual(layerState(composer), VISIBLE, 'layers are replaced, not duplicated');
+  assert.equal(floatingButtons(env).length, 1);
+
+  // An unchanged composer is left alone by later rescans.
+  for (let i = 0; i < 3; i++) {
+    env.document.body.appendChild(env.document.createElement('div'));
+    env.settle(SYNC_SETTLE_MS);
+  }
+  assert.equal(spy.calls.length, 2);
+  assert.equal(spy.calls[1].destroyed, 0);
+});
+
+test('a card that moves into another container takes its snow layer along', (t) => {
+  const env = setup(t);
+  const composer = env.createComposer();
+  runUserscript(env);
+  env.settle(SYNC_SETTLE_MS);
+  assert.deepEqual(layerState(composer), VISIBLE);
+
+  const shell = env.document.createElement('div');
+  shell.className = 'surface-composer';
+  env.document.body.appendChild(shell);
+  shell.appendChild(composer.card);
+  env.settle(SYNC_SETTLE_MS);
+
+  assert.equal(composer.outer.querySelectorAll('[data-ag-hf-role="snow"]').length, 0, 'nothing is left in the old container');
+  assert.deepEqual(layerState({ outer: shell, card: composer.card }), VISIBLE);
 });
