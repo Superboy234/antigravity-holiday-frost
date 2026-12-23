@@ -11,7 +11,8 @@ import {
   countRescans,
   spyOnAttach,
   remountEditor,
-  setNativeOverlay
+  setNativeOverlay,
+  createSiteComposer
 } from '../test-support/userscript-harness.mjs';
 import '../src/engine-core.js';
 
@@ -391,4 +392,30 @@ test('destroying the userscript instance releases every node, listener, observer
   instance.destroy();
   assert.deepEqual(layerState(later), NONE);
   assert.equal(floatingButtons(env).length, 0);
+});
+
+test('ChatGPT-, Claude- and Gemini-shaped composers are decorated once and follow an editor re-mount', async (t) => {
+  for (const site of ['chatgpt', 'claude', 'gemini']) {
+    await t.test(site, (st) => {
+      const env = setup(st);
+      const composer = createSiteComposer(env, site);
+
+      runUserscript(env);
+      env.settle(SYNC_SETTLE_MS);
+      assert.deepEqual(layerState(composer), VISIBLE);
+      assert.equal(floatingButtons(env).length, 1);
+      assert.ok(composer.input.listenerCount('input') > 0, 'typing melt is wired to the editor');
+
+      const newInput = remountEditor(env, composer);
+      env.settle(SYNC_SETTLE_MS);
+      assert.equal(composer.input.listenerCount(), 0, 'the detached editor is released');
+      assert.ok(newInput.listenerCount('input') > 0, 'typing melt follows the new editor');
+      assert.deepEqual(layerState(composer), VISIBLE);
+
+      composer.root.remove();
+      env.settle(SYNC_SETTLE_MS);
+      assert.equal(env.document.querySelectorAll('[data-ag-hf-role]').length, 0);
+      assert.equal(floatingButtons(env).length, 0);
+    });
+  }
 });

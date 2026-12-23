@@ -99,9 +99,57 @@ export function setNativeOverlay(env, { outer, card }, mounted) {
 
 /** Replace the editor node inside a persisting card, as an SPA does when it re-mounts its editor. */
 export function remountEditor(env, composer) {
-  const next = env.document.createElement('div');
-  next.setAttribute('contenteditable', 'true');
+  let next;
+  if (composer.newEditor) {
+    next = composer.newEditor();
+  } else {
+    next = env.document.createElement('div');
+    next.setAttribute('contenteditable', 'true');
+  }
   composer.input.remove();
-  composer.card.appendChild(next);
+  (composer.editorParent || composer.card).appendChild(next);
   return next;
+}
+
+/**
+ * Composer subtrees for the userscript's other candidates ('chatgpt', 'claude', 'gemini'), attached to <body>.
+ * They are built from the selectors in the script's candidate list, not captured from the live sites, so they
+ * only prove that each candidate path still works end to end. `root` is the node to remove to unmount it.
+ */
+export function createSiteComposer(env, site) {
+  const make = (tag, attrs = {}, children = []) => {
+    const node = env.document.createElement(tag);
+    for (const [name, value] of Object.entries(attrs)) {
+      if (name === 'class') node.className = value;
+      else if (name === 'id') node.id = value;
+      else node.setAttribute(name, value);
+    }
+    node.clientWidth = 600;
+    node.clientHeight = 110;
+    for (const child of children) node.appendChild(child);
+    return node;
+  };
+
+  let composer;
+  if (site === 'chatgpt') {
+    const newEditor = () => make('div', { id: 'prompt-textarea', class: 'ProseMirror', contenteditable: 'true' });
+    const input = newEditor();
+    const card = make('div', { 'data-type': 'unified-composer' }, [input]);
+    composer = { outer: card, card, input, root: make('form', {}, [card]), newEditor };
+  } else if (site === 'claude') {
+    const newEditor = () => make('div', { class: 'ProseMirror', contenteditable: 'true' });
+    const input = newEditor();
+    const card = make('fieldset', {}, [input]);
+    composer = { outer: card, card, input, root: card, newEditor };
+  } else if (site === 'gemini') {
+    const newEditor = () => make('div', { contenteditable: 'true' });
+    const input = newEditor();
+    const editorParent = make('rich-textarea', {}, [input]);
+    const card = make('div', { class: 'input-area-container' }, [editorParent]);
+    composer = { outer: card, card, input, root: card, newEditor, editorParent };
+  } else {
+    throw new Error(`createSiteComposer: unknown site "${site}"`);
+  }
+  env.document.body.appendChild(composer.root);
+  return composer;
 }
