@@ -337,6 +337,107 @@ test('the systemd unit passes any path to the daemon unchanged', () => {
   }
 });
 
+// Every pid test below works on made-up numbers with injected probes: nothing reads a real pid file,
+// looks up a real process or sends a signal.
+function fakeProbes({ alive, commandLine }) {
+  const calls = [];
+  return {
+    calls,
+    isAlive: (pid) => {
+      calls.push(`alive:${pid}`);
+      return alive;
+    },
+    queryCommandLine: (pid) => {
+      calls.push(`query:${pid}`);
+      if (commandLine instanceof Error) throw commandLine;
+      return commandLine;
+    }
+  };
+}
+
+test('pid file content is only accepted as a positive integer', () => {
+  assert.equal(installer.parsePidFileContent('4242'), 4242);
+  assert.equal(installer.parsePidFileContent(' 4242\r\n'), 4242);
+  for (const bad of ['', '   ', 'abc', '-5', '0', '12 34', '1e3', '42abc', '4.5', null, undefined, 4242]) {
+    assert.equal(installer.parsePidFileContent(bad), null, `accepted ${JSON.stringify(bad)}`);
+  }
+});
+
+test('only a command line that runs cdp-daemon.mjs identifies the daemon', () => {
+  for (const daemon of [
+    '"C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\王小明\\antigravity-holiday-frost\\antigravity\\cdp-daemon.mjs" --quiet',
+    'C:\\node\\node.exe C:\\hf\\antigravity\\cdp-daemon.mjs',
+    '/usr/bin/node /home/u/hf/antigravity/cdp-daemon.mjs --quiet',
+    'node antigravity/cdp-daemon.mjs',
+    'node cdp-daemon.mjs --once'
+  ]) {
+    assert.equal(installer.isFrostDaemonCommandLine(daemon), true, daemon);
+  }
+  for (const other of [
+    '"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe" --type=renderer',
+    'node server.js',
+    'node antigravity/cdp-bridge.mjs',
+    'node not-cdp-daemon.mjs',
+    'node cdp-daemon.mjs.bak',
+    'System',
+    '',
+    null,
+    undefined
+  ]) {
+    assert.equal(installer.isFrostDaemonCommandLine(other), false, String(other));
+  }
+});
+
+test('a PID from the pid file counts as the daemon only when its command line says so', () => {
+  const daemonCmd = '"C:\\node\\node.exe" "C:\\hf\\antigravity\\cdp-daemon.mjs" --quiet';
+
+  const empty = fakeProbes({ alive: true, commandLine: daemonCmd });
+  assert.deepEqual(installer.classifyDaemonPid('', empty), { state: 'none', pid: null });
+  assert.deepEqual(installer.classifyDaemonPid('not a pid', empty), { state: 'none', pid: null });
+  assert.deepEqual(empty.calls, [], 'an unusable pid file must not trigger any process lookup');
+
+  const dead = fakeProbes({ alive: false, commandLine: daemonCmd });
+  assert.deepEqual(installer.classifyDaemonPid('4242\n', dead), { state: 'stale', pid: 4242 });
+  assert.deepEqual(dead.calls, ['alive:4242']);
+
+  const running = fakeProbes({ alive: true, commandLine: daemonCmd });
+  assert.deepEqual(installer.classifyDaemonPid('4242', running), { state: 'running', pid: 4242 });
+  assert.deepEqual(running.calls, ['alive:4242', 'query:4242']);
+
+  // The pid file is stale and the PID now belongs to a browser: this is the process the old code killed.
+  const reused = fakeProbes({ alive: true, commandLine: '"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"' });
+  assert.deepEqual(installer.classifyDaemonPid('4242', reused), { state: 'foreign', pid: 4242 });
+
+  for (const unreadable of [null, undefined, '', '   ', new Error('query timed out')]) {
+    const probes = fakeProbes({ alive: true, commandLine: unreadable });
+    assert.deepEqual(installer.classifyDaemonPid('4', probes), { state: 'unknown', pid: 4 });
+  }
+});
+
+test('install and uninstall only ever signal a verified daemon', () => {
+  assert.deepEqual(installer.planDaemonStop({ state: 'running', pid: 4242 }), { signalPid: 4242, warning: '' });
+  assert.deepEqual(installer.planDaemonStop({ state: 'stale', pid: 4242 }), { signalPid: null, warning: '' });
+  assert.deepEqual(installer.planDaemonStop({ state: 'none', pid: null }), { signalPid: null, warning: '' });
+
+  const foreign = installer.planDaemonStop({ state: 'foreign', pid: 4242 });
+  assert.equal(foreign.signalPid, null);
+  assert.match(foreign.warning, /PID 4242/);
+  assert.match(foreign.warning, /another process/);
+
+  const unknown = installer.planDaemonStop({ state: 'unknown', pid: 4 });
+  assert.equal(unknown.signalPid, null);
+  assert.match(unknown.warning, /PID 4\b/);
+  assert.match(unknown.warning, /not stopped/);
+});
+
+test('status calls the daemon running only when it was verified', () => {
+  assert.equal(installer.describeDaemonState({ state: 'running', pid: 4242 }), 'running (PID 4242)');
+  assert.equal(installer.describeDaemonState({ state: 'none', pid: null }), 'stopped');
+  assert.equal(installer.describeDaemonState({ state: 'stale', pid: 4242 }), 'stopped');
+  assert.match(installer.describeDaemonState({ state: 'foreign', pid: 4242 }), /^stopped \(.*PID 4242.*another process/);
+  assert.match(installer.describeDaemonState({ state: 'unknown', pid: 4 }), /^unverified \(PID 4 /);
+});
+
 test('the installed sidecar has no dangling relative import', (t) => {
   const pluginDir = path.join(makeTempDir(t, 'graph'), 'antigravity-holiday-frost');
   installer.installSidecarTo(pluginDir);

@@ -67,21 +67,140 @@ function isPidAlive(pid) {
   }
 }
 
-function readRunningDaemonPid() {
+/** PID recorded in the daemon's pid file, or null when the content is not a positive integer. */
+export function parsePidFileContent(raw) {
+  const text = typeof raw === 'string' ? raw.trim() : '';
+  if (!/^\d+$/.test(text)) return null;
+  const pid = Number.parseInt(text, 10);
+  return Number.isSafeInteger(pid) && pid > 0 ? pid : null;
+}
+
+/** True when a process command line runs the daemon entry script (antigravity/cdp-daemon.mjs). */
+export function isFrostDaemonCommandLine(commandLine) {
+  return typeof commandLine === 'string' && /(^|[\\/"'\s])cdp-daemon\.mjs(["'\s]|$)/.test(commandLine);
+}
+
+/**
+ * Decide what the PID in the daemon's pid file really is. The file outlives the daemon whenever it is
+ * killed without its signal handlers running (always the case on Windows), and the PID is then reused.
+ *   none     no usable PID in the file
+ *   stale    that process is gone
+ *   running  alive, and its command line is the daemon
+ *   foreign  alive, but it is some other program: the PID was reused
+ *   unknown  alive, but its command line could not be read
+ * `isAlive` and `queryCommandLine` are injected so the decision can be tested without touching a process.
+ */
+export function classifyDaemonPid(rawPidFileContent, { isAlive, queryCommandLine }) {
+  const pid = parsePidFileContent(rawPidFileContent);
+  if (pid === null) return { state: 'none', pid: null };
+  if (!isAlive(pid)) return { state: 'stale', pid };
+  let commandLine = null;
   try {
-    if (!fs.existsSync(PID_FILE_PATH)) return null;
-    const pid = Number.parseInt(fs.readFileSync(PID_FILE_PATH, 'utf8').trim(), 10);
-    return isPidAlive(pid) ? pid : null;
+    commandLine = queryCommandLine(pid);
+  } catch {
+    commandLine = null;
+  }
+  if (typeof commandLine !== 'string' || !commandLine.trim()) return { state: 'unknown', pid };
+  return { state: isFrostDaemonCommandLine(commandLine) ? 'running' : 'foreign', pid };
+}
+
+/** Which PID `install`/`uninstall` may signal, and what to tell the user when they must not. */
+export function planDaemonStop(inspection) {
+  if (inspection.state === 'running') return { signalPid: inspection.pid, warning: '' };
+  if (inspection.state === 'foreign') {
+    return {
+      signalPid: null,
+      warning: `PID ${inspection.pid} from the daemon pid file now belongs to another process; it was left alone and the stale pid file was discarded.`
+    };
+  }
+  if (inspection.state === 'unknown') {
+    return {
+      signalPid: null,
+      warning: `Could not verify that PID ${inspection.pid} from the daemon pid file is the Holiday Frost daemon (its command line is unavailable), so it was not stopped. If it is an old daemon, end it manually.`
+    };
+  }
+  return { signalPid: null, warning: '' };
+}
+
+/** The "Daemon service" part of the status output. */
+export function describeDaemonState(inspection) {
+  if (inspection.state === 'running') return `running (PID ${inspection.pid})`;
+  if (inspection.state === 'foreign') {
+    return `stopped (stale pid file: PID ${inspection.pid} now belongs to another process)`;
+  }
+  if (inspection.state === 'unknown') {
+    return `unverified (PID ${inspection.pid} is alive, but its command line could not be read)`;
+  }
+  return 'stopped';
+}
+
+function readPidFile() {
+  try {
+    return fs.readFileSync(PID_FILE_PATH, 'utf8');
+  } catch {
+    return '';
+  }
+}
+
+/** Command line of a live process, or null when the platform will not tell. */
+function queryProcessCommandLine(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return null;
+  const capture = { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] };
+  try {
+    if (process.platform === 'linux') {
+      try {
+        const raw = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8');
+        if (raw) return raw.split('\0').filter(Boolean).join(' ');
+      } catch {}
+    }
+    const res =
+      process.platform === 'win32'
+        ? // Starting PowerShell and CIM can take several seconds on a busy machine; a timeout means "unknown".
+          spawnSync(
+            'powershell.exe',
+            [
+              '-NoProfile',
+              '-NonInteractive',
+              '-Command',
+              `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; (Get-CimInstance -ClassName Win32_Process -Filter 'ProcessId = ${pid}').CommandLine`
+            ],
+            { ...capture, timeout: 20000 }
+          )
+        : spawnSync('ps', ['-ww', '-p', String(pid), '-o', 'command='], { ...capture, timeout: 5000 });
+    if (res.status !== 0 || typeof res.stdout !== 'string') return null;
+    return res.stdout.trim() || null;
   } catch {
     return null;
   }
+}
+
+/**
+ * Verified state of the daemon behind the pid file (one process lookup, slow on Windows). `trustedPid` is a
+ * PID this very run has just watched appear after clearing the pid file, which needs no second lookup.
+ */
+function inspectDaemonPidFile({ trustedPid = null } = {}) {
+  return classifyDaemonPid(readPidFile(), {
+    isAlive: isPidAlive,
+    queryCommandLine: (pid) => (pid === trustedPid ? DAEMON_SCRIPT : queryProcessCommandLine(pid))
+  });
+}
+
+function readRunningDaemonPid() {
+  const inspection = inspectDaemonPidFile();
+  return inspection.state === 'running' ? inspection.pid : null;
+}
+
+/** Cheap liveness-only read for the post-launch poll, where the pid file was removed just before starting. */
+function readLivePidFromFile() {
+  const pid = parsePidFileContent(readPidFile());
+  return pid !== null && isPidAlive(pid) ? pid : null;
 }
 
 function waitForDaemonPid(timeoutMs = 3500) {
   return new Promise((resolve) => {
     const deadline = Date.now() + timeoutMs;
     const poll = () => {
-      const pid = readRunningDaemonPid();
+      const pid = readLivePidFromFile();
       if (pid || Date.now() >= deadline) {
         resolve(pid);
         return;
@@ -102,11 +221,15 @@ function stopDaemonProcesses() {
     spawnSync('systemctl', ['--user', 'stop', LINUX_UNIT], { stdio: 'ignore', timeout: 4000 });
   }
 
-  const pid = readRunningDaemonPid();
-  if (pid) {
+  // The pid file may be stale and its PID reused, so only a process verified to be the daemon is signalled.
+  const plan = planDaemonStop(inspectDaemonPidFile());
+  if (plan.signalPid) {
     try {
-      process.kill(pid, 'SIGTERM');
+      process.kill(plan.signalPid, 'SIGTERM');
     } catch {}
+  }
+  if (plan.warning) {
+    console.warn(`[holiday-frost] ${plan.warning}`);
   }
   try {
     if (fs.existsSync(PID_FILE_PATH)) fs.unlinkSync(PID_FILE_PATH);
@@ -254,7 +377,7 @@ async function installAndStartDaemonService() {
     if (pid) {
       console.log(`[holiday-frost] Started silent background CDP daemon (PID ${pid}).`);
     }
-    return;
+    return pid;
   }
 
   if (process.platform === 'darwin') {
@@ -263,9 +386,9 @@ async function installAndStartDaemonService() {
     fs.writeFileSync(plistPath, buildMacPlist(), 'utf8');
     const uid = typeof process.getuid === 'function' ? process.getuid() : 501;
     spawnSync('launchctl', ['bootstrap', `gui/${uid}`, plistPath], { stdio: 'ignore', timeout: 6000 });
-    await waitForDaemonPid(2500);
+    const pid = await waitForDaemonPid(2500);
     console.log(`[holiday-frost] Registered & started macOS LaunchAgent: ${plistPath}`);
-    return;
+    return pid;
   }
 
   // Linux systemd --user service
@@ -277,8 +400,9 @@ async function installAndStartDaemonService() {
   if (en.status !== 0) {
     spawn(process.execPath, [DAEMON_SCRIPT, '--quiet'], { detached: true, stdio: 'ignore' }).unref();
   }
-  await waitForDaemonPid(2500);
+  const pid = await waitForDaemonPid(2500);
   console.log(`[holiday-frost] Registered & started Linux user service: ${unitPath}`);
+  return pid;
 }
 
 function uninstallDaemonService() {
@@ -459,10 +583,10 @@ function isDaemonPresent() {
   return describeAutostart() !== 'not registered' || Boolean(readRunningDaemonPid());
 }
 
-async function printStatus() {
+async function printStatus({ trustedDaemonPid = null } = {}) {
   const cfgPath = resolveConfigPath();
   const cfg = readConfig(cfgPath);
-  const pid = readRunningDaemonPid();
+  const daemon = inspectDaemonPidFile({ trustedPid: trustedDaemonPid });
   const probe = await probeActiveTargets();
   const sidecarInstalled = fs.existsSync(path.join(SIDECAR_PLUGIN_DIR, 'sidecars', 'studio', 'sidecar.json'));
   const serviceInfo = describeAutostart();
@@ -470,7 +594,7 @@ async function printStatus() {
   console.log('=== Antigravity Holiday Frost Status ===');
   console.log(`Config file     : ${cfgPath} (${fs.existsSync(cfgPath) ? 'exists' : 'using defaults'})`);
   console.log(`Enabled / Theme : ${cfg.enabled ? 'ON' : 'OFF'} / ${cfg.theme} (native=${cfg.nativeBehavior})`);
-  console.log(`Daemon service  : ${pid ? `running (PID ${pid})` : 'stopped'} · autostart: ${serviceInfo}`);
+  console.log(`Daemon service  : ${describeDaemonState(daemon)} · autostart: ${serviceInfo}`);
   console.log(
     `CDP endpoint    : ${probe.port ? `127.0.0.1:${probe.port} (${probe.source}, ${probe.targets.length} page target(s))` : 'not detected'}`
   );
@@ -493,8 +617,9 @@ async function main() {
     if (!fs.existsSync(cfgPath)) {
       writeConfig({}, cfgPath);
     }
+    let startedDaemonPid = null;
     if (!sidecarOnly) {
-      await installAndStartDaemonService();
+      startedDaemonPid = await installAndStartDaemonService();
     }
     if (withSidecar || sidecarOnly) {
       // --sidecar-only skips the daemon above, so the Studio keeps its own bridge unless a daemon already exists.
@@ -504,7 +629,7 @@ async function main() {
       // Keep default install clean with zero left-sidebar clutter (Codex Theme style)
       await removeSidecarPlugin();
     }
-    await printStatus();
+    await printStatus({ trustedDaemonPid: startedDaemonPid });
     return;
   }
 
