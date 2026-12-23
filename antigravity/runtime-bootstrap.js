@@ -2111,7 +2111,7 @@ ${alignNativeSnowOnCodex}
     title.textContent = '預留官方節日槽位';
     const sub = document.createElement('div');
     sub.className = 'ag-hf-target-desc';
-    sub.textContent = '未來官方推出新節日裝飾將自動收檔至此';
+    sub.textContent = '新的官方節日裝飾將隨外掛更新收錄於此';
     textBox.append(title, sub);
     slot.append(iconBox, textBox);
     return slot;

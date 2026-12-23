@@ -444,3 +444,12 @@ test('dragging a colour updates the switches and the theme card it changes, with
   master.dispatchEvent({ type: 'change', bubbles: true });
   assert.equal(runtime.getConfig().enabled, false);
 });
+
+test('the reserved slot does not promise that new official decorations are archived automatically', (t) => {
+  const { env } = bootSettings(t);
+  openPluginTab(env);
+  const slot = pane(env).querySelector('.ag-hf-archive-slot');
+  assert.ok(slot, 'the slot is rendered');
+  assert.doesNotMatch(slot.textContent, /自動/);
+  assert.match(slot.textContent, /隨外掛更新/);
+});
