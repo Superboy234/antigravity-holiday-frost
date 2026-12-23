@@ -111,6 +111,16 @@ async function fetchLatestRemoteCommitViaApi() {
 }
 
 /**
+ * Node cannot reload a module it has imported, so an update that touches one needs a new daemon
+ * process. Every module under antigravity/ and src/ counts, so new ones are covered; a needless
+ * restart costs a second, a missed one leaves old code running. install.mjs is never loaded by the
+ * daemon, and engine-core.js / runtime-bootstrap.js are read from disk on every injection.
+ */
+export function changesNeedDaemonRestart(changedFiles) {
+  return changedFiles.some((f) => /^(?:antigravity|src)\/.+\.mjs$/.test(f) && f !== 'antigravity/install.mjs');
+}
+
+/**
  * One update request at a time in this process: two windows asking at once would otherwise run
  * concurrent fetches and merges in the same checkout and fail on git's lock files.
  */
@@ -244,7 +254,8 @@ async function runApply(repoRoot) {
   // The check above has just fetched, so this is purely local. It has no time limit on purpose:
   // on Windows a timeout only ends git's wrapper process, the real git.exe would finish the update
   // after we reported a failure, and stopping git half-way through a checkout is worse than waiting.
-  const mergeRes = await runGit(['merge', '--ff-only', REMOTE_REF], { cwd: repoRoot, timeoutMs: 0 });
+  // --no-stat: the summary is printed after HEAD has moved, and failing there would look like no update.
+  const mergeRes = await runGit(['merge', '--ff-only', '--no-stat', REMOTE_REF], { cwd: repoRoot, timeoutMs: 0 });
   if (!mergeRes.ok) {
     return {
       ...pre,
@@ -256,9 +267,8 @@ async function runApply(repoRoot) {
   }
 
   const after = await getLocalBuildInfo(repoRoot);
-  const needsDaemonRestart = changedFiles.some((f) =>
-    /^antigravity\/(?:cdp-daemon|cdp-bridge|cdp-discovery|updater)\.mjs$|^src\/config(?:-store)?\.mjs$/.test(f)
-  );
+  // An unreadable file list is not "nothing changed": restart to be sure.
+  const needsDaemonRestart = !diffRes.ok || changesNeedDaemonRestart(changedFiles);
 
   return {
     ok: true,

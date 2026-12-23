@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { REPO_ROOT, getLocalBuildInfo, readLocalPackageVersion } from '../antigravity/updater.mjs';
+import { REPO_ROOT, changesNeedDaemonRestart, getLocalBuildInfo, readLocalPackageVersion } from '../antigravity/updater.mjs';
 import { getSourceBundleSignature } from '../antigravity/cdp-bridge.mjs';
 
 // Set for the nested run below so the copied test file does not copy itself again.
@@ -55,6 +55,41 @@ test('getSourceBundleSignature returns stable non-zero signature string', () => 
   assert.equal(sig1, sig2);
   assert.equal(sig1.split('|').length, 3);
   assert.ok(!sig1.includes('0:0'));
+});
+
+test('a daemon restart is needed exactly when code the daemon has loaded may have changed', () => {
+  // Follow the daemon's own imports, so a module added later cannot be forgotten.
+  const loaded = new Set();
+  const visit = (file) => {
+    const rel = path.relative(REPO_ROOT, file).replace(/\\/g, '/');
+    if (loaded.has(rel)) return;
+    loaded.add(rel);
+    const source = fs.readFileSync(file, 'utf8');
+    for (const [, spec] of source.matchAll(/(?:\bfrom|\bimport)\s*\(?\s*['"](\.[^'"]+)['"]/g)) {
+      visit(path.resolve(path.dirname(file), spec));
+    }
+  };
+  visit(path.join(REPO_ROOT, 'antigravity', 'cdp-daemon.mjs'));
+  assert.ok(loaded.has('src/config.mjs'), 'precondition: indirect imports are followed');
+  for (const file of loaded) assert.equal(changesNeedDaemonRestart([file]), true, file);
+
+  assert.equal(changesNeedDaemonRestart(['README.md', 'antigravity/some-new-module.mjs']), true);
+  assert.equal(changesNeedDaemonRestart(['src/some/nested-module.mjs']), true);
+
+  // Read from disk on every injection, or never loaded by the daemon.
+  assert.equal(
+    changesNeedDaemonRestart([
+      'src/engine-core.js',
+      'antigravity/runtime-bootstrap.js',
+      'antigravity/install.mjs',
+      'package.json',
+      'README.md',
+      'sidecar/studio-server.mjs',
+      'test/updater.test.mjs'
+    ]),
+    false
+  );
+  assert.equal(changesNeedDaemonRestart([]), false);
 });
 
 test(

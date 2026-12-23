@@ -407,3 +407,22 @@ test('reading the build info does not take the index lock', needsGit, async () =
   assert.equal((await getLocalBuildInfo(dir)).dirty, false);
   assert.ok(before.equals(fs.readFileSync(index)), 'git status rewrote .git/index');
 });
+
+test('an update whose file list cannot be read asks for a daemon restart', needsGit, async () => {
+  const fx = getFixture();
+  const dir = cloneAt('v1');
+  git(dir, 'config', 'diff.orderFile', path.join(WORK, 'missing-order-file').replace(/\\/g, '/')); // makes `git diff` fail
+  const res = await applyUpdate(dir);
+  assert.equal(res.ok, true, res.message);
+  assert.equal(res.applied, true);
+  assert.equal(head(dir), fx.shas.v3);
+  assert.deepEqual(res.changedFiles, []);
+  assert.equal(res.needsDaemonRestart, true, 'unknown changes must not leave old modules running');
+});
+
+test('an update of the injected bundle alone needs no daemon restart', needsGit, async () => {
+  const res = await applyUpdate(cloneAt('v2'));
+  assert.equal(res.applied, true, res.message);
+  assert.ok(res.changedFiles.includes('src/engine-core.js'));
+  assert.equal(res.needsDaemonRestart, false, 'a hot reload covers these files');
+});
