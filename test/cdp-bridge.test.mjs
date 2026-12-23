@@ -85,11 +85,12 @@ class FakePage {
     this.emit({ method: 'Page.loadEventFired', params: { timestamp: 2 } });
   }
 
-  bindingCalled(name, payload) {
-    this.emit({ method: 'Runtime.bindingCalled', params: { name, payload: JSON.stringify(payload), executionContextId: 1 } });
+  bindingCalled(name, payload, executionContextId = 1) {
+    this.emit({ method: 'Runtime.bindingCalled', params: { name, payload: JSON.stringify(payload), executionContextId } });
   }
 
   _execute(msg) {
+    if (msg.method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main', url: this.url } } };
     if (msg.method !== 'Runtime.evaluate') return {};
     const expression = String(msg.params?.expression || '');
     if (expression.startsWith(BUNDLE_PREFIX)) {
@@ -769,4 +770,27 @@ test('an update that needs a new host process restarts it, or says that a manual
     if (withHook) await waitFor(() => restarts === 1, 'restart requested');
     assert.equal(restarts, withHook ? 1 : 0, label);
   }
+});
+
+// --- bindings are served to the main frame only ----------------------------------------------------------
+
+test('a binding call from a frame embedded in the app is ignored, the main frame is served', async (t) => {
+  const page = new FakePage('A');
+  const { bridge, configPath } = setupBridge(t, [page], { config: { snowDensity: 0.7 } });
+  await bridge.syncTargets();
+  const contextCreated = (id, frameId) =>
+    page.emit({ method: 'Runtime.executionContextCreated', params: { context: { id, origin: 'x', auxData: { isDefault: true, frameId } } } });
+  contextCreated(1, 'main');
+  contextCreated(2, 'sidecar-frame');
+  const density = () => JSON.parse(fs.readFileSync(configPath, 'utf8')).snowDensity;
+
+  page.bindingCalled('__agHolidayFrostSaveConfig', { snowDensity: 0.2 }, 2);
+  assert.equal(density(), 0.7);
+  page.bindingCalled('__agHolidayFrostSaveConfig', { snowDensity: 0.4 }, 1);
+  assert.equal(density(), 0.4);
+
+  page.reload(); // context ids start over in the new document
+  await waitFor(() => page.runtime !== null, 're-injected');
+  page.bindingCalled('__agHolidayFrostSaveConfig', { snowDensity: 0.5 }, 2);
+  assert.equal(density(), 0.5, 'a context nothing is known about is not refused');
 });

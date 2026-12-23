@@ -146,6 +146,8 @@ export class CdpTargetSession {
     this._bindingsAdded = false;
     this.revoked = false;
     this._documentSeq = 0; // counts main-frame navigations
+    this._mainFrameId = null;
+    this._contextFrames = new Map(); // execution context id -> frame id
     // True only while the current main-frame document has passed the host check
     this.hostVerified = false;
   }
@@ -232,7 +234,7 @@ export class CdpTargetSession {
 
     if (msg.method === 'Runtime.bindingCalled') {
       // The bindings survive navigations inside the target; whoever calls them now may not be the app
-      if (!this.trusted) return;
+      if (!this.trusted || this._isSubframeContext(msg.params?.executionContextId)) return;
       const name = msg.params?.name;
       if (name === '__agHolidayFrostSaveConfig') {
         try {
@@ -248,9 +250,24 @@ export class CdpTargetSession {
       return;
     }
 
+    if (msg.method === 'Runtime.executionContextCreated') {
+      const context = msg.params?.context;
+      if (context?.auxData?.frameId) this._contextFrames.set(context.id, context.auxData.frameId);
+      return;
+    }
+    if (msg.method === 'Runtime.executionContextDestroyed') {
+      this._contextFrames.delete(msg.params?.executionContextId);
+      return;
+    }
+    if (msg.method === 'Runtime.executionContextsCleared') {
+      this._contextFrames.clear();
+      return;
+    }
+
     if (msg.method === 'Page.frameNavigated') {
       const frame = msg.params?.frame;
       if (frame && !frame.parentId && typeof frame.url === 'string') {
+        this._mainFrameId = frame.id || null;
         this.url = frame.url;
         this._documentSeq += 1;
         this.hostVerified = false;
@@ -290,6 +307,16 @@ export class CdpTargetSession {
     });
   }
 
+  /**
+   * Bindings appear in every same-process frame, and a sidecar page embedded in the app is one. Only the
+   * main frame, where the bundle runs, is served. Unknown contexts pass: this must not cost the app itself
+   * its settings if an event was missed.
+   */
+  _isSubframeContext(contextId) {
+    const frameId = this._contextFrames.get(contextId);
+    return Boolean(frameId && this._mainFrameId && frameId !== this._mainFrameId);
+  }
+
   /** The current main-frame document is the Antigravity UI: it may be served and may receive config. */
   get trusted() {
     return this.hostVerified && !this.revoked && !this._closed && isAllowedTargetUrl(this.url);
@@ -306,6 +333,9 @@ export class CdpTargetSession {
     if (!this._domainsEnabled) {
       await this.send('Runtime.enable');
       await this.send('Page.enable');
+      try {
+        this._mainFrameId ??= (await this.send('Page.getFrameTree')).frameTree?.frame?.id ?? null;
+      } catch {}
       this._domainsEnabled = true;
     }
     if (!this.hostVerified) await this._verifyHost();
