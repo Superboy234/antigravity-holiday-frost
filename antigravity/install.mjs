@@ -538,6 +538,13 @@ export function installSidecarTo(
     throw new TypeError('installSidecarTo: a destination plugin directory is required');
   }
   const dstPlugin = path.resolve(pluginDir);
+  // Never copy the Sidecar over a checkout (files would land on themselves) or over someone else's plugin.
+  const existing = inspectSidecarPluginDir(dstPlugin, { repoRoot });
+  if (['contains-this-checkout', 'git-checkout', 'other-plugin', 'not-a-directory'].includes(existing.reason)) {
+    throw new Error(
+      `Refusing to install the Sidecar Studio into ${dstPlugin}: ${describeUnownedPluginDir(existing)}.`
+    );
+  }
   fs.mkdirSync(dstPlugin, { recursive: true });
 
   for (const { from, to } of SIDECAR_COPY_MANIFEST) {
@@ -572,24 +579,138 @@ function installOptionalSidecar({ withCdp = false } = {}) {
   }
 }
 
-async function removeSidecarPlugin() {
-  if (!fs.existsSync(SIDECAR_PLUGIN_DIR)) return;
+const PLUGIN_NAME = 'antigravity-holiday-frost';
+
+/** Top-level names this installer has ever created inside the plugin directory. */
+const SIDECAR_TOP_LEVEL_NAMES = new Set([
+  ...SIDECAR_COPY_MANIFEST.map((entry) => entry.to.split('/')[0]),
+  SIDECAR_JSON_OUTPUT.split('/')[0]
+]);
+
+function isSameOrInside(parentDir, candidate) {
+  const rel = path.relative(parentDir, candidate);
+  if (rel === '') return true;
+  return !path.isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${path.sep}`);
+}
+
+/**
+ * Whether `pluginDir` is a Sidecar copy made by this installer, i.e. something it may delete. The plugin
+ * directory is only identified by its name, which is also the default `git clone` folder name, so a checkout
+ * (or anything else) can be sitting there. Returns { owned, reason[, detail] }:
+ *   missing                 nothing there
+ *   not-a-directory         a file or a dangling link
+ *   contains-this-checkout  it is, or contains, the repo this installer runs from
+ *   git-checkout            it has a .git entry
+ *   other-plugin            its plugin.json names a different plugin
+ *   unreadable-plugin-json  its plugin.json cannot be parsed
+ *   unknown-content         it holds top-level entries the installer never creates
+ *   link                    a symlink/junction (the installer only creates real directories)
+ *   installer-copy          owned: only installer-made entries (possibly none, or leftovers of a removal)
+ */
+export function inspectSidecarPluginDir(pluginDir, { repoRoot = REPO_ROOT } = {}) {
+  if (typeof pluginDir !== 'string' || !pluginDir.trim()) {
+    throw new TypeError('inspectSidecarPluginDir: a plugin directory is required');
+  }
+  const dir = path.resolve(pluginDir);
+  let linkStat;
+  try {
+    linkStat = fs.lstatSync(dir);
+  } catch {
+    return { owned: false, reason: 'missing' };
+  }
+  const realDir = realpathOrNull(dir);
+  let isDirectory = false;
+  try {
+    isDirectory = Boolean(realDir) && fs.statSync(realDir).isDirectory();
+  } catch {}
+  if (!isDirectory) return { owned: false, reason: 'not-a-directory' };
+
+  if (isSameOrInside(realDir, realpathOrNull(repoRoot) || path.resolve(repoRoot))) {
+    return { owned: false, reason: 'contains-this-checkout' };
+  }
+  const entries = fs.readdirSync(realDir);
+  if (entries.includes('.git')) return { owned: false, reason: 'git-checkout' };
+  if (entries.includes('plugin.json')) {
+    let name;
+    try {
+      name = JSON.parse(fs.readFileSync(path.join(realDir, 'plugin.json'), 'utf8').replace(/^\uFEFF/, '')).name;
+    } catch {
+      return { owned: false, reason: 'unreadable-plugin-json' };
+    }
+    if (name !== PLUGIN_NAME) return { owned: false, reason: 'other-plugin', detail: String(name) };
+  }
+  const foreign = entries.filter((name) => !SIDECAR_TOP_LEVEL_NAMES.has(name));
+  if (foreign.length > 0) {
+    return { owned: false, reason: 'unknown-content', detail: foreign.slice(0, 5).join(', ') };
+  }
+  if (linkStat.isSymbolicLink()) return { owned: false, reason: 'link' };
+  return { owned: true, reason: 'installer-copy' };
+}
+
+function describeUnownedPluginDir(verdict) {
+  switch (verdict.reason) {
+    case 'contains-this-checkout':
+      return 'it is, or contains, the checkout this installer is running from';
+    case 'git-checkout':
+      return 'it is a git checkout, not a Sidecar copy made by this installer';
+    case 'other-plugin':
+      return `its plugin.json belongs to another plugin (${verdict.detail})`;
+    case 'unreadable-plugin-json':
+      return 'its plugin.json cannot be read';
+    case 'unknown-content':
+      return `it contains entries this installer did not create (${verdict.detail})`;
+    case 'link':
+      return 'it is a symlink or junction, which this installer never creates';
+    default:
+      return 'it is not a directory';
+  }
+}
+
+/**
+ * Remove a Sidecar copy made by this installer, and nothing else. The directory is decided by the caller
+ * alone (no default). Resolves to { removed, reason, message }; nothing is printed here.
+ */
+export async function removeSidecarPluginAt(pluginDir, { repoRoot = REPO_ROOT, retryDelayMs = 350 } = {}) {
+  const verdict = inspectSidecarPluginDir(pluginDir, { repoRoot });
+  const dir = path.resolve(pluginDir);
+  if (verdict.reason === 'missing') return { removed: false, reason: 'missing', message: '' };
+  if (!verdict.owned) {
+    return {
+      removed: false,
+      reason: verdict.reason,
+      message: `Left ${dir} untouched: ${describeUnownedPluginDir(verdict)}.`
+    };
+  }
+
   // Remove sidecar.json first so Antigravity unloads the sidecar process cleanly before folder removal
-  const sidecarJson = path.join(SIDECAR_PLUGIN_DIR, 'sidecars', 'studio', 'sidecar.json');
+  const sidecarJson = path.join(dir, SIDECAR_JSON_OUTPUT);
   try {
     if (fs.existsSync(sidecarJson)) fs.unlinkSync(sidecarJson);
   } catch {}
 
   for (let attempt = 0; attempt < 5; attempt++) {
     try {
-      fs.rmSync(SIDECAR_PLUGIN_DIR, { recursive: true, force: true });
-      console.log(`[holiday-frost] Removed optional Sidecar plugin: ${SIDECAR_PLUGIN_DIR}`);
-      return;
+      fs.rmSync(dir, { recursive: true, force: true });
+      return { removed: true, reason: verdict.reason, message: `Removed optional Sidecar plugin: ${dir}` };
     } catch {
-      await new Promise((r) => setTimeout(r, 350));
+      await new Promise((r) => setTimeout(r, retryDelayMs));
     }
   }
-  console.warn(`[holiday-frost] Note: could not fully delete ${SIDECAR_PLUGIN_DIR} (file still in use by Antigravity).`);
+  return {
+    removed: false,
+    reason: 'in-use',
+    message: `Note: could not fully delete ${dir} (file still in use by Antigravity).`
+  };
+}
+
+async function removeSidecarPlugin() {
+  const result = await removeSidecarPluginAt(SIDECAR_PLUGIN_DIR);
+  if (!result.message) return;
+  if (result.removed) {
+    console.log(`[holiday-frost] ${result.message}`);
+  } else {
+    console.warn(`[holiday-frost] ${result.message}`);
+  }
 }
 
 function isWinAutostartRegistered() {

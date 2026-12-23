@@ -476,6 +476,123 @@ test('install checks the Node version before it changes anything', () => {
   assert.match(branch.slice(gate, branch.indexOf('writeConfig(')), /process\.exit\(1\)/);
 });
 
+function writeTree(root, files) {
+  for (const rel of files) {
+    const file = path.join(root, rel);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, rel.endsWith('plugin.json') ? '{"name":"antigravity-holiday-frost"}' : 'x');
+  }
+}
+
+function listTree(root) {
+  return fs
+    .readdirSync(root, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => path.relative(root, path.join(entry.parentPath, entry.name)).split(path.sep).join('/'))
+    .sort();
+}
+
+/** removeSidecarPluginAt, restricted to directories inside the test's own temp directory. */
+async function removeInside(tmp, pluginDir, options) {
+  assert.ok(path.resolve(pluginDir).startsWith(tmp + path.sep), 'test bug: target is outside the temp directory');
+  assert.ok(path.resolve(options.repoRoot).startsWith(tmp + path.sep), 'test bug: repoRoot is outside the temp directory');
+  return installer.removeSidecarPluginAt(pluginDir, { retryDelayMs: 1, ...options });
+}
+
+const CHECKOUT_FILES = ['.git/HEAD', 'package.json', 'README.md', 'antigravity/install.mjs', 'sidecar/plugin.json', 'src/local-edit.js'];
+
+test('a Sidecar copy made by the installer is recognised and removed', async (t) => {
+  const tmp = makeTempDir(t, 'rm-copy');
+  const repoRoot = path.join(tmp, 'elsewhere', 'checkout');
+  writeTree(repoRoot, CHECKOUT_FILES);
+
+  const copy = path.join(tmp, 'plugins', 'antigravity-holiday-frost');
+  installer.installSidecarTo(copy);
+  assert.deepEqual(installer.inspectSidecarPluginDir(copy, { repoRoot }), { owned: true, reason: 'installer-copy' });
+  const removed = await removeInside(tmp, copy, { repoRoot });
+  assert.equal(removed.removed, true);
+  assert.match(removed.message, /^Removed optional Sidecar plugin: /);
+  assert.equal(fs.existsSync(copy), false);
+
+  // Leftovers of an earlier, interrupted removal and an empty directory are still the installer's to clean up.
+  const leftovers = path.join(tmp, 'plugins', 'leftovers');
+  writeTree(leftovers, ['src/config.mjs', 'assets/logo.svg', 'sidecar/studio-server.mjs']);
+  assert.equal((await removeInside(tmp, leftovers, { repoRoot })).removed, true);
+  const empty = path.join(tmp, 'plugins', 'empty');
+  fs.mkdirSync(empty);
+  assert.equal((await removeInside(tmp, empty, { repoRoot })).removed, true);
+
+  const missing = await removeInside(tmp, path.join(tmp, 'plugins', 'nope'), { repoRoot });
+  assert.deepEqual(missing, { removed: false, reason: 'missing', message: '' });
+});
+
+test('the plugin directory is never deleted when it is the checkout the installer runs from', async (t) => {
+  const tmp = makeTempDir(t, 'rm-self');
+  const checkout = path.join(tmp, 'plugins', 'antigravity-holiday-frost');
+  writeTree(checkout, CHECKOUT_FILES);
+
+  const result = await removeInside(tmp, checkout, { repoRoot: checkout });
+  assert.equal(result.removed, false);
+  assert.equal(result.reason, 'contains-this-checkout');
+  assert.match(result.message, /untouched/);
+  assert.deepEqual(listTree(checkout), [...CHECKOUT_FILES].sort());
+
+  // The checkout sits deeper inside the plugin directory
+  const outer = path.join(tmp, 'plugins', 'outer');
+  const nested = path.join(outer, 'work', 'repo');
+  writeTree(nested, CHECKOUT_FILES);
+  const nestedResult = await removeInside(tmp, outer, { repoRoot: nested });
+  assert.equal(nestedResult.reason, 'contains-this-checkout');
+  assert.deepEqual(listTree(nested), [...CHECKOUT_FILES].sort());
+
+  // The plugin directory is a junction/symlink to the checkout
+  const link = path.join(tmp, 'plugins', 'linked');
+  fs.symlinkSync(checkout, link, 'junction');
+  const linkResult = await removeInside(tmp, link, { repoRoot: checkout });
+  assert.equal(linkResult.removed, false);
+  assert.equal(linkResult.reason, 'contains-this-checkout');
+  assert.deepEqual(listTree(checkout), [...CHECKOUT_FILES].sort());
+  assert.ok(fs.existsSync(link));
+});
+
+test('a plugin directory the installer did not create is left alone', async (t) => {
+  const tmp = makeTempDir(t, 'rm-foreign');
+  const repoRoot = path.join(tmp, 'elsewhere', 'checkout');
+  writeTree(repoRoot, CHECKOUT_FILES);
+  const cases = {
+    'git-checkout': ['.git/HEAD', 'plugin.json', 'src/config.mjs'],
+    'unknown-content': ['plugin.json', 'src/config.mjs', 'package.json', 'my-notes.txt'],
+    'other-plugin': ['assets/logo.svg', 'plugin.json']
+  };
+  for (const [reason, files] of Object.entries(cases)) {
+    const dir = path.join(tmp, 'plugins', reason);
+    writeTree(dir, files);
+    if (reason === 'other-plugin') {
+      fs.writeFileSync(path.join(dir, 'plugin.json'), '{"name":"someone-elses-plugin"}');
+    }
+    assert.equal(installer.inspectSidecarPluginDir(dir, { repoRoot }).owned, false, reason);
+    const result = await removeInside(tmp, dir, { repoRoot });
+    assert.equal(result.removed, false, reason);
+    assert.equal(result.reason, reason);
+    assert.match(result.message, /untouched/, reason);
+    assert.deepEqual(listTree(dir), [...files].sort(), `${reason}: files were deleted`);
+  }
+});
+
+test('the Sidecar is never installed into the checkout itself', (t) => {
+  const tmp = makeTempDir(t, 'install-self');
+  const checkout = path.join(tmp, 'plugins', 'antigravity-holiday-frost');
+  writeTree(checkout, CHECKOUT_FILES);
+  assert.throws(() => installer.installSidecarTo(checkout, { repoRoot: checkout }), /checkout/);
+  assert.deepEqual(listTree(checkout), [...CHECKOUT_FILES].sort(), 'nothing may be written into the checkout');
+
+  const otherPlugin = path.join(tmp, 'plugins', 'taken');
+  fs.mkdirSync(otherPlugin);
+  fs.writeFileSync(path.join(otherPlugin, 'plugin.json'), '{"name":"someone-elses-plugin"}');
+  assert.throws(() => installer.installSidecarTo(otherPlugin), /someone-elses-plugin|another plugin/);
+  assert.deepEqual(listTree(otherPlugin), ['plugin.json']);
+});
+
 test('the installed sidecar has no dangling relative import', (t) => {
   const pluginDir = path.join(makeTempDir(t, 'graph'), 'antigravity-holiday-frost');
   installer.installSidecarTo(pluginDir);
