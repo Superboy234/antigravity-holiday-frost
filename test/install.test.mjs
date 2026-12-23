@@ -514,6 +514,67 @@ test('a PID from the pid file counts as the daemon only when its command line sa
   }
 });
 
+test('an unreadable command line is told apart by the program name', () => {
+  const classify = (query) =>
+    installer.classifyDaemonPid('4242', { isAlive: () => true, queryCommandLine: () => query }).state;
+  // Windows answers for system services and elevated programs with a name but no command line. After a
+  // reboot the old PID often belongs to one of them, and that must not block the installation.
+  assert.equal(classify(installer.parseWinProcessInfo('svchost.exe\r\n\r\n')), 'foreign');
+  assert.equal(classify(installer.parseWinProcessInfo('node.exe\r\n\r\n')), 'unknown');
+  assert.equal(classify(installer.parseWinProcessInfo('node.exe\r\n"C:\\node.exe" "C:\\hf\\cdp-daemon.mjs" --quiet\r\n')), 'running');
+  assert.equal(classify(installer.parseWinProcessInfo('')), 'unknown');
+  // Without PowerShell, tasklist still knows the name
+  assert.equal(classify(installer.parseTasklistInfo('"chrome.exe","4242","Console","1","90,000 K"\r\n')), 'foreign');
+  assert.equal(classify(installer.parseTasklistInfo('"node.exe","4242","Console","1","90,000 K"\r\n')), 'unknown');
+  assert.equal(classify(installer.parseTasklistInfo('INFO: No tasks are running which match the specified criteria.')), 'unknown');
+});
+
+test('the pid file is kept while the daemon it names may still be running', (t) => {
+  const pidFile = path.join(makeTempDir(t), 'daemon.pid');
+  const run = (state, { diesOnSignal = true, killError = null, rewrite = null } = {}) => {
+    fs.writeFileSync(pidFile, '4242', 'utf8');
+    const signals = [];
+    let alive = state !== 'stale';
+    const outcome = installer.stopTrackedDaemon({
+      pidFile,
+      inspection: { state, pid: 4242 },
+      kill: (pid) => {
+        signals.push(pid);
+        if (killError) throw Object.assign(new Error(killError), { code: killError });
+        if (rewrite) fs.writeFileSync(pidFile, rewrite, 'utf8');
+        if (diesOnSignal) alive = false;
+      },
+      isAlive: () => alive,
+      sleepSync: () => {}
+    });
+    return { stopped: outcome.stopped, signals, file: fs.existsSync(pidFile), message: outcome.message };
+  };
+
+  assert.deepEqual(run('running'), { stopped: true, signals: [4242], file: false, message: '' });
+  assert.deepEqual(run('stale'), { stopped: true, signals: [], file: false, message: '' });
+  const foreign = run('foreign');
+  assert.deepEqual([foreign.stopped, foreign.signals, foreign.file], [true, [], false]);
+
+  // Deleting the file here would leave the old daemon running, untracked, next to a new one
+  for (const outcome of [run('unknown'), run('running', { diesOnSignal: false }), run('running', { diesOnSignal: false, killError: 'EPERM' })]) {
+    assert.deepEqual([outcome.stopped, outcome.file], [false, true]);
+    assert.match(outcome.message, /PID 4242/);
+    assert.ok(outcome.message.includes(pidFile), 'says which file to delete when the PID is something else');
+  }
+
+  assert.equal(run('running', { rewrite: '99' }).file, true, 'a daemon that took the lock meanwhile keeps it');
+});
+
+test('install refuses to start a second daemon and uninstall reports the one that is left', () => {
+  // Both run service commands, so their wiring is checked in the source instead of being executed.
+  const body = (name) => {
+    const at = INSTALL_SOURCE.indexOf(`function ${name}(`);
+    return INSTALL_SOURCE.slice(at, INSTALL_SOURCE.indexOf('\n}', at));
+  };
+  assert.match(body('installAndStartDaemonService'), /const stop = stopDaemonProcesses\(\);\s*if \(!stop\.stopped\) \{\s*throw new Error/);
+  assert.match(body('uninstallDaemonService'), /if \(!stop\.stopped\) \{[^}]*process\.exitCode = 1/);
+});
+
 test('install and uninstall only ever signal a verified daemon', () => {
   assert.deepEqual(installer.planDaemonStop({ state: 'running', pid: 4242 }), { signalPid: 4242, warning: '' });
   assert.deepEqual(installer.planDaemonStop({ state: 'stale', pid: 4242 }), { signalPid: null, warning: '' });

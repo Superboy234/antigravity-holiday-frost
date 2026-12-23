@@ -20,7 +20,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { resolveConfigPath, readConfig, writeConfig } from '../src/config-store.mjs';
 import { probeActiveTargets } from './cdp-discovery.mjs';
-import { PID_FILE_PATH } from './cdp-daemon.mjs';
+import { PID_FILE_PATH, decodeWinLauncher } from './cdp-daemon.mjs';
 import { getDaemonStatusPath, readDaemonStatus } from './daemon-status.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -144,20 +144,22 @@ export function isFrostDaemonCommandLine(commandLine) {
  *   stale    that process is gone
  *   running  alive, and its command line is the daemon
  *   foreign  alive, but it is some other program: the PID was reused
- *   unknown  alive, but its command line could not be read
- * `isAlive` and `queryCommandLine` are injected so the decision can be tested without touching a process.
+ *   unknown  alive, but its command line could not be read and it may be a Node.js program
+ * `queryCommandLine` answers with the command line, or with { name, commandLine } where the platform can
+ * tell the program name even if the command line is withheld. `isAlive` and `queryCommandLine` are injected so the decision can be tested without touching a process.
  */
 export function classifyDaemonPid(rawPidFileContent, { isAlive, queryCommandLine }) {
   const pid = parsePidFileContent(rawPidFileContent);
   if (pid === null) return { state: 'none', pid: null };
   if (!isAlive(pid)) return { state: 'stale', pid };
-  let commandLine = null;
+  let answer = null;
   try {
-    commandLine = queryCommandLine(pid);
-  } catch {
-    commandLine = null;
+    answer = queryCommandLine(pid);
+  } catch {}
+  const { name = '', commandLine } = answer && typeof answer === 'object' ? answer : { commandLine: answer };
+  if (typeof commandLine !== 'string' || !commandLine.trim()) {
+    return { state: name && !/^node/i.test(name) ? 'foreign' : 'unknown', pid };
   }
-  if (typeof commandLine !== 'string' || !commandLine.trim()) return { state: 'unknown', pid };
   return { state: isFrostDaemonCommandLine(commandLine) ? 'running' : 'foreign', pid };
 }
 
@@ -173,7 +175,7 @@ export function planDaemonStop(inspection) {
   if (inspection.state === 'unknown') {
     return {
       signalPid: null,
-      warning: `Could not verify that PID ${inspection.pid} from the daemon pid file is the Holiday Frost daemon (its command line is unavailable), so it was not stopped. If it is an old daemon, end it manually.`
+      warning: `Could not verify that PID ${inspection.pid} from the daemon pid file is the Holiday Frost daemon (its command line is unavailable), so it was not stopped.`
     };
   }
   return { signalPid: null, warning: '' };
@@ -199,7 +201,18 @@ function readPidFile() {
   }
 }
 
-/** Command line of a live process, or null when the platform will not tell. */
+/** Name and command line from the query below: two lines, the second one empty when Windows withholds it. */
+export function parseWinProcessInfo(stdout) {
+  const [name = '', ...rest] = String(stdout ?? '').split(/\r?\n/);
+  return { name: name.trim(), commandLine: rest.join(' ').trim() };
+}
+
+/** The program name from `tasklist /FO CSV /NH`; it never tells the command line. */
+export function parseTasklistInfo(stdout) {
+  return { name: /^\s*"([^"]+)","\d+"/.exec(String(stdout ?? ''))?.[1] ?? '', commandLine: '' };
+}
+
+/** What the platform tells about a live process, in the form classifyDaemonPid() takes; null for nothing. */
 function queryProcessCommandLine(pid) {
   if (!Number.isSafeInteger(pid) || pid <= 0) return null;
   const capture = { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] };
@@ -210,20 +223,25 @@ function queryProcessCommandLine(pid) {
         if (raw) return raw.split('\0').filter(Boolean).join(' ');
       } catch {}
     }
-    const res =
-      process.platform === 'win32'
-        ? // Starting PowerShell and CIM can take several seconds on a busy machine; a timeout means "unknown".
-          spawnSync(
-            'powershell.exe',
-            [
-              '-NoProfile',
-              '-NonInteractive',
-              '-Command',
-              `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; (Get-CimInstance -ClassName Win32_Process -Filter 'ProcessId = ${pid}').CommandLine`
-            ],
-            { ...capture, timeout: 20000 }
-          )
-        : spawnSync('ps', ['-ww', '-p', String(pid), '-o', 'command='], { ...capture, timeout: 5000 });
+    if (process.platform === 'win32') {
+      // Starting PowerShell and CIM can take several seconds on a busy machine
+      const cim = spawnSync(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $p = Get-CimInstance -ClassName Win32_Process -Filter 'ProcessId = ${pid}'; $p.Name; $p.CommandLine`
+        ],
+        { ...capture, timeout: 20000 }
+      );
+      const info = parseWinProcessInfo(cim.status === 0 ? cim.stdout : '');
+      if (info.name) return info;
+      // PowerShell is blocked or timed out
+      const list = spawnSync('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], { ...capture, timeout: 8000 });
+      return list.status === 0 ? parseTasklistInfo(list.stdout) : null;
+    }
+    const res = spawnSync('ps', ['-ww', '-p', String(pid), '-o', 'command='], { ...capture, timeout: 5000 });
     if (res.status !== 0 || typeof res.stdout !== 'string') return null;
     return res.stdout.trim() || null;
   } catch {
@@ -268,6 +286,46 @@ function waitForDaemonPid(timeoutMs = 3500) {
   });
 }
 
+function sleepSyncMs(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/**
+ * Stop the daemon behind the pid file and discard the file. When that process may still be the daemon
+ * afterwards (it could not be identified, or it survived the signal), the file stays: it is the only trace
+ * of a daemon that would otherwise run on, unseen, next to the next one. Returns { stopped, message }.
+ */
+export function stopTrackedDaemon({
+  pidFile = PID_FILE_PATH,
+  inspection = inspectDaemonPidFile(),
+  kill = (pid) => process.kill(pid, 'SIGTERM'),
+  isAlive = isPidAlive,
+  sleepSync = sleepSyncMs
+} = {}) {
+  const plan = planDaemonStop(inspection);
+  let stopped = inspection.state !== 'unknown';
+  if (plan.signalPid) {
+    try {
+      kill(plan.signalPid);
+    } catch {}
+    for (let waited = 0; isAlive(plan.signalPid) && waited < 3000; waited += 100) sleepSync(100);
+    stopped = !isAlive(plan.signalPid);
+  }
+  if (!stopped) {
+    const reason = plan.warning || `The Holiday Frost daemon (PID ${inspection.pid}) could not be stopped.`;
+    return {
+      stopped,
+      message: `${reason} End PID ${inspection.pid} yourself and run this command again; if it is some other program, delete ${pidFile} instead.`
+    };
+  }
+  try {
+    const recorded = parsePidFileContent(fs.readFileSync(pidFile, 'utf8'));
+    if (recorded === null || recorded === inspection.pid) fs.unlinkSync(pidFile);
+  } catch {}
+  return { stopped, message: plan.warning };
+}
+
+/** End the service job and the tracked daemon; see stopTrackedDaemon() for the result. */
 function stopDaemonProcesses() {
   if (process.platform === 'win32') {
     spawnSync('schtasks', ['/End', '/TN', WIN_TASK_NAME], { stdio: 'ignore', windowsHide: true, timeout: 4000 });
@@ -279,18 +337,7 @@ function stopDaemonProcesses() {
   }
 
   // The pid file may be stale and its PID reused, so only a process verified to be the daemon is signalled.
-  const plan = planDaemonStop(inspectDaemonPidFile());
-  if (plan.signalPid) {
-    try {
-      process.kill(plan.signalPid, 'SIGTERM');
-    } catch {}
-  }
-  if (plan.warning) {
-    console.warn(`[holiday-frost] ${plan.warning}`);
-  }
-  try {
-    if (fs.existsSync(PID_FILE_PATH)) fs.unlinkSync(PID_FILE_PATH);
-  } catch {}
+  return stopTrackedDaemon();
 }
 
 export function buildWinVbsContent(nodeExePath = process.execPath, scriptPath = DAEMON_SCRIPT) {
@@ -376,8 +423,7 @@ WantedBy=default.target
 /** [node, script] that a launcher written by this installer starts, or null for any other content. */
 function readLauncherPaths(platform, bytes) {
   if (platform === 'win32') {
-    const text = bytes[0] === 0xff && bytes[1] === 0xfe ? bytes.toString('utf16le', 2) : bytes.toString('utf8');
-    return /WshShell\.Run """([^"]+)"" ""([^"]+)""/.exec(text)?.slice(1, 3) ?? null;
+    return /WshShell\.Run """([^"]+)"" ""([^"]+)""/.exec(decodeWinLauncher(bytes))?.slice(1, 3) ?? null;
   }
   const text = bytes.toString('utf8');
   if (platform === 'darwin') {
@@ -461,7 +507,11 @@ function launchWinDaemonDetached(vbsPath) {
 }
 
 async function installAndStartDaemonService() {
-  stopDaemonProcesses();
+  const stop = stopDaemonProcesses();
+  if (!stop.stopped) {
+    throw new Error(`Not installed, because two daemons would run side by side. ${stop.message}`);
+  }
+  if (stop.message) console.warn(`[holiday-frost] ${stop.message}`);
   fs.mkdirSync(RUNTIME_DATA_DIR, { recursive: true });
 
   if (process.platform === 'win32') {
@@ -536,7 +586,11 @@ async function installAndStartDaemonService() {
 }
 
 function uninstallDaemonService() {
-  stopDaemonProcesses();
+  const stop = stopDaemonProcesses();
+  if (stop.message) console.warn(`[holiday-frost] ${stop.message}`);
+  if (!stop.stopped) {
+    process.exitCode = 1; // autostart is removed all the same, so at the latest the next login ends it
+  }
   if (process.platform === 'win32') {
     spawnSync('reg', ['delete', WIN_RUN_REG_KEY, '/v', WIN_TASK_NAME, '/f'], {
       stdio: 'ignore',

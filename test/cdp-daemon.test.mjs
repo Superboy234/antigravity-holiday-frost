@@ -149,6 +149,24 @@ test('acquirePidLock takes over a stale pid file: dead pid, recycled pid, garbag
   assert.deepEqual(ownProcs.calls.isAlive, [], 'never asks whether "the other daemon" (itself) is alive');
 });
 
+test('a lock taken by another daemon during the identity query is not deleted', (t) => {
+  const pidFile = path.join(makeTempDir(t), 'daemon.pid');
+  const STALE_PID = 777;
+  fs.writeFileSync(pidFile, String(STALE_PID), 'utf8');
+  const lock = daemon.acquirePidLock(pidFile, {
+    pid: OWN_PID,
+    isAlive: () => true,
+    isDaemon: (pid) => {
+      if (pid === OTHER_PID) return true;
+      fs.writeFileSync(pidFile, String(OTHER_PID), 'utf8'); // the query takes seconds; the other one was faster
+      return false;
+    },
+    sleepSync: () => {}
+  });
+  assert.deepEqual(lock, { acquired: false, holderPid: OTHER_PID });
+  assert.equal(daemon.readPidFile(pidFile), OTHER_PID);
+});
+
 test('startDaemon starts the bridge only for the instance that owns the pid file', (t) => {
   const pidFile = path.join(makeTempDir(t), 'daemon.pid');
   const makeBridge = () => ({ started: 0, start() { this.started += 1; } });
@@ -360,6 +378,24 @@ test('a self-restart keeps the options the daemon was started with', () => {
     assert.deepEqual(build(argv, { platform }), { launcher: 'node', args: [...argv, '--quiet'] }, platform);
   }
   assert.deepEqual(build(['--once', '--uninstall-live']).args, ['--quiet'], 'one-shot modes are never passed on');
+});
+
+test('a self-restart recognises the launcher file the installer writes', async (t) => {
+  const { buildWinVbsContent, writeWinVbsLauncher } = await import('../antigravity/install.mjs');
+  const script = 'C:\\使用者\\frost\\antigravity\\cdp-daemon.mjs';
+  const vbsPath = path.join(makeTempDir(t), 'daemon.vbs');
+  const launcherFor = () =>
+    daemon.buildRespawnCommand(['--quiet'], {
+      platform: 'win32',
+      env: {},
+      script,
+      vbsContent: daemon.readWinLauncher(vbsPath)
+    }).launcher;
+  assert.equal(launcherFor(), 'node', 'no launcher installed');
+  writeWinVbsLauncher(vbsPath, buildWinVbsContent('C:\\node.exe', script));
+  assert.equal(launcherFor(), 'vbs');
+  fs.writeFileSync(vbsPath, buildWinVbsContent('C:\\node.exe', script), 'utf8'); // written by 1.6.0
+  assert.equal(launcherFor(), 'vbs');
 });
 
 test('a daemon owned by launchd or systemd starts no copy of itself', () => {

@@ -154,6 +154,8 @@ export function acquirePidLock(
     if (holder !== null && isAlive(holder) && isDaemon(holder)) {
       return { acquired: false, holderPid: holder };
     }
+    // isDaemon() can take seconds. If another instance replaced the file meanwhile, it is not stale any more.
+    if (readPidFile(pidFile) !== holder) continue;
     try {
       fs.unlinkSync(pidFile);
     } catch (err) {
@@ -331,9 +333,14 @@ export function buildRespawnCommand(
   return { launcher: 'node', args };
 }
 
-function readWinLauncher() {
+/** Text of a Windows launcher: UTF-16LE with a BOM since 1.7.0, BOM-less UTF-8 before. */
+export function decodeWinLauncher(bytes) {
+  return bytes[0] === 0xff && bytes[1] === 0xfe ? bytes.toString('utf16le', 2) : bytes.toString('utf8');
+}
+
+export function readWinLauncher(vbsPath = WIN_VBS_PATH) {
   try {
-    return fs.readFileSync(WIN_VBS_PATH, 'utf8');
+    return decodeWinLauncher(fs.readFileSync(vbsPath));
   } catch {
     return null;
   }
