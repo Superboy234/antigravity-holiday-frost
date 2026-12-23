@@ -822,8 +822,8 @@ test('status tells the user how to open the debugging port when no CDP endpoint 
   const missing = installer.describeCdpEndpoint({ port: null, source: null, targets: [] });
   assert.equal(missing[0], 'not detected');
   const hint = missing.slice(1).join(' ');
-  assert.match(hint, /--remote-debugging-port=9222/, 'the hint must name the switch that opens the port');
-  assert.match(hint, /9223/, 'the Insiders default port should be mentioned');
+  assert.match(hint, /--remote-debugging-port=0/, 'the hint must name the switch that opens the port');
+  assert.match(hint, /9222.*--allow-default-port/, 'the well-known ports are opt-in');
   assert.match(hint, /Antigravity/);
 
   const printed = installer.formatStatusEntry('CDP endpoint', missing).split('\n');
@@ -967,5 +967,88 @@ test('a new module or data file that is not in the manifest is noticed', (t) => 
     fs.writeFileSync(path.join(checkout, 'antigravity', 'daemon-status.mjs'), 'export const x = 1;\n');
     fs.appendFileSync(path.join(checkout, 'antigravity', 'updater.mjs'), `\n${line}`);
     assert.deepEqual(listFilesMissingFromManifest(checkout), ['antigravity/daemon-status.mjs'], kind);
+  }
+});
+
+// ---------------------------------------------------------------------------------------------------
+// status: what the daemon last reported (holiday-frost-status.json)
+// ---------------------------------------------------------------------------------------------------
+
+const DAEMON_REPORT = {
+  schema: 1,
+  pid: 4242,
+  daemonVersion: '1.7.0',
+  daemonCommit: 'abc1234',
+  daemonStartedAt: '2026-12-24T01:00:00.000Z',
+  updatedAt: '2026-12-24T01:05:00.000Z',
+  state: 'attached',
+  port: 52011,
+  portSource: 'DevToolsActivePort(Antigravity)',
+  appVersion: '2.43.0',
+  attachedTargets: 2,
+  lastInjectedAt: '2026-12-24T01:05:00.000Z',
+  lastError: null,
+  hotReloadCount: 0,
+  hotReloadedAt: null
+};
+const RUNNING = { state: 'running', pid: 4242 };
+
+test('status shows what a live daemon last reported', () => {
+  const lines = installer.describeDaemonActivity(DAEMON_REPORT, RUNNING);
+  assert.match(lines[0], /^attached to 2 windows/);
+  assert.match(lines[0], /2\.43\.0/);
+  assert.match(lines[0], /52011/);
+  const text = lines.join('\n');
+  assert.match(text, /1\.7\.0 \(abc1234\)/);
+  assert.match(text, /last injection/i);
+  assert.doesNotMatch(text, /stale|error/i);
+
+  const searching = installer.describeDaemonActivity(
+    { ...DAEMON_REPORT, state: 'searching', port: null, portSource: null, appVersion: null, attachedTargets: 0, lastInjectedAt: null },
+    RUNNING
+  );
+  assert.match(searching[0], /^waiting for Antigravity/);
+  assert.doesNotMatch(searching.join('\n'), /null|undefined|Invalid Date/);
+});
+
+test('status never presents the report of a dead daemon as current', () => {
+  for (const inspection of [
+    { state: 'none', pid: null },
+    { state: 'stale', pid: 4242 },
+    { state: 'foreign', pid: 4242 },
+    { state: 'running', pid: 5000 } // another daemon owns the pid file now
+  ]) {
+    const [first] = installer.describeDaemonActivity(DAEMON_REPORT, inspection);
+    assert.match(first, /^stale: .*PID 4242/, JSON.stringify(inspection));
+  }
+  const [stopped] = installer.describeDaemonActivity(
+    { ...DAEMON_REPORT, state: 'stopped' },
+    { state: 'none', pid: null }
+  );
+  assert.match(stopped, /^stopped normally/);
+  assert.deepEqual(installer.describeDaemonActivity(null, RUNNING), [], 'no file, nothing to say');
+});
+
+test('status tells a current error from one the daemon has recovered from, and prints it safely', () => {
+  const at = '2026-12-24T01:06:00.000Z';
+  const failing = installer
+    .describeDaemonActivity({ ...DAEMON_REPORT, lastError: { message: 'boom\u001b[31m\nsecond line', at } }, RUNNING)
+    .find((line) => /error/i.test(line));
+  assert.match(failing, /^Last error/);
+  assert.match(failing, /boom/);
+  assert.doesNotMatch(failing, /[\u0000-\u001f]/, 'no control characters reach the terminal');
+
+  const recovered = installer
+    .describeDaemonActivity(
+      { ...DAEMON_REPORT, lastError: { message: 'x'.repeat(5000), at: '2026-12-24T01:04:00.000Z' } },
+      RUNNING
+    )
+    .find((line) => /error/i.test(line));
+  assert.match(recovered, /^Recovered from an error/);
+  assert.ok(recovered.length < 300);
+
+  // A damaged file must not break the command.
+  for (const junk of [{ schema: 1 }, { schema: 1, pid: 'x', lastError: 7, daemonStartedAt: 'never', attachedTargets: {} }]) {
+    assert.doesNotMatch(installer.describeDaemonActivity(junk, RUNNING).join('\n'), /undefined|NaN|Invalid|\[object/);
   }
 });

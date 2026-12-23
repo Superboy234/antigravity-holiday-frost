@@ -21,6 +21,7 @@ import { fileURLToPath } from 'node:url';
 import { resolveConfigPath, readConfig, writeConfig } from '../src/config-store.mjs';
 import { probeActiveTargets } from './cdp-discovery.mjs';
 import { PID_FILE_PATH } from './cdp-daemon.mjs';
+import { getDaemonStatusPath, readDaemonStatus } from './daemon-status.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -913,10 +914,82 @@ export function describeCdpEndpoint(probe) {
   return [
     'not detected',
     'Antigravity opens its DevTools port only when it is started with',
-    '--remote-debugging-port=9222 (9223 for Insiders). Quit Antigravity, start it with',
-    'that switch, and the background daemon attaches on its next retry (a few seconds).',
-    'Note: while that port is open, any program on this machine can control the app.'
+    '--remote-debugging-port=0 (0 picks a random free port). Quit Antigravity, start it',
+    'with that switch, and the background daemon attaches on its next retry (seconds).',
+    'Note: while that port is open, any program on this machine can control the app.',
+    'The well-known ports 9222 / 9223 are only tried with --allow-default-port.'
   ];
+}
+
+function formatLocalTime(iso) {
+  const date = typeof iso === 'string' ? new Date(iso) : null;
+  if (!date || Number.isNaN(date.getTime())) return '';
+  const two = (n) => String(n).padStart(2, '0');
+  const day = `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}`;
+  return `${day} ${two(date.getHours())}:${two(date.getMinutes())}:${two(date.getSeconds())}`;
+}
+
+/** Status text can quote a page URL or an error from the app: one line, no control characters, bounded. */
+function toPlainLine(value, max = 200) {
+  if (typeof value !== 'string' && typeof value !== 'number') return '';
+  const line = String(value).replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ').trim();
+  return line.length > max ? `${line.slice(0, max)}…` : line;
+}
+
+/**
+ * The "Daemon activity" part of the status output, from the daemon's own status file. The file only
+ * changes on state transitions and a killed daemon leaves its last state behind, so it counts as current
+ * only when the process in the pid file is alive and is the one that wrote it.
+ */
+export function describeDaemonActivity(status, inspection) {
+  if (!status) return [];
+  const current = ['running', 'unknown'].includes(inspection.state) && inspection.pid === status.pid;
+  const updated = formatLocalTime(status.updatedAt);
+  if (!current) {
+    const when = updated ? ` at ${updated}` : '';
+    if (status.state === 'stopped') return [`stopped normally${when}`];
+    const state = toPlainLine(status.state, 20) || 'unknown';
+    return [`stale: PID ${toPlainLine(status.pid, 20) || '?'} is gone; it last reported "${state}"${when}`];
+  }
+
+  const lines = [];
+  const app = toPlainLine(status.appVersion, 40);
+  const port = toPlainLine(status.port, 10);
+  if (status.state === 'attached') {
+    const count = Number.isInteger(status.attachedTargets) ? status.attachedTargets : 0;
+    const source = toPlainLine(status.portSource, 60);
+    lines.push(
+      [
+        `attached to ${count} window${count === 1 ? '' : 's'}`,
+        app && `Antigravity ${app}`,
+        port && `port ${port}${source ? ` (${source})` : ''}`
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    );
+  } else {
+    lines.push(`waiting for Antigravity${updated ? ` since ${updated}` : ''}`);
+  }
+
+  const version = toPlainLine(status.daemonVersion, 40);
+  const commit = toPlainLine(status.daemonCommit, 40);
+  const started = formatLocalTime(status.daemonStartedAt);
+  const daemon = [version && `running version ${version}${commit ? ` (${commit})` : ''}`, started && `started ${started}`];
+  const injected = formatLocalTime(status.lastInjectedAt);
+  const reloaded = formatLocalTime(status.hotReloadedAt);
+  const events = [injected && `last injection ${injected}`, reloaded && `last hot reload ${reloaded}`];
+  for (const parts of [daemon, events]) {
+    const line = parts.filter(Boolean).join(', ');
+    if (line) lines.push(line);
+  }
+
+  const message = toPlainLine(status.lastError?.message);
+  if (message) {
+    const failedAt = formatLocalTime(status.lastError.at);
+    const recovered = Date.parse(status.lastInjectedAt) > Date.parse(status.lastError.at);
+    lines.push(`${recovered ? 'Recovered from an error' : 'Last error'}${failedAt ? ` (${failedAt})` : ''}: ${message}`);
+  }
+  return lines;
 }
 
 /** One status entry: "Label           : first line", continuation lines aligned under the value. */
@@ -940,6 +1013,8 @@ async function printStatus({ trustedDaemonPid = null } = {}) {
   const daemonLines = [`${describeDaemonState(daemon)} · autostart: ${serviceInfo}`];
   if (autostartProblem) daemonLines.push(`Warning: ${autostartProblem}.`);
   console.log(formatStatusEntry('Daemon service', daemonLines));
+  const activity = describeDaemonActivity(readDaemonStatus(getDaemonStatusPath(cfgPath)), daemon);
+  if (activity.length) console.log(formatStatusEntry('Daemon activity', activity));
   console.log(formatStatusEntry('CDP endpoint', describeCdpEndpoint(probe)));
   console.log(`Left-bar Studio : ${sidecarInstalled ? 'installed (optional)' : 'none (Settings-only mode)'}`);
 }
@@ -986,6 +1061,12 @@ async function main() {
     uninstallDaemonService();
     await removeSidecarPlugin();
     spawnSync(process.execPath, [DAEMON_SCRIPT, '--uninstall-live'], { stdio: 'inherit' });
+    // The daemon's last report describes nothing once the daemon is gone. The settings file stays.
+    try {
+      fs.rmSync(getDaemonStatusPath(resolveConfigPath()), { force: true });
+    } catch {
+      // Held open by another program: harmless, status marks it as stale
+    }
     return;
   }
 
