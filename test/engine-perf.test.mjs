@@ -208,3 +208,75 @@ for (const hz of [60, 144, 240]) {
     assert.equal(env.pending().raf, 0);
   });
 }
+
+test('typing reads the composer text once per frame, in the frame, not three times inside the key handlers', (t) => {
+  const growths = traceFrostGrowth(t);
+  const { env, composer } = setup(t);
+  env.runFrames(420);
+  assert.equal(env.pending().raf, 0, 'frost is at rest before typing starts');
+
+  // First keystroke: the read is deferred to the next frame, and the melt still starts on that very frame.
+  let reads = env.counters.innerTextReads;
+  let renders = growths.length;
+  env.typeInto(composer.input, 'x');
+  assert.equal(env.counters.innerTextReads, reads, 'no forced text/layout read inside the input, mutation or keyup handlers');
+  env.runFrames(1);
+  assert.equal(env.counters.innerTextReads, reads + 1, 'one read in the frame');
+  assert.equal(growths.length, renders + 1, 'the melt paints its first step on the same frame, as before');
+  assert.ok(growths.at(-1) < 1);
+
+  reads = env.counters.innerTextReads;
+  for (let i = 2; i <= 21; i++) {
+    env.typeInto(composer.input, 'x'.repeat(i));
+    env.runFrames(1);
+  }
+  assert.equal(env.counters.innerTextReads - reads, 20, '20 keystrokes cost 20 reads (was 60)');
+
+  // Several keystrokes inside one frame (key repeat, paste, IME commit) still cost a single read.
+  reads = env.counters.innerTextReads;
+  for (let i = 0; i < 5; i++) env.typeInto(composer.input, 'x'.repeat(30 + i));
+  env.runFrames(1);
+  assert.equal(env.counters.innerTextReads - reads, 1);
+
+  // Clearing the composer (message sent) still fires the submit burst: puffs put the snow loop at full rate.
+  env.typeInto(composer.input, '');
+  env.runFrames(2);
+  assert.deepEqual({ raf: env.pending().raf > 0, timeouts: env.pending().timeouts }, { raf: true, timeouts: 0 });
+});
+
+test('a disabled or yielding effect never reads the composer text, and catches up once when re-enabled', (t) => {
+  const growths = traceFrostGrowth(t);
+  const { env, composer, ctrl } = setup(t, { config: { enabled: false } });
+
+  const reads = env.counters.innerTextReads;
+  for (let i = 1; i <= 20; i++) {
+    env.typeInto(composer.input, 'x'.repeat(i * 10));
+    env.runFrames(1);
+  }
+  assert.equal(env.counters.innerTextReads, reads, 'no reads while disabled (was 60 for 20 keystrokes)');
+  assert.deepEqual(env.pending(), IDLE, 'and no frames requested');
+
+  ctrl.updateConfig({ enabled: true });
+  assert.equal(env.counters.innerTextReads, reads + 1, 'exactly one catch-up read when the effect comes back');
+  env.runFrames(600);
+  const target = CORE.computeWarmthRetention(200, CORE.DEFAULT_CONFIG.meltCharCount, CORE.DEFAULT_CONFIG.typingMelt);
+  assert.ok(target < 1, 'sanity: 200 characters melt the frost');
+  assert.equal(growths.at(-1), target, 'the frost settles on the growth for the text typed while disabled');
+});
+
+test('text typed while the document is hidden is picked up when it becomes visible; destroy drops a pending read', (t) => {
+  const growths = traceFrostGrowth(t);
+  const { env, composer, ctrl } = setup(t);
+  env.runFrames(420);
+
+  env.setHidden(true);
+  env.typeInto(composer.input, 'x'.repeat(200));
+  env.setHidden(false);
+  env.runFrames(300);
+  const target = CORE.computeWarmthRetention(200, CORE.DEFAULT_CONFIG.meltCharCount, CORE.DEFAULT_CONFIG.typingMelt);
+  assert.equal(growths.at(-1), target);
+
+  env.typeInto(composer.input, 'x');
+  ctrl.destroy();
+  assert.deepEqual(env.pending(), IDLE, 'the pending read frame is cancelled');
+});

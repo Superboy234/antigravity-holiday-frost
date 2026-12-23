@@ -1816,6 +1816,9 @@
     let hoverRaf = 0;
     let pointerX = -1;
     let pointerY = -1;
+    // Composer text is read lazily: input events only set textDirty, the read happens once per frame.
+    let textDirty = false;
+    let inputReadRaf = 0;
 
     function resolveSurface() {
       if (config.surfaceMode === 'dark' || config.surfaceMode === 'light') {
@@ -2173,6 +2176,12 @@
 
     function refreshAll(forceLayout = false) {
       if (disposed) return;
+      if (textDirty && inputEl && config.enabled) {
+        // Text changed while the effect was disabled or the document hidden (no frame ran to read it):
+        // catch up with one read, without puffs. targetGrowth is recomputed from textLen below.
+        textDirty = false;
+        textLen = Math.max(0, Number(readInputLength(inputEl)) || 0);
+      }
       currentSurface = resolveSurface();
       invalidateVisuals();
       reducedMotion = config.respectReducedMotion && prefersReducedMotionNow();
@@ -2221,9 +2230,35 @@
       }
     }
 
-    const onInputEvent = () => {
-      if (!inputEl) return;
+    // One keystroke reaches us three times ('input', the MutationObserver, 'keyup'). Reading innerText
+    // inside those handlers forces a synchronous layout in the middle of the host's own key handling, so
+    // the handlers only mark the text dirty and a single read happens in the next animation frame, where
+    // layout is about to be computed anyway. A disabled (or yielding) effect does not read at all.
+    function readPendingText(ts) {
+      inputReadRaf = 0;
+      if (disposed || !textDirty || !inputEl || !config.enabled) return;
+      textDirty = false;
+      const frostWasIdle = !frostRaf && frostTimer === null;
+      const snowFrameWasPending = snowRaf !== 0;
       handleTextLengthChange(readInputLength(inputEl));
+      if (typeof ts !== 'number') return;
+      // The read moved from the event handler into this frame. Run the steps it scheduled right now
+      // rather than one frame later, so the melt and the puffs start on the same frame as before.
+      if (frostWasIdle && frostRaf) {
+        window.cancelAnimationFrame(frostRaf);
+        stepFrost(ts);
+      }
+      if (!snowFrameWasPending && snowRaf) {
+        window.cancelAnimationFrame(snowRaf);
+        stepSnow(ts);
+      }
+    }
+
+    const onInputEvent = () => {
+      if (!inputEl || disposed) return;
+      textDirty = true;
+      if (!config.enabled || inputReadRaf) return;
+      inputReadRaf = window.requestAnimationFrame(readPendingText);
     };
 
     let inputMutationObserver = null;
@@ -2417,6 +2452,7 @@
         stopFrostLoop();
         stopSnowLoop();
         if (hoverRaf) window.cancelAnimationFrame(hoverRaf);
+        if (inputReadRaf) window.cancelAnimationFrame(inputReadRaf);
         if (resizeObserver) resizeObserver.disconnect();
         if (intersectionObserver) intersectionObserver.disconnect();
         if (inputMutationObserver) inputMutationObserver.disconnect();
