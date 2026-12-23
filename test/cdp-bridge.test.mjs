@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createCdpBridge, removeLiveOverlay } from '../antigravity/cdp-bridge.mjs';
+import vm from 'node:vm';
+import { createCdpBridge, removeLiveOverlay, HOST_CHECK_EXPRESSION } from '../antigravity/cdp-bridge.mjs';
 import { writeConfig } from '../src/config-store.mjs';
 
 /*
@@ -42,11 +43,12 @@ function parseBundle(expression) {
 
 /** A scripted page target: records every CDP command and models whether the runtime is alive. */
 class FakePage {
-  constructor(id, { url = 'http://127.0.0.1:41234/', replyDelayMs = 0 } = {}) {
+  constructor(id, { url = 'http://127.0.0.1:41234/', replyDelayMs = 0, isApp = true } = {}) {
     this.id = id;
     this.url = url;
     this.wsUrl = `ws://fake.invalid/devtools/page/${id}`;
     this.replyDelayMs = replyDelayMs;
+    this.isApp = isApp; // what the in-page host check finds: the app's preload bridges, or not
     this.sent = [];
     this.sockets = new Set();
     this.runtime = null; // { config, meta } once a bundle booted in the current document
@@ -94,6 +96,9 @@ class FakePage {
       }
       this.runtime = parseBundle(expression);
       return { result: { type: 'undefined' } };
+    }
+    if (expression === HOST_CHECK_EXPRESSION) {
+      return { result: { type: 'object', value: { host: this.isApp, url: this.url } } };
     }
     if (HEALTH_RE.test(expression)) {
       return { result: { type: 'string', value: this.runtime ? 'object' : 'undefined' } };
@@ -386,4 +391,65 @@ test('a hot reload requested while another is in flight runs once more afterward
     assert.equal(page.runtime.meta.lastReloadReason, 'manual', 'the latest queued reason wins');
   }
   assert.equal(bridge.getStatus().hotReloadCount, 2);
+});
+
+// --- cdp-2 / app-compat-4: only the app's own UI gets the bindings and the bundle ---------------------
+
+const bindingCommands = (page) => page.methods().filter((method) => /Binding$/.test(method));
+
+test('the host check recognises the app by its preload bridges, before anything is rendered', () => {
+  const run = (globals) => vm.runInNewContext(HOST_CHECK_EXPRESSION, globals);
+  const loopback = { protocol: 'http:', href: 'http://127.0.0.1:41234/' };
+  const bridges = { nativeStorage: {}, nativeNotifications: {}, agent: {}, extensions: {}, electronNative: {} };
+
+  assert.deepEqual({ ...run({ location: loopback, ...bridges }) }, { host: true, url: loopback.href }, 'no DOM needed');
+  assert.equal(run({ location: loopback, nativeStorage: {}, extensions: {} }).host, true, 'tolerates renamed bridges');
+  assert.equal(run({ location: { protocol: 'vscode-file:', href: 'vscode-file://vscode-app/x.html' } }).host, true);
+
+  assert.equal(run({ location: loopback }).host, false, 'a dev server on localhost');
+  assert.equal(run({ location: loopback, agent: {} }).host, false, 'one common name is not enough');
+  assert.equal(run({ location: loopback, agent: null, extensions: 'x', nativeStorage: undefined }).host, false);
+  // <div id="agent"> is reachable as window.agent through the prototype chain only
+  assert.equal(vm.runInNewContext(`Object.setPrototypeOf(globalThis, { agent: {}, extensions: {} }); ${HOST_CHECK_EXPRESSION}`, { location: loopback }).host, false);
+});
+
+test('a loopback page that is not the app gets no binding and no bundle, and is retried with a growing gap', async (t) => {
+  const hub = new FakePage('hub');
+  const dev = new FakePage('dev', { url: 'http://localhost:5173/', isApp: false });
+  const { bridge } = setupBridge(t, [hub, dev]);
+
+  assert.equal(await bridge.syncTargets(), 1);
+  assert.equal(bridge.getStatus().connectedTargets, 1);
+  for (let cycle = 0; cycle < 7; cycle++) await bridge.syncTargets();
+
+  assert.deepEqual(bindingCommands(dev), []);
+  assert.equal(dev.bundles.length, 0);
+  const checks = () => dev.sent.filter((msg) => msg.params?.expression === HOST_CHECK_EXPRESSION).length;
+  assert.equal(checks(), 4, 'checked on polls 1, 2, 4 and 8');
+  assert.ok(hub.runtime, 'the real window is unaffected');
+});
+
+test('a window that fails the host check once is attached as soon as it passes', async (t) => {
+  const page = new FakePage('A', { isApp: false });
+  const { bridge } = setupBridge(t, [page]);
+  assert.equal(await bridge.syncTargets(), 0);
+  page.isApp = true;
+  assert.equal(await bridge.syncTargets(), 1);
+  assert.ok(page.runtime);
+});
+
+test('the host check runs again after a navigation: a dev page on the same target loses the bindings', async (t) => {
+  const page = new FakePage('A');
+  const { bridge, configPath } = setupBridge(t, [page], { config: { enabled: true } });
+  await bridge.syncTargets();
+
+  page.isApp = false;
+  page.reload('http://localhost:5173/');
+  page.bindingCalled('__agHolidayFrostSaveConfig', { enabled: false });
+  await waitFor(() => bridge.getStatus().connectedTargets === 0, 'the session is dropped');
+  await waitFor(() => page.sockets.size === 0, 'the socket is closed');
+
+  assert.equal(page.bundles.length, 1, 'only the bundle of the first document');
+  assert.equal(page.methods().filter((method) => method === 'Runtime.removeBinding').length, 2);
+  assert.equal(JSON.parse(fs.readFileSync(configPath, 'utf8')).enabled, true, 'its binding call was refused');
 });

@@ -15,7 +15,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readConfig, writeConfig, resolveConfigPath, getConfigMtimeSignature } from '../src/config-store.mjs';
-import { probeActiveTargets, isEligibleAntigravityTarget } from './cdp-discovery.mjs';
+import { probeActiveTargets, isEligibleAntigravityTarget, isAllowedTargetUrl } from './cdp-discovery.mjs';
 import { getLocalBuildInfo, checkForUpdates, applyUpdate } from './updater.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -60,8 +60,41 @@ export function buildDestroySnippet() {
   return `if (globalThis.__AG_HOLIDAY_FROST_RUNTIME__) { globalThis.__AG_HOLIDAY_FROST_RUNTIME__.destroy(); }`;
 }
 
+/** Host functions exposed to the app's page: config save, and hot reload / update actions. */
+const BINDING_NAMES = Object.freeze(['__agHolidayFrostSaveConfig', '__agHolidayFrostAction']);
+
 /** Evaluated by value on every target poll: 'object' while the runtime is alive in the current document. */
 export const RUNTIME_HEALTH_EXPRESSION = 'typeof globalThis.__AG_HOLIDAY_FROST_RUNTIME__';
+
+/**
+ * Evaluated by value before a page gets the bindings or the bundle: is this document the app's own UI?
+ *
+ * The app's built-in browser tabs live in the same process, behind the same debugging port, and may show
+ * a dev server on localhost, so a loopback URL alone proves nothing. Marker (static reading of the
+ * 2.43.0 shell, dist/preload.js): the hub preload exposes nativeStorage, nativeNotifications, agent,
+ * extensions and (local and SSH windows) electronNative through contextBridge; built-in browser tabs,
+ * splash and overlay views have no such preload (dist/wcvBrowserRegistry.js). contextBridge defines them
+ * as own properties when the document is created, before the app shell renders, so a hub that is still
+ * loading passes; an own-property test also ignores elements that merely carry such an id. Two of the
+ * five are enough, so one renamed bridge does not lock the plugin out. Older builds serve the workbench
+ * from vscode-file:, a scheme web content cannot use.
+ *
+ * It tells the app's UI from other local pages; it is not a defence against a local page that
+ * deliberately imitates those globals.
+ */
+export const HOST_CHECK_EXPRESSION = `(() => {
+  const names = ['nativeStorage', 'nativeNotifications', 'agent', 'extensions', 'electronNative'];
+  const own = (k) => Object.prototype.hasOwnProperty.call(globalThis, k) && globalThis[k] !== null && typeof globalThis[k] === 'object';
+  return { host: location.protocol === 'vscode-file:' || names.filter(own).length >= 2, url: String(location.href) };
+})()`;
+
+/** The page answered the host check and is not the Antigravity UI: no bindings, no bundle. */
+export class CdpForeignPageError extends Error {
+  constructor(url) {
+    super(`Not the Antigravity UI: ${String(url || 'unknown page').slice(0, 120)}`);
+    this.name = 'CdpForeignPageError';
+  }
+}
 
 /** The bundle reached the page but threw while booting (Runtime.evaluate answered with exceptionDetails). */
 export class CdpInjectionError extends Error {
@@ -89,7 +122,12 @@ export class CdpTargetSession {
     this._nextId = 1;
     this._pending = new Map();
     this._closed = false;
-    this._prepared = false;
+    this._domainsEnabled = false;
+    this._bindingsAdded = false;
+    this._revoked = false;
+    this._documentSeq = 0; // counts main-frame navigations
+    // True only while the current main-frame document has passed the host check
+    this.hostVerified = false;
   }
 
   connect(timeoutMs = 3500) {
@@ -173,6 +211,8 @@ export class CdpTargetSession {
     }
 
     if (msg.method === 'Runtime.bindingCalled') {
+      // The bindings survive navigations inside the target; whoever calls them now may not be the app
+      if (!this.hostVerified || this._revoked) return;
       const name = msg.params?.name;
       if (name === '__agHolidayFrostSaveConfig') {
         try {
@@ -192,6 +232,8 @@ export class CdpTargetSession {
       const frame = msg.params?.frame;
       if (frame && !frame.parentId && typeof frame.url === 'string') {
         this.url = frame.url;
+        this._documentSeq += 1;
+        this.hostVerified = false;
       }
       return;
     }
@@ -227,18 +269,45 @@ export class CdpTargetSession {
     });
   }
 
-  /** Enable the domains whose events the bridge needs and expose the host bindings (once per session). */
+  /**
+   * Bring the session to the point where the bundle may be evaluated: event domains on, the current
+   * document checked to be the Antigravity UI, host bindings exposed. In that order, so a page that is
+   * not the app never sees a binding. Cheap when nothing changed; the host check runs again after every
+   * main-frame navigation. Rejects with CdpForeignPageError when the page is something else.
+   */
   async prepare() {
-    if (this._prepared) return;
-    await this.send('Runtime.enable');
-    await this.send('Page.enable');
-    await this.send('Runtime.addBinding', { name: '__agHolidayFrostSaveConfig' });
-    await this.send('Runtime.addBinding', { name: '__agHolidayFrostAction' });
-    this._prepared = true;
+    if (this._revoked) throw new Error('CDP session revoked');
+    if (!this._domainsEnabled) {
+      await this.send('Runtime.enable');
+      await this.send('Page.enable');
+      this._domainsEnabled = true;
+    }
+    if (!this.hostVerified) await this._verifyHost();
+    if (!this._bindingsAdded) {
+      this._bindingsAdded = true; // set first: a half-done pair must be removed as well
+      for (const name of BINDING_NAMES) await this.send('Runtime.addBinding', { name });
+    }
+  }
+
+  async _verifyHost() {
+    const documentSeq = this._documentSeq;
+    const res = await this.evaluate(HOST_CHECK_EXPRESSION, true);
+    const verdict = res?.result?.value;
+    if (res?.exceptionDetails || !verdict || typeof verdict !== 'object') {
+      throw new Error('Host check gave no answer');
+    }
+    if (documentSeq !== this._documentSeq) {
+      throw new Error('Page navigated during the host check');
+    }
+    if (verdict.host !== true || !isAllowedTargetUrl(verdict.url)) {
+      throw new CdpForeignPageError(verdict.url);
+    }
+    this.url = verdict.url;
+    this.hostVerified = true;
   }
 
   /**
-   * Evaluate the bundle in the current document of the main frame.
+   * Evaluate the bundle in the current document of the main frame, after prepare().
    *
    * Nothing is registered with Page.addScriptToEvaluateOnNewDocument: such a script would run before
    * <body> exists, in every frame and on whatever URL the target visits next, and would replay the
@@ -247,10 +316,8 @@ export class CdpTargetSession {
    *
    * Rejects with CdpInjectionError when the bundle throws inside the page.
    */
-  async inject(bundleSource, isHotReload = false) {
-    if (!isHotReload || !this._prepared) {
-      await this.prepare();
-    }
+  async inject(bundleSource) {
+    await this.prepare();
     const res = await this.send('Runtime.evaluate', {
       expression: bundleSource,
       awaitPromise: false,
@@ -272,6 +339,16 @@ export class CdpTargetSession {
       },
       timeoutMs
     );
+  }
+
+  /** Stop serving this page at once, take the bindings back, then close. Never rejects. */
+  async revoke() {
+    this._revoked = true;
+    this.hostVerified = false;
+    if (this._bindingsAdded) {
+      await Promise.allSettled(BINDING_NAMES.map((name) => this.send('Runtime.removeBinding', { name }, 1500)));
+    }
+    this.close();
   }
 
   close() {
@@ -344,6 +421,7 @@ export function createCdpBridge({
   let cachedBuildMeta = null;
   const sessions = new Map();
   const injectStates = new WeakMap(); // session -> { chain, failures, skipPolls }
+  const foreignPages = new Map(); // target id -> { url, failures, skipPolls }: pages that failed the host check
   const watchers = [];
 
   function injectStateOf(sess) {
@@ -359,18 +437,55 @@ export function createCdpBridge({
     return isEligibleAntigravityTarget({ type: 'page', url: sess.url, webSocketDebuggerUrl: sess.wsUrl });
   }
 
+  /** Polls to skip after n consecutive failures: 0, 1, 3, 7, 15, then MAX_INJECT_SKIP_POLLS. */
+  const backoffPolls = (failures) => Math.min(MAX_INJECT_SKIP_POLLS, 2 ** (failures - 1) - 1);
+
+  function dropSession(sess) {
+    if (sessions.get(sess.targetId) === sess) sessions.delete(sess.targetId);
+    void sess.revoke();
+  }
+
+  /** Remembered per URL and with a growing gap, never for good: the app's UI may simply not be there yet. */
+  function noteForeignPage(targetId, url) {
+    const known = foreignPages.get(targetId);
+    const failures = known && known.url === url ? known.failures + 1 : 1;
+    foreignPages.set(targetId, { url, failures, skipPolls: backoffPolls(failures) });
+    if (failures === 1) {
+      logger?.(`[holiday-frost] Leaving target ${targetId} alone: it is not the Antigravity UI.`);
+    }
+  }
+
+  function isForeignPageDue(target) {
+    const known = foreignPages.get(target.id);
+    if (!known || known.url !== target.url || known.skipPolls <= 0) return true;
+    known.skipPolls -= 1;
+    return false;
+  }
+
   /**
    * Boot the bundle in one window. The bundle is assembled when the injection actually runs, from the
    * config and build meta that are current then, and injections into the same window are serialised,
    * so whichever runs last is never older than the one before it.
    *
-   * Resolves true when the runtime booted and false when the bundle threw inside the page; rejects on
-   * transport errors (socket closed, CDP timeout). `meta` is only passed by hot reloads: every other
+   * Resolves true when the runtime booted and false when the bundle threw inside the page or the page is
+   * not the Antigravity UI (the session is dropped then); rejects on transport errors (socket closed,
+   * CDP timeout). `meta` is only passed by hot reloads: every other
    * boot drops lastReloadReason so a fresh document does not replay a "hot reloaded" notice.
    */
-  function injectSession(sess, { firstAttach = false, meta = null } = {}) {
+  function injectSession(sess, { meta = null } = {}) {
     const st = injectStateOf(sess);
     const run = async () => {
+      if (stopped) return false;
+      const listedUrl = sess.url;
+      try {
+        await sess.prepare();
+      } catch (err) {
+        if (!(err instanceof CdpForeignPageError)) throw err;
+        noteForeignPage(sess.targetId, listedUrl);
+        dropSession(sess);
+        return false;
+      }
+      foreignPages.delete(sess.targetId);
       if (stopped) return false;
       let bootMeta = meta;
       if (!bootMeta) {
@@ -379,12 +494,11 @@ export function createCdpBridge({
       }
       const bundle = buildInjectedBundle(currentConfig, bootMeta);
       try {
-        await sess.inject(bundle, !firstAttach);
+        await sess.inject(bundle);
       } catch (err) {
         if (!(err instanceof CdpInjectionError)) throw err;
         st.failures += 1;
-        // Retry on the next poll, then after 1, 3, 7, 15 and at most MAX_INJECT_SKIP_POLLS skipped polls
-        st.skipPolls = Math.min(MAX_INJECT_SKIP_POLLS, 2 ** (st.failures - 1) - 1);
+        st.skipPolls = backoffPolls(st.failures);
         if (st.failures === 1) {
           logger?.(`[holiday-frost] ${err.message} (target ${sess.targetId}); will retry.`);
         }
@@ -639,7 +753,10 @@ export function createCdpBridge({
       if (stopped) return injectedNow;
 
       // Lazy bundle build: source files are only read & assembled when a window really needs the bundle
-      const newTargets = probe.targets.filter((target) => !sessions.has(target.id));
+      const newTargets = probe.targets.filter((target) => !sessions.has(target.id) && isForeignPageDue(target));
+      for (const id of [...foreignPages.keys()]) {
+        if (!probe.targets.some((target) => target.id === id)) foreignPages.delete(id);
+      }
       for (const target of newTargets) {
         if (stopped) break;
         const session = new CdpTargetSession(target, {
@@ -666,7 +783,7 @@ export function createCdpBridge({
           // Registered before the first boot so a DOM-ready event that lands meanwhile is not lost.
           // A boot that throws in the page keeps the session: DOM-ready or the next poll retries it.
           sessions.set(target.id, session);
-          if (await injectSession(session, { firstAttach: true })) injectedNow++;
+          if (await injectSession(session)) injectedNow++;
         } catch {
           if (sessions.get(target.id) === session) sessions.delete(target.id);
           session.close();
