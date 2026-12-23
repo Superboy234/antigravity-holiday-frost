@@ -252,26 +252,20 @@ test('the bridge receives the config path and the restart callback', (t) => {
   assert.equal(built[0].onRestartRequested, onRestartRequested, 'an update that needs a restart would go unnoticed');
 });
 
-test('an update that needs a restart ends a managed sidecar with a failure and only informs a terminal user', () => {
-  const run = (managed) => {
-    const calls = [];
-    studioModule.createRestartHandler({
-      managed,
-      stop: (code) => calls.push(['stop', code]),
-      logError: (line) => calls.push(['log', line])
-    })();
-    return calls;
-  };
-
+test('an update that needs a restart ends a managed sidecar with a failure', () => {
+  const calls = [];
+  studioModule.createRestartHandler({
+    managed: true,
+    stop: (code) => calls.push(['stop', code]),
+    logError: (line) => calls.push(['log', line])
+  })();
   // restart_policy "on-failure" starts the updated files again, but only after a non-zero exit.
-  const managed = run(true);
-  assert.deepEqual(managed.at(-1), ['stop', 1]);
+  assert.deepEqual(calls.at(-1), ['stop', 1]);
+});
 
-  // Nothing would bring a Studio started by hand back: it keeps running and says what to do.
-  const standalone = run(false);
-  assert.equal(standalone.length, 1);
-  assert.equal(standalone[0][0], 'log');
-  assert.match(standalone[0][1], /restart/i);
+test('a Studio started in a terminal offers no restart, so that the app tells the user to do it', () => {
+  // The bridge reports manualRestartRequired only without a hook (see test/cdp-bridge.test.mjs)
+  assert.equal(studioModule.createRestartHandler({ managed: false, stop: () => assert.fail('must keep running') }), null);
 });
 
 test('isEntryScript recognises the server when it is started through a junction or symlink', (t) => {

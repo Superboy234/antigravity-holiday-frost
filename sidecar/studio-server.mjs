@@ -1008,16 +1008,14 @@ export function closeStudioServer(server) {
 /**
  * What to do when an in-app update replaced modules this process has already loaded. Under Antigravity
  * a non-zero exit makes restart_policy "on-failure" start the new files. Nothing would bring a Studio
- * started in a terminal back, so that one keeps running and says what is needed.
+ * started in a terminal back, so that one gets null: the bridge takes any function as "will restart"
+ * and only without one tells the user, in the app, that a manual restart is needed.
  */
 export function createRestartHandler({ managed, stop, logError = (line) => console.error(line) }) {
+  if (!managed) return null;
   return () => {
-    if (managed) {
-      logError('[sidecar] update installed: exiting so that Antigravity starts the new version');
-      stop(1);
-      return;
-    }
-    logError('[sidecar] update installed: restart the Studio to finish loading the new version');
+    logError('[sidecar] update installed: exiting so that Antigravity starts the new version');
+    stop(1);
   };
 }
 
