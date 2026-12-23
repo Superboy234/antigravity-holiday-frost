@@ -330,3 +330,21 @@ test('a view that regains focus shows settings changed elsewhere and posts nothi
   assert.deepEqual(page.posts, [{ snowDensity: 0.6 }]);
   assert.equal(readConfig(page.cfgPath).frostEnabled, true);
 });
+
+test('a value the server refuses is reported and the control returns to what is stored', async (t) => {
+  const stored = CORE.normalizeConfig({ ...CORE.DEFAULT_CONFIG, theme: 'aurora-ice' });
+  const page = await bootPage(t, {
+    respond: ({ method }) =>
+      method === 'POST'
+        ? jsonResponse({ ok: true, config: stored, rejected: ['theme'] })
+        : jsonResponse({ config: stored, configPath: '' })
+  });
+
+  page.themeButtons()[1].fire('click'); // an older server would not know this theme
+  await page.flush();
+
+  assert.match(page.getEl('saveStatus').textContent, /^Synced ✓ \(ignored: theme\)$/);
+  const active = page.themeButtons().filter((btn) => btn.getAttribute('data-active') === 'true');
+  assert.equal(active.length, 1);
+  assert.ok(active[0].innerHTML.includes('Aurora Borealis'), 'the page keeps showing a theme that was not saved');
+});

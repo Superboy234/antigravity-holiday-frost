@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createStudioServer } from '../sidecar/studio-server.mjs';
 import * as studioModule from '../sidecar/studio-server.mjs';
+import { readConfig, writeConfig } from '../src/config-store.mjs';
 
 const TOKEN = 'unit-test-secret-token';
 
@@ -253,4 +254,166 @@ test('describeConfigPath abbreviates the home directory and otherwise keeps only
   assert.equal(studioModule.describeConfigPath(path.resolve('/srv/shared/frost.json'), home), 'frost.json');
   // A sibling whose name merely starts like the home directory is not "inside" it.
   assert.equal(studioModule.describeConfigPath(path.resolve('/home/alice2/frost.json'), home), 'frost.json');
+});
+
+test('POST /api/config ignores invalid values per key and never resets stored settings', async (t) => {
+  const { port, cfgPath } = await startStudio(t);
+  writeConfig({ theme: 'aurora-ice', frostIntensity: 1.5, meltCharCount: 40, typingMelt: false }, cfgPath);
+
+  // One valid field among invalid ones: the valid one is applied, the others leave the file alone.
+  const mixed = await postConfig(port, {
+    theme: 'nope',
+    frostIntensity: 'abc',
+    enabled: 'maybe',
+    typingMelt: 1,
+    meltCharCount: null,
+    gradientAngle: true,
+    primaryColor: 'red',
+    cornerStyle: ['frost-ferns'],
+    snowDensity: 1.3
+  });
+  assert.equal(mixed.status, 200);
+  const mixedBody = JSON.parse(mixed.text);
+  assert.deepEqual(
+    [...mixedBody.rejected].sort(),
+    ['cornerStyle', 'enabled', 'frostIntensity', 'gradientAngle', 'meltCharCount', 'primaryColor', 'theme', 'typingMelt']
+  );
+  let stored = readConfig(cfgPath);
+  assert.equal(stored.snowDensity, 1.3, 'the valid field next to invalid ones must be saved');
+  assert.equal(stored.theme, 'aurora-ice', 'invalid theme reset the stored one');
+  assert.equal(stored.frostIntensity, 1.5, 'invalid frostIntensity reset the stored one');
+  assert.equal(stored.meltCharCount, 40, 'null meltCharCount replaced the stored one');
+  assert.equal(stored.typingMelt, false, 'invalid typingMelt reset the stored one');
+  assert.equal(stored.enabled, true);
+  assert.equal(stored.gradientAngle, 135);
+  assert.equal(stored.primaryColor, '#7DD3FC');
+  assert.deepEqual(mixedBody.config, stored, 'the response carries what is stored now');
+
+  // Nothing valid at all: answered, reported, and the file is not rewritten.
+  const before = fs.readFileSync(cfgPath, 'utf8');
+  const mtimeBefore = fs.statSync(cfgPath).mtimeMs;
+  const none = await postConfig(port, { theme: 'nope', frostIntensity: 'abc' });
+  assert.equal(none.status, 200);
+  assert.deepEqual(JSON.parse(none.text).rejected, ['theme', 'frostIntensity']);
+  assert.equal(fs.readFileSync(cfgPath, 'utf8'), before);
+  assert.equal(fs.statSync(cfgPath).mtimeMs, mtimeBefore, 'a request that changes nothing must not touch the file');
+
+  // Values the normaliser understands are still accepted in their loose forms, and ranges still clamp.
+  const loose = await postConfig(port, { enabled: 'false', frostIntensity: '1.2', primaryColor: '#abc', snowDensity: 99 });
+  assert.equal(loose.status, 200);
+  assert.deepEqual(JSON.parse(loose.text).rejected, []);
+  stored = readConfig(cfgPath);
+  assert.equal(stored.enabled, false);
+  assert.equal(stored.frostIntensity, 1.2);
+  assert.equal(stored.primaryColor, '#AABBCC');
+  assert.equal(stored.snowDensity, 2);
+
+  // Unknown keys (a newer page, preset metadata) are skipped without complaint; prototypes stay clean.
+  const unknown = await postConfig(
+    port,
+    '{"futureSetting":1,"meta":{"name":"x"},"version":99,"__proto__":{"polluted":true},"theme":"sakura-drift"}'
+  );
+  assert.equal(unknown.status, 200);
+  assert.deepEqual(JSON.parse(unknown.text).rejected, []);
+  assert.equal(readConfig(cfgPath).theme, 'sakura-drift');
+  assert.equal({}.polluted, undefined);
+  assert.equal(Object.hasOwn(JSON.parse(fs.readFileSync(cfgPath, 'utf8')), 'futureSetting'), false);
+});
+
+test('POST /api/config answers 400 to JSON that is not an object and to malformed JSON', async (t) => {
+  const { port, cfgPath } = await startStudio(t);
+  writeConfig({ theme: 'aurora-ice' }, cfgPath);
+  const before = fs.readFileSync(cfgPath, 'utf8');
+
+  for (const body of ['[1,2]', '123', '"str"', 'null', 'true', '{bad', '{"theme":"sakura-drift"} trailing']) {
+    const res = await postConfig(port, body);
+    assert.equal(res.status, 400, `body ${body}`);
+    assert.equal(typeof JSON.parse(res.text).error, 'string');
+  }
+  assert.equal(fs.readFileSync(cfgPath, 'utf8'), before);
+});
+
+test('POST /api/config with an empty body is a no-op that does not create the config file', async (t) => {
+  const { port, cfgPath } = await startStudio(t);
+  for (const body of ['', '{}', '  ']) {
+    const res = await postConfig(port, body);
+    assert.equal(res.status, 200, `body ${JSON.stringify(body)}`);
+    const parsed = JSON.parse(res.text);
+    assert.equal(parsed.ok, true);
+    assert.equal(parsed.config.theme, 'winter-frost');
+  }
+  assert.equal(fs.existsSync(cfgPath), false);
+});
+
+test('POST /api/config answers an oversized body with 413 instead of resetting the connection', async (t) => {
+  const { port, baseUrl, cfgPath } = await startStudio(t);
+  writeConfig({ theme: 'aurora-ice' }, cfgPath);
+
+  // Over the 64 KB limit: the upload is drained and answered, so the client reads a real status.
+  const big = await fetch(`${baseUrl}/api/config`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Sidecar-Token': TOKEN },
+    body: JSON.stringify({ theme: 'winter-frost', pad: 'x'.repeat(70 * 1024) })
+  });
+  assert.equal(big.status, 413);
+  assert.equal(typeof (await big.json()).error, 'string');
+  assert.equal(readConfig(cfgPath).theme, 'aurora-ice');
+
+  // A declared length far beyond anything sensible is refused before a single body byte is read.
+  const declared = await new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        host: '127.0.0.1',
+        port,
+        method: 'POST',
+        path: '/api/config',
+        agent: false,
+        headers: { 'Content-Type': 'application/json', 'Content-Length': 512 * 1024 * 1024, 'X-Sidecar-Token': TOKEN }
+      },
+      (res) => {
+        res.resume();
+        res.on('end', () => resolve({ status: res.statusCode, connection: res.headers.connection }));
+        req.destroy(); // nothing was uploaded; do not leave the half-sent request open
+      }
+    );
+    req.on('error', (err) => (req.destroyed ? undefined : reject(err)));
+    req.flushHeaders();
+  });
+  assert.equal(declared.status, 413);
+  assert.equal(declared.connection, 'close');
+
+  // An endless chunked upload is cut off at the hard cap: whether the client manages to read the 413
+  // or only sees the connection close is up to the OS, but the server must not buffer it or die.
+  const endless = await new Promise((resolve) => {
+    const req = http.request({
+      host: '127.0.0.1',
+      port,
+      method: 'POST',
+      path: '/api/config',
+      agent: false,
+      headers: { 'Content-Type': 'application/json', 'Transfer-Encoding': 'chunked', 'X-Sidecar-Token': TOKEN }
+    });
+    const megabyte = Buffer.alloc(1024 * 1024, 0x20);
+    let sent = 0;
+    const timer = setInterval(() => {
+      if (sent++ < 12 && !req.destroyed) req.write(megabyte, () => {});
+    }, 5);
+    const done = (outcome) => {
+      clearInterval(timer);
+      req.destroy();
+      resolve(outcome);
+    };
+    req.on('response', (res) => {
+      res.resume();
+      done(res.statusCode);
+    });
+    req.on('error', () => done('closed'));
+  });
+  assert.ok(endless === 413 || endless === 'closed', `endless upload ended with ${endless}`);
+  assert.equal(readConfig(cfgPath).theme, 'aurora-ice');
+
+  // The server is still healthy afterwards.
+  const ok = await postConfig(port, { theme: 'sakura-drift' });
+  assert.equal(ok.status, 200);
+  assert.equal(readConfig(cfgPath).theme, 'sakura-drift');
 });

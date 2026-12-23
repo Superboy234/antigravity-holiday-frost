@@ -15,7 +15,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_CONFIG, THEME_CATALOG } from '../src/config.mjs';
+import { DEFAULT_CONFIG, THEME_CATALOG, normalizeConfig, normalizeHexColor } from '../src/config.mjs';
 import { readConfig, writeConfig, resolveConfigPath } from '../src/config-store.mjs';
 import { probeActiveTargets } from '../antigravity/cdp-discovery.mjs';
 import { createCdpBridge } from '../antigravity/cdp-bridge.mjs';
@@ -26,6 +26,10 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 const ENGINE_CORE_PATH = path.join(ROOT_DIR, 'src', 'engine-core.js');
 const LOOPBACK_HOST = '127.0.0.1';
 const DEFAULT_STANDALONE_PORT = 8791;
+// A full config is under 1 KB. Bodies up to the hard cap are drained so the client can read a 413;
+// anything longer (or declared longer) is cut off.
+const MAX_BODY_BYTES = 64 * 1024;
+const HARD_BODY_CAP_BYTES = 4 * 1024 * 1024;
 
 const LOOPBACK_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '[::1]']);
 
@@ -91,29 +95,95 @@ function safeTokenEqual(expected, provided) {
   return crypto.timingSafeEqual(a, b);
 }
 
-function readJsonBody(req, maxBytes = 65536) {
+/** An error the client caused; the catch-all in the request handler answers with its status. */
+function httpError(statusCode, message, { closeConnection = false } = {}) {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  err.closeConnection = closeConnection;
+  return err;
+}
+
+function readJsonBody(req, maxBytes = MAX_BODY_BYTES, hardCapBytes = HARD_BODY_CAP_BYTES) {
   return new Promise((resolve, reject) => {
+    const tooLarge = (closeConnection) => httpError(413, 'Payload too large', { closeConnection });
+    const declared = Number(req.headers['content-length']);
+    if (Number.isFinite(declared) && declared > hardCapBytes) {
+      reject(tooLarge(true));
+      return;
+    }
     let size = 0;
     const chunks = [];
     req.on('data', (chunk) => {
       size += chunk.length;
-      if (size > maxBytes) {
-        reject(new Error('Payload too large'));
-        req.destroy();
+      if (size <= maxBytes) {
+        chunks.push(chunk);
         return;
       }
-      chunks.push(chunk);
+      // Over the limit: keep nothing, but let the upload finish. Answering (or dropping the socket)
+      // while the client is still sending shows up there as a connection reset instead of a 413.
+      chunks.length = 0;
+      if (size > hardCapBytes) {
+        req.pause();
+        reject(tooLarge(true));
+      }
     });
     req.on('end', () => {
+      if (size > maxBytes) {
+        reject(tooLarge(false));
+        return;
+      }
       try {
         const text = Buffer.concat(chunks).toString('utf8').trim();
         resolve(text ? JSON.parse(text) : {});
       } catch {
-        reject(new Error('Invalid JSON'));
+        reject(httpError(400, 'Invalid JSON'));
       }
     });
-    req.on('error', reject);
+    // The client went away mid-upload: its problem, not a server failure.
+    req.on('error', () => reject(httpError(400, 'Request body could not be read')));
   });
+}
+
+/**
+ * Whether `value` is something normalizeConfig really honours for `key`, and the value to store.
+ * normalizeConfig silently replaces anything invalid with the DEFAULT, which is right for a config file
+ * read from disk but would let one bad field of a request reset a setting the user had chosen.
+ */
+function acceptConfigValue(key, value) {
+  const fallback = DEFAULT_CONFIG[key];
+  if (typeof fallback === 'boolean') {
+    if (typeof value === 'boolean') return { ok: true, value };
+    if (value === 'true' || value === 'false') return { ok: true, value: value === 'true' };
+    return { ok: false };
+  }
+  if (typeof fallback === 'number') {
+    const num = typeof value === 'number' ? value : typeof value === 'string' && value.trim() ? Number(value) : NaN;
+    return Number.isFinite(num) ? { ok: true, value: num } : { ok: false }; // out-of-range values are clamped later
+  }
+  if (typeof fallback === 'string' && typeof value === 'string') {
+    const valid = /^#[0-9a-f]{6}$/i.test(fallback)
+      ? normalizeHexColor(value, null) !== null
+      : normalizeConfig({ [key]: value })[key] === value; // an enumeration keeps a valid value verbatim
+    return valid ? { ok: true, value } : { ok: false };
+  }
+  return { ok: false };
+}
+
+/**
+ * Splits a request body into the fields that can be stored and the names of known settings whose
+ * value is invalid. Each field stands alone: an invalid one is left out and never drags a valid one
+ * down with it. Keys that are not settings (a newer page, preset metadata, `version`) are skipped.
+ */
+export function sanitizeConfigPatch(body) {
+  const patch = {};
+  const rejected = [];
+  for (const key of Object.keys(body)) {
+    if (key === 'version' || !Object.hasOwn(DEFAULT_CONFIG, key)) continue;
+    const verdict = acceptConfigValue(key, body[key]);
+    if (verdict.ok) patch[key] = verdict.value;
+    else rejected.push(key);
+  }
+  return { patch, rejected };
 }
 
 function sendJson(res, statusCode, payload) {
@@ -532,7 +602,9 @@ function renderStudioHtml({ csrfToken, isSidebar }) {
           if (!res.ok) throw new Error('HTTP ' + res.status);
           const data = await res.json();
           if (data && data.config) applyServerConfig(data.config, false);
-          saveStatus.textContent = 'Synced ✓';
+          // A value this server does not accept (page and server versions can differ) was left out.
+          const ignored = data && Array.isArray(data.rejected) ? data.rejected : [];
+          saveStatus.textContent = ignored.length ? 'Synced ✓ (ignored: ' + ignored.join(', ') + ')' : 'Synced ✓';
         } catch (err) {
           // Not saved: keep it for the next request. Anything edited since then wins.
           pending = { ...payload, ...pending };
@@ -709,17 +781,34 @@ export function createStudioServer({
           return;
         }
         const body = await readJsonBody(req);
-        const saved = writeConfig(body, configPath);
+        if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+          throw httpError(400, 'Config payload must be a JSON object');
+        }
+        const { patch, rejected } = sanitizeConfigPatch(body);
+        if (Object.keys(patch).length === 0) {
+          // Nothing to store: answer with the current config and leave the file (and its watchers) alone.
+          sendJson(res, 200, { ok: true, config: readConfig(configPath), rejected });
+          return;
+        }
+        const saved = writeConfig(patch, configPath);
         if (cdpBridge) {
           await cdpBridge.broadcastConfig(saved);
         }
-        sendJson(res, 200, { ok: true, config: saved });
+        sendJson(res, 200, { ok: true, config: saved, rejected });
         return;
       }
 
       sendJson(res, 404, { error: 'Not found' });
     } catch (err) {
-      sendJson(res, 400, { error: err.message || 'Bad request' });
+      if (res.headersSent) {
+        res.destroy();
+        return;
+      }
+      if (err && err.closeConnection) {
+        // The rest of an oversized upload is not read: say so and end the connection after the reply.
+        res.setHeader('Connection', 'close');
+      }
+      sendJson(res, (err && err.statusCode) || 400, { error: (err && err.message) || 'Bad request' });
     }
   });
 
