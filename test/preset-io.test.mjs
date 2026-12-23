@@ -146,3 +146,182 @@ test('Node and browser preset importers return identical configs for the same pr
     assert.deepStrictEqual(fromBrowser.config, fromNode.config, `diverged for ${text}`);
   }
 });
+
+// The preset codec is written out twice as well (src/preset-io.mjs and the tail of src/engine-core.js).
+// These two tests fail as soon as one copy gets a key, option value, range or rule the other lacks.
+test('Node and browser preset codecs export the same document', () => {
+  const configs = [
+    {},
+    { theme: 'sakura-drift', customColorEnabled: true, colorMode: 'gradient', primaryColor: '#f08', fallSpeed: 1.23456 },
+    { enabled: false, nativeBehavior: 'coexist', targetScope: 'primary', surfaceMode: 'light', respectReducedMotion: false },
+    { theme: 'no-such-theme', snowDensity: null, meltCharCount: 79.5, ridgeStyle: 'none', particleShape: 'ember' }
+  ];
+  for (const cfg of configs) {
+    for (const meta of [undefined, {}, { name: 'Aurora <b>Mix</b> 極光' }, { name: 42 }]) {
+      const fromNode = JSON.parse(exportPresetJson(cfg, meta));
+      const fromBrowser = JSON.parse(CORE.exportPresetJson(cfg, meta));
+      assert.match(fromNode.exportedAt, /^\d{4}-\d\d-\d\dT/);
+      assert.match(fromBrowser.exportedAt, /^\d{4}-\d\d-\d\dT/);
+      delete fromNode.exportedAt;
+      delete fromBrowser.exportedAt;
+      // Compared as text so that the order of the exported settings is pinned too.
+      assert.equal(JSON.stringify(fromBrowser), JSON.stringify(fromNode), `export diverged for ${JSON.stringify(cfg)}`);
+    }
+  }
+});
+
+/** A valid one-key preset padded with ASCII to exactly `bytes` bytes. */
+function sizedPreset(bytes) {
+  const shell = '{"theme":"aurora-ice","pad":""}';
+  return shell.replace('""}', `"${'A'.repeat(bytes - shell.length)}"}`);
+}
+
+test('Node and browser preset codecs accept, reject and merge every input alike', () => {
+  const settingKeys = [...Object.keys(CORE.DEFAULT_CONFIG), 'command', 'settings', 'meta'];
+  const probes = [
+    true,
+    false,
+    'true',
+    null,
+    // Numbers on both sides of every range bound (0, 0.1, 0.2, 0.5, 1, 1.8, 2, 2.5, 6, 80, 360).
+    -1,
+    -0.01,
+    0,
+    0.005,
+    0.09,
+    0.1,
+    0.19,
+    0.2,
+    0.49,
+    0.5,
+    1,
+    1.01,
+    1.5,
+    1.8,
+    1.81,
+    2,
+    2.01,
+    2.5,
+    2.51,
+    5.9,
+    6,
+    24.5,
+    80,
+    80.5,
+    360,
+    360.5,
+    999,
+    '1',
+    'winter-frost',
+    'aurora-ice',
+    'auto',
+    'dark',
+    'primary',
+    'all',
+    'yield',
+    'replace',
+    'coexist',
+    'solid',
+    'gradient',
+    'linear',
+    'rainbow',
+    'soft-glow',
+    'all-corners',
+    'heart',
+    'soft-mist',
+    'none',
+    '#abc',
+    '#AABBCC',
+    ' #a1b2c3 ',
+    '#12345G',
+    [],
+    {}
+  ];
+
+  const corpus = [
+    '',
+    ' ',
+    '{}',
+    'null',
+    '[]',
+    '"theme"',
+    '{"theme":"aurora-ice",}',
+    '\uFEFF{"theme":"aurora-ice"}',
+    '{"theme":"aurora-ice\u0000"}',
+    '{"__proto__":{"x":1},"theme":"aurora-ice"}',
+    // Size limit: exactly at the limit, one byte over, and multi-byte text that is short in UTF-16 units only.
+    sizedPreset(MAX_PRESET_BYTES),
+    sizedPreset(MAX_PRESET_BYTES + 1),
+    '{"theme":"aurora-ice","pad":"' + '雪'.repeat(6000) + '"}',
+    // Nesting limit: deepest accepted shape and one level more.
+    '{"theme":"aurora-ice","a":{"b":{"c":{"d":1}}}}',
+    '{"theme":"aurora-ice","a":{"b":{"c":{"d":{"e":1}}}}}',
+    '{"theme":"aurora-ice","list":[1,2]}',
+    // Key-count limit: 64 keys in total and 65.
+    JSON.stringify({ theme: 'aurora-ice', ...Object.fromEntries(Array.from({ length: 63 }, (_, i) => [`k${i}`, i])) }),
+    JSON.stringify({ theme: 'aurora-ice', ...Object.fromEntries(Array.from({ length: 64 }, (_, i) => [`k${i}`, i])) }),
+    JSON.stringify({ $schema: 'something/else', formatVersion: 1, settings: { theme: 'aurora-ice' } }),
+    JSON.stringify({ $schema: PRESET_SCHEMA_ID, formatVersion: 2, settings: { theme: 'aurora-ice' } }),
+    JSON.stringify({ $schema: PRESET_SCHEMA_ID, formatVersion: '1', settings: { theme: 'aurora-ice' } }),
+    JSON.stringify({ $schema: PRESET_SCHEMA_ID, formatVersion: 1 }),
+    JSON.stringify({ $schema: PRESET_SCHEMA_ID, formatVersion: 1, settings: [] }),
+    JSON.stringify({ settings: { theme: 'aurora-ice' } }),
+    JSON.stringify({ $schema: PRESET_SCHEMA_ID, formatVersion: 1, meta: 'x', settings: { theme: 'aurora-ice' } }),
+    JSON.stringify({ $schema: PRESET_SCHEMA_ID, formatVersion: 1, meta: { name: 7 }, settings: { theme: 'aurora-ice' } }),
+    JSON.stringify({
+      $schema: PRESET_SCHEMA_ID,
+      formatVersion: 1,
+      meta: { name: '  <i>Night</i> "Glow" \u202Egnp.exe\u2066 ' + 'x'.repeat(60) + '\u{1F600}' },
+      settings: { theme: 'aurora-ice' }
+    })
+  ];
+  for (const key of settingKeys) {
+    for (const probe of probes) {
+      corpus.push(JSON.stringify({ [key]: probe }));
+      corpus.push(JSON.stringify({ [key]: probe, theme: 'sakura-drift' }));
+      corpus.push(JSON.stringify({ $schema: PRESET_SCHEMA_ID, formatVersion: 1, settings: { [key]: probe, snowEnabled: false } }));
+    }
+  }
+  for (const exportFn of [exportPresetJson, CORE.exportPresetJson]) {
+    corpus.push(exportFn({ theme: 'halloween-mist', customColorEnabled: true, nativeBehavior: 'replace', enabled: false }));
+  }
+
+  const bases = [
+    undefined,
+    { enabled: false, nativeBehavior: 'coexist', targetScope: 'primary', respectReducedMotion: false, injectSettingsPanel: false },
+    { theme: 'solstice-gold', customColorEnabled: true, cornerStyle: 'minimal-rim', nativeBehavior: 'replace' }
+  ];
+
+  let accepted = 0;
+  for (const text of corpus) {
+    for (const base of bases) {
+      const label = `${text.length > 160 ? `${text.slice(0, 160)}...` : text} on base ${JSON.stringify(base)}`;
+      const fromNode = base === undefined ? importPresetJson(text) : importPresetJson(text, base);
+      const fromBrowser = base === undefined ? CORE.importPresetJson(text) : CORE.importPresetJson(text, base);
+      assert.equal(fromBrowser.ok, fromNode.ok, `accept/reject diverged for ${label}`);
+      if (!fromNode.ok) {
+        // The wording of the two error texts may differ; both must give one.
+        assert.equal(typeof fromNode.error, 'string');
+        assert.equal(typeof fromBrowser.error, 'string');
+        continue;
+      }
+      accepted++;
+      assert.deepStrictEqual(
+        {
+          config: fromBrowser.config,
+          meta: fromBrowser.meta,
+          ignoredKeys: fromBrowser.ignoredKeys,
+          acceptedCount: fromBrowser.acceptedCount
+        },
+        {
+          config: fromNode.config,
+          meta: fromNode.meta,
+          ignoredKeys: fromNode.ignoredKeys,
+          acceptedCount: fromNode.acceptedCount
+        },
+        `result diverged for ${label}`
+      );
+    }
+  }
+  assert.ok(accepted > 500, `corpus should contain plenty of accepted presets, got ${accepted}`);
+});
