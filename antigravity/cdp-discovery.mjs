@@ -7,14 +7,28 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 
-export const ALLOWED_TARGET_ORIGINS = Object.freeze([
-  'http://127.0.0.1',
-  'https://127.0.0.1',
-  'http://localhost',
-  'https://localhost',
-  'vscode-file://',
-  'file://'
-]);
+const LOOPBACK_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '[::1]']);
+
+/**
+ * True for a page URL that can be the Antigravity UI: vscode-file: (older workbench builds) or http(s)
+ * on exactly 127.0.0.1, localhost or [::1]. The URL is parsed, never compared as a string prefix:
+ * http://localhost.evil.example/ and http://localhost@evil.example/ are remote pages.
+ * This is necessary, not sufficient: a dev server in the built-in browser is a loopback page too.
+ */
+export function isAllowedTargetUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl) return false;
+  let url;
+  try {
+    url = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  if (url.username || url.password) return false;
+  if (url.protocol === 'vscode-file:') return true;
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
+  // The parser already lower-cased the host; a trailing dot stays and is refused
+  return LOOPBACK_HOSTNAMES.has(url.hostname);
+}
 
 export function stripUtf8Bom(raw) {
   if (typeof raw !== 'string') return '';
@@ -213,11 +227,7 @@ export function isEligibleAntigravityTarget(target) {
   if (!target || typeof target !== 'object') return false;
   if (target.type !== 'page') return false;
   if (!target.webSocketDebuggerUrl || typeof target.webSocketDebuggerUrl !== 'string') return false;
-  const url = String(target.url || '');
-  if (!url || url.startsWith('devtools://') || url.startsWith('chrome-extension://') || url === 'about:blank') {
-    return false;
-  }
-  return ALLOWED_TARGET_ORIGINS.some((prefix) => url.startsWith(prefix));
+  return isAllowedTargetUrl(target.url);
 }
 
 export async function probeActiveTargets(options = {}) {

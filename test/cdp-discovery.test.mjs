@@ -113,6 +113,53 @@ test('isEligibleAntigravityTarget allows only local page targets', () => {
   );
 });
 
+// --- cdp-2 / app-compat-4: the host is compared exactly, on the parsed URL ---------------------------
+
+const TARGET_URL_CASES = [
+  // The hub UI and the older workbench
+  ['http://127.0.0.1:41234/', true],
+  ['http://127.0.0.1:41234/index.html?x=1#y', true],
+  ['http://127.0.0.1/', true],
+  ['https://localhost:41234/', true],
+  ['http://LOCALHOST:41234/', true],
+  ['HTTP://127.0.0.1:41234/', true],
+  ['http://[::1]:41234/', true],
+  ['vscode-file://vscode-app/workbench.html', true],
+  // Remote hosts that only look like loopback at the start of the string
+  ['http://localhost.evil.example/', false],
+  ['http://127.0.0.1.evil.example/', false],
+  ['http://127.0.0.1.evil.example:8080/x', false],
+  ['http://localhostess.example/', false],
+  ['http://127.0.0.10:8080/', false],
+  ['http://localhost./', false],
+  ['http://127.0.0.1@evil.example/', false],
+  ['http://localhost@evil.example/', false],
+  ['http://localhost:pw@evil.example/', false],
+  // Credentials are never part of the app's own URL
+  ['http://user@127.0.0.1:41234/', false],
+  ['http://user:pw@localhost:41234/', false],
+  // Other schemes, and values that are not URLs
+  ['file:///C:/Users/x/report.html', false],
+  ['file://localhost/C:/x.html', false],
+  ['devtools://devtools/bundled/inspector.html', false],
+  ['chrome-extension://abcdef/page.html', false],
+  ['about:blank', false],
+  ['data:text/html,<p>http://127.0.0.1/</p>', false],
+  ['blob:http://127.0.0.1:41234/0000', false],
+  ['https://example.com/?u=http://127.0.0.1/', false],
+  ['not a url', false],
+  ['', false],
+  [undefined, false],
+  [{ href: 'http://127.0.0.1/' }, false]
+];
+
+test('isEligibleAntigravityTarget compares the parsed host exactly', () => {
+  for (const [url, expected] of TARGET_URL_CASES) {
+    const target = { type: 'page', url, webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/1' };
+    assert.equal(isEligibleAntigravityTarget(target), expected, String(url));
+  }
+});
+
 // --- cdp-4: fetchJsonTargets must always settle ----------------------------------------------------
 
 test('fetchJsonTargets returns the parsed target list from a healthy endpoint', async (t) => {
