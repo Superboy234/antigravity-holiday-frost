@@ -6,7 +6,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { DEFAULT_CONFIG, normalizeConfig } from './config.mjs';
+import { CONFIG_VERSION, DEFAULT_CONFIG, normalizeConfig } from './config.mjs';
 
 export function resolveConfigPath(overridePath = '') {
   if (overridePath && typeof overridePath === 'string') {
@@ -21,7 +21,7 @@ export function resolveConfigPath(overridePath = '') {
 
 /**
  * Read the file once and classify the outcome. Never throws.
- * `bytes` is what was on disk (null when nothing could be read).
+ * `bytes` is what was on disk (null when nothing could be read), `raw` the parsed object (only with 'ok').
  */
 function loadConfigFile(configPath) {
   let bytes;
@@ -43,7 +43,7 @@ function loadConfigFile(configPath) {
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       throw new TypeError('The config file does not hold a JSON object');
     }
-    return { status: 'ok', config: normalizeConfig(parsed), bytes, error: null };
+    return { status: 'ok', config: normalizeConfig(parsed), raw: parsed, bytes, error: null };
   } catch (error) {
     return { status: 'corrupt', config: { ...DEFAULT_CONFIG }, bytes, error };
   }
@@ -133,10 +133,27 @@ function loadConfigForSave(configPath) {
   return stored;
 }
 
+const PROTOTYPE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+/**
+ * What goes on disk: the normalised config plus whatever a newer release has stored in the same file. An older
+ * copy of the plugin (sidecar, second checkout) may share it and must not delete settings it does not know.
+ * `raw` is the stored object, so unknown keys passed in by a caller never get here.
+ */
+function withNewerSettings(config, raw = {}) {
+  const out = { ...config };
+  for (const key of Object.keys(raw)) {
+    if (!Object.hasOwn(config, key) && !PROTOTYPE_KEYS.has(key)) out[key] = raw[key];
+  }
+  if (Number.isSafeInteger(raw.version) && raw.version > CONFIG_VERSION) out.version = raw.version;
+  return out;
+}
+
 /**
  * Merge `partialOrFull` onto the stored config and save the result atomically (temp file + rename).
- * Returns the normalised config that was written. Throws the underlying fs error (with its `code`) when the
- * file could not be read or replaced; the previous file is then left as it was and no temp file remains.
+ * Returns the normalised config; the file additionally keeps the keys and version stamp of a newer release.
+ * Throws the underlying fs error (with its `code`) when the file could not be read or replaced; the previous
+ * file is then left as it was and no temp file remains.
  * A damaged file is replaced as well (the merge then starts from the defaults), after its bytes were copied to
  * a `.corrupt-<time>.bak` file next to it.
  */
@@ -150,7 +167,7 @@ export function writeConfig(partialOrFull, configPath = resolveConfigPath()) {
     const stored = retryWhileLocked(() => loadConfigForSave(configPath), budget);
     merged = normalizeConfig({ ...stored.config, ...(partialOrFull || {}) });
     fs.mkdirSync(path.dirname(configPath), { recursive: true });
-    fs.writeFileSync(tmpPath, JSON.stringify(merged, null, 2) + '\n', 'utf8');
+    fs.writeFileSync(tmpPath, JSON.stringify(withNewerSettings(merged, stored.raw), null, 2) + '\n', 'utf8');
     if (stored.status === 'corrupt') backupPath = backUpDamagedFile(configPath, stored.bytes);
     retryWhileLocked(() => fs.renameSync(tmpPath, configPath), budget);
   } catch (err) {

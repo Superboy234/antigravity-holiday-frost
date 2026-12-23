@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
-import { DEFAULT_CONFIG } from '../src/config.mjs';
+import { CONFIG_VERSION, DEFAULT_CONFIG } from '../src/config.mjs';
 import { readConfig, readConfigDetailed, writeConfig } from '../src/config-store.mjs';
 
 /** Every test works on its own throw-away directory under os.tmpdir(); the real config file is never touched. */
@@ -437,4 +437,89 @@ test('writeConfig refuses to replace a config file it cannot read', (t) => {
     assert.deepEqual(fs.readFileSync(cfgPath), before, `${code}: the settings survive`);
     assert.deepEqual(fs.readdirSync(dir), ['holiday-frost.json']);
   }
+});
+
+// ---------------------------------------------------------------------------------------------------------
+// One file, several versions of the plugin: a sidecar copy or a second checkout can be older than its writer.
+// ---------------------------------------------------------------------------------------------------------
+
+const readRaw = (cfgPath) => JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+
+test('writeConfig keeps the keys and the version stamp of a newer release', (t) => {
+  const { cfgPath } = makeTempConfig(t);
+  const newer = { version: CONFIG_VERSION + 97, theme: 'sakura-drift', futureKey: { nested: [1, null] }, futureFlag: false, fallSpeed: 1.8 };
+  fs.writeFileSync(cfgPath, JSON.stringify(newer), 'utf8');
+
+  // Twice: what the first save carried over has to survive the next one too.
+  for (const snowDensity of [1.2, 1.3]) {
+    const saved = writeConfig({ snowDensity }, cfgPath);
+    assert.deepEqual(Object.keys(saved), Object.keys(DEFAULT_CONFIG), 'callers only see keys this version knows');
+    assert.equal(saved.version, CONFIG_VERSION);
+    assert.deepEqual(readRaw(cfgPath), {
+      ...saved,
+      version: CONFIG_VERSION + 97,
+      futureKey: { nested: [1, null] },
+      futureFlag: false
+    });
+    assert.deepEqual(readConfig(cfgPath), saved);
+    assert.equal(saved.theme, 'sakura-drift');
+    assert.equal(saved.fallSpeed, 1.8);
+  }
+});
+
+test('writeConfig carries over unknown keys from the file only, and never prototype keys', (t) => {
+  const { cfgPath } = makeTempConfig(t);
+  fs.writeFileSync(
+    cfgPath,
+    '{"theme":"aurora-ice","snowDensity":"junk","futureKey":1,"__proto__":{"polluted":1},"constructor":2,"prototype":3}',
+    'utf8'
+  );
+  const saved = writeConfig({ fallSpeed: 1.5, futureKey: 'from a caller', callerKey: 1, version: 99 }, cfgPath);
+
+  const raw = readRaw(cfgPath);
+  assert.deepEqual(Object.keys(raw), [...Object.keys(DEFAULT_CONFIG), 'futureKey']);
+  assert.equal(raw.futureKey, 1, 'a save cannot set or change a key this version does not know');
+  assert.equal(raw.version, CONFIG_VERSION, 'a save cannot raise the version stamp');
+  assert.equal(raw.snowDensity, DEFAULT_CONFIG.snowDensity, 'known keys are still normalised');
+  assert.deepEqual(readConfig(cfgPath), saved);
+  assert.equal({}.polluted, undefined);
+});
+
+test('writeConfig replaces a version stamp that is not a newer whole number', (t) => {
+  const { cfgPath } = makeTempConfig(t);
+  for (const version of [1, CONFIG_VERSION, CONFIG_VERSION + 0.5, String(CONFIG_VERSION + 1), 1e300, null, [99]]) {
+    fs.writeFileSync(cfgPath, JSON.stringify({ version, theme: 'aurora-ice' }), 'utf8');
+    writeConfig({}, cfgPath);
+    assert.equal(readRaw(cfgPath).version, CONFIG_VERSION, `version ${JSON.stringify(version)}`);
+  }
+});
+
+test('a config file written by the v1 schema keeps every value through a load and a save', (t) => {
+  const { cfgPath } = makeTempConfig(t);
+  const v1 = {
+    version: 1,
+    enabled: true,
+    theme: 'aurora-ice',
+    surfaceMode: 'dark',
+    frostEnabled: false,
+    snowEnabled: true,
+    frostIntensity: 1.45,
+    snowDensity: 0.6,
+    snowpackLevel: 0.72,
+    followContextUsage: false,
+    typingMelt: false,
+    meltCharCount: 40,
+    typingPuffs: false,
+    submitBurst: false,
+    showDismissButton: false,
+    respectReducedMotion: false,
+    targetScope: 'primary',
+    nativeBehavior: 'replace',
+    injectSettingsPanel: false
+  };
+  fs.writeFileSync(cfgPath, JSON.stringify(v1, null, 2) + '\n', 'utf8');
+  const expected = { ...DEFAULT_CONFIG, ...v1, version: CONFIG_VERSION };
+  assert.deepEqual(readConfig(cfgPath), expected);
+  writeConfig({}, cfgPath);
+  assert.deepEqual(readRaw(cfgPath), expected);
 });
