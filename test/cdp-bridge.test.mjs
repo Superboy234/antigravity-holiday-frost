@@ -1042,3 +1042,58 @@ test('the back-off holds in a window that changed its address without loading a 
   for (let i = 0; i < 8; i++) await bridge.syncTargets();
   assert.equal(page.bundles.length - before, 4, 'polls 1, 2, 4 and 8 instead of every one');
 });
+
+// --- the answer to an update reaches the window that asked --------------------------------------------------
+
+test('a failed update answers the runtime that asked: files that changed on the way do not replace it', async (t) => {
+  const page = new FakePage('A');
+  let mtimeMs = 1;
+  const realStat = fs.statSync;
+  t.mock.method(fs, 'statSync', (file, ...rest) =>
+    /engine-core\.js$/.test(String(file)) ? { mtimeMs, size: 1 } : realStat(file, ...rest)
+  );
+  t.mock.method(fs, 'watch', () => {
+    throw new Error('no watcher: the fallback poll does the work');
+  });
+  const { bridge } = setupBridge(t, [page], {
+    fallbackPollConfigMs: 5,
+    updater: {
+      checkForUpdates: async () => ({ ok: true }),
+      applyUpdate: async () => {
+        mtimeMs = 2; // git writes the new file ...
+        await sleep(60);
+        mtimeMs = 3; // ... and the undo puts the old one back, with a new time
+        await sleep(60);
+        return { ok: false, applied: false, status: 'error', message: 'undone' };
+      }
+    }
+  });
+  bridge.start();
+  await waitFor(() => page.runtime !== null, 'attached');
+  const bundles = page.bundles.length;
+  page.bindingCalled('__agHolidayFrostAction', { reqId: 'u', action: 'applyUpdate' });
+  await waitFor(() => actionResults(page).length === 1, 'reply');
+  await sleep(60);
+  assert.equal(page.bundles.length, bundles, 'a new runtime would not know the request and drop the message');
+
+  mtimeMs = 4;
+  await waitFor(() => page.bundles.length > bundles, 'later changes reload as before');
+});
+
+test('the reload after an update carries the hint that a manual restart is due, once', async (t) => {
+  const page = new FakePage('A');
+  const { bridge } = setupBridge(t, [page], {
+    updater: {
+      checkForUpdates: async () => ({ ok: true }),
+      applyUpdate: async () => ({ ok: true, applied: true, status: 'updated', needsDaemonRestart: true, message: 'done' })
+    }
+  });
+  await bridge.syncTargets();
+  page.bindingCalled('__agHolidayFrostAction', { reqId: 'u', action: 'applyUpdate' });
+  await waitFor(() => actionResults(page).length === 1, 'reply');
+  assert.equal(page.runtime.meta.lastReloadReason, 'git-update');
+  assert.match(page.runtime.meta.lastReloadNotice, /手動重新啟動/);
+  page.reload();
+  await waitFor(() => page.runtime !== null, 'reloaded');
+  assert.equal(page.runtime.meta.lastReloadNotice, undefined);
+});

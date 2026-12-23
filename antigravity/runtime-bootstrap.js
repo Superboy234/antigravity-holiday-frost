@@ -82,12 +82,12 @@
   // On a hot reload the bundle may have been built before the previous runtime flushed its last change.
   let config = CORE.normalizeConfig({ ...loadStoredConfig(), ...prevUiState?.unsavedPatch });
   let buildMeta = { ...INITIAL_META };
-  const initialReloadMsg =
-    buildMeta.lastReloadReason === 'git-update'
-      ? `已更新至 v${buildMeta.version || CORE.version} (${buildMeta.commit || ''}) 並完成熱重載`
-      : buildMeta.lastReloadReason === 'manual'
-        ? `已完成熱重載 (#${buildMeta.hotReloadCount || 1})`
-        : '';
+  let initialReloadMsg = String(buildMeta.lastReloadNotice || '');
+  if (!initialReloadMsg && buildMeta.lastReloadReason === 'git-update') {
+    initialReloadMsg = `已更新至 v${buildMeta.version || CORE.version} (${buildMeta.commit || ''}) 並完成熱重載`;
+  } else if (!initialReloadMsg && buildMeta.lastReloadReason === 'manual') {
+    initialReloadMsg = `已完成熱重載 (#${buildMeta.hotReloadCount || 1})`;
+  }
   let updateState = {
     checking: false,
     applying: false,

@@ -495,7 +495,8 @@ export function createCdpBridge({
   let idleRetryDelayMs = idleRetryMinMs;
   let syncing = false;
   let reloading = false;
-  let queuedReload = null; // { reason, promise, resolve }: at most one follow-up pass waits for the running one
+  let updatesRunning = 0; // while git rewrites the sources, they are no reason to reload
+  let queuedReload = null; // { reason, notice, promise, resolve }: at most one follow-up pass waits for the running one
   let stopped = false;
   let hotReloadCount = 0;
   let hotReloadedAt = null; // ISO time of the last hot reload; null until there was one
@@ -598,7 +599,7 @@ export function createCdpBridge({
         if (!isCurrent()) return false;
         let bootMeta = meta;
         if (!bootMeta) {
-          const { lastReloadReason: _dropped, ...rest } = cachedBuildMeta || (await refreshBuildMeta());
+          const { lastReloadReason: _reason, lastReloadNotice: _notice, ...rest } = cachedBuildMeta || (await refreshBuildMeta());
           bootMeta = rest;
         }
         const injectedAt = new Date().toISOString();
@@ -726,30 +727,32 @@ export function createCdpBridge({
    * A request that arrives while a pass is running is not dropped: the running pass read its inputs
    * before the request, so exactly one follow-up pass is run when it ends (requests in between share
    * it, the latest reason wins) and the queued callers get that pass's result.
+   * `notice` is shown by the new runtimes; they do not get the answer to a request of the old ones.
    */
-  async function hotReloadAll(reason = 'file-change') {
+  async function hotReloadAll(reason = 'file-change', notice = '') {
     if (stopped) return 0;
     if (reloading) {
       if (queuedReload) {
         queuedReload.reason = reason;
+        queuedReload.notice ||= notice;
       } else {
         let resolve;
         const promise = new Promise((res) => {
           resolve = res;
         });
-        queuedReload = { reason, promise, resolve };
+        queuedReload = { reason, notice, promise, resolve };
       }
       return queuedReload.promise;
     }
     reloading = true;
     try {
-      return await runHotReloadPass(reason);
+      return await runHotReloadPass(reason, notice);
     } finally {
       reloading = false;
       const next = queuedReload;
       if (next) {
         queuedReload = null;
-        hotReloadAll(next.reason).then(next.resolve, () => next.resolve(0));
+        hotReloadAll(next.reason, next.notice).then(next.resolve, () => next.resolve(0));
       }
     }
   }
@@ -798,13 +801,14 @@ export function createCdpBridge({
     configRetryTimer.unref?.();
   }
 
-  async function runHotReloadPass(reason) {
+  async function runHotReloadPass(reason, notice) {
     reloadConfig();
     lastSourceSig = getSourceBundleSignature();
     hotReloadCount += 1;
     hotReloadedAt = new Date().toISOString();
     const meta = await refreshBuildMeta();
     meta.lastReloadReason = reason;
+    if (notice) meta.lastReloadNotice = notice;
     let updated = 0;
     for (const sess of [...sessions.values()]) {
       if (stopped) break;
@@ -901,17 +905,29 @@ export function createCdpBridge({
           });
           return;
         }
-        const res = await updater.applyUpdate();
+        // A source-change reload in the middle would replace the runtime that waits for the answer, and load
+        // half-written files. After a success one reload follows; after a failure the loaded code stays.
+        updatesRunning += 1;
+        let res;
+        let canRestart = false;
+        try {
+          res = await updater.applyUpdate();
+          if (res.ok && res.applied) {
+            // The host process still runs the old modules; an embedder without a restart hook (the Studio
+            // started with --with-cdp) cannot replace itself, so say so instead of reporting full success
+            canRestart = typeof onRestartRequested === 'function';
+            if (res.needsDaemonRestart && !canRestart) {
+              const message = `${res.message || ''}；背景程式也有更新，請手動重新啟動後才會生效`;
+              res = { ...res, manualRestartRequired: true, message };
+            }
+            await hotReloadAll('git-update', res.manualRestartRequired ? res.message : '');
+          }
+        } finally {
+          updatesRunning -= 1;
+          lastSourceSig = getSourceBundleSignature();
+        }
         if (res.ok && res.applied) {
-          await hotReloadAll('git-update');
-          // The host process still runs the old modules; an embedder without a restart hook (the Studio
-          // started with --with-cdp) cannot replace itself, so say so instead of reporting full success
-          const canRestart = typeof onRestartRequested === 'function';
-          await reply(
-            res.needsDaemonRestart && !canRestart
-              ? { ...res, manualRestartRequired: true, message: `${res.message || ''}；背景程式也有更新，請手動重新啟動後才會生效` }
-              : res
-          );
+          await reply(res);
           if (res.needsDaemonRestart && canRestart) {
             setTimeout(() => onRestartRequested(), 600);
           }
@@ -1044,7 +1060,7 @@ export function createCdpBridge({
   }
 
   function checkSourceChange() {
-    if (stopped) return;
+    if (stopped || updatesRunning > 0) return;
     const nextSourceSig = getSourceBundleSignature();
     if (nextSourceSig !== lastSourceSig) {
       lastSourceSig = nextSourceSig;

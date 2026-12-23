@@ -559,3 +559,11 @@ test('sidebar buttons that do not change the page leave the panel open', (t) => 
   other.click();
   assert.notEqual(ui.dialog.getAttribute('data-ag-hf-settings-open'), '1');
 });
+
+test('the update panel shows the notice that came with the reload', (t) => {
+  const { env } = bootSettings(t, {
+    runtime: { meta: { version: '9.9.9', lastReloadReason: 'git-update', lastReloadNotice: 'restart it yourself' } }
+  });
+  openPluginTab(env);
+  assert.match(pane(env).textContent, /restart it yourself/);
+});
