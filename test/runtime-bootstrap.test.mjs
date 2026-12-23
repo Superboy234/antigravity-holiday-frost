@@ -296,3 +296,39 @@ test('the snow ridge sits on the 5px frame ring of the stock theme, like the off
   injectRuntime();
   assert.equal(snowTop(framed), '-96px');
 });
+
+test('composer targeting: the collapsed floating pill is left alone and the card is never one of the overlay layers', (t) => {
+  const env = setupDom(t);
+  const doc = env.document;
+
+  // 1. The collapsed pill shares .surface-composer but only holds a trigger button; the official effect
+  //    never decorates it.
+  const pill = env.createComposer({ width: 220, height: 42, contentEditable: false });
+  pill.outer.className = 'agy-floating-composer-pill surface-composer';
+  pill.outer.setAttribute('data-testid', 'aux-pane-floating-composer');
+  pill.outer.setAttribute('data-mode', 'collapsed');
+
+  // 2. A composer whose card has no .surface-composer-card class and is preceded by the native overlay.
+  const bare = env.createComposer({ classes: false });
+  bare.outer.className = 'surface-composer';
+  const nativeSnow = doc.createElement('div');
+  nativeSnow.setAttribute('data-testid', 'holiday-snow-overlay');
+  nativeSnow.style.display = 'none';
+  bare.outer.insertBefore(nativeSnow, bare.outer.firstChild);
+
+  const runtime = injectRuntime({ bootConfig: { nativeBehavior: 'coexist' } });
+  assert.equal(runtime.getStats().attachedCount, 1, 'only the real composer is decorated');
+  assert.equal(pill.outer.querySelectorAll('[data-ag-hf-role]').length, 0, 'the pill gets no layers');
+  assert.ok(bare.card.querySelector('[data-ag-hf-role="frost"]'), 'frost is mounted in the real card');
+
+  // The plugin's snow wrapper is now the first child of the outer element. Further syncs must keep
+  // resolving the same card instead of mistaking a layer for it and re-attaching in a loop.
+  const canvasesBefore = env.counters.canvasesCreated;
+  for (let i = 0; i < 3; i++) {
+    doc.body.appendChild(doc.createElement('div'));
+    env.settle(DOM_SYNC_DEBOUNCE_MS);
+  }
+  assert.equal(env.counters.canvasesCreated, canvasesBefore, 'no destroy/re-attach churn on later DOM syncs');
+  assert.ok(bare.card.querySelector('[data-ag-hf-role="frost"]'));
+  assert.equal(runtime.getStats().attachedCount, 1);
+});

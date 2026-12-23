@@ -1167,6 +1167,25 @@ ${alignNativeSnowOnCodex}
     window.addEventListener('pointerdown', onOutside, true);
   }
 
+  // The collapsed floating pill reuses .surface-composer for a 42px trigger button. The official effect
+  // only decorates real composers, so the pill is skipped.
+  const NON_COMPOSER_SELECTOR =
+    '.agy-floating-composer-pill, [data-testid="aux-pane-floating-composer"][data-mode="collapsed"]';
+
+  /** True for the plugin's own layers and for the official overlay nodes: never a composer card. */
+  function isOverlayLayer(el) {
+    return el.hasAttribute('data-ag-hf-role') || /^holiday-/.test(el.getAttribute('data-testid') || '');
+  }
+
+  function resolveComposerCard(outer) {
+    const byClass = outer.querySelector('.surface-composer-card');
+    if (byClass) return byClass;
+    // Fallback for hosts without the card class. outer.firstElementChild is not usable: the engine
+    // inserts its snow wrapper as the first child, and the official overlay is rendered before the card.
+    const children = Array.from(outer.children).filter((el) => !isOverlayLayer(el));
+    return children.find((el) => el.querySelector('[contenteditable="true"], textarea')) || children[0] || null;
+  }
+
   function findComposerTargets() {
     const outers = Array.from(document.querySelectorAll('.surface-composer'));
     const fallbackById = document.getElementById('antigravity.agentSidePanelInputBox');
@@ -1175,13 +1194,14 @@ ${alignNativeSnowOnCodex}
     const targets = [];
     for (const outer of outers) {
       if (!outer.isConnected) continue;
+      if (typeof outer.matches === 'function' && outer.matches(NON_COMPOSER_SELECTOR)) continue;
       if (config.targetScope === 'primary') {
         const isPrimary =
           outer.id === 'antigravity.agentSidePanelInputBox' ||
           !outer.closest('[data-testid="side-question-tab-composer"],[data-testid="subagent-tab-composer"]');
         if (!isPrimary) continue;
       }
-      const card = outer.querySelector('.surface-composer-card') || outer.firstElementChild;
+      const card = resolveComposerCard(outer);
       if (!card || card === outer) continue;
       const input = card.querySelector('[contenteditable="true"]') || card.querySelector('textarea') || null;
       targets.push({ outer, card, input });
