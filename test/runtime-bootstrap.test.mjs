@@ -172,3 +172,94 @@ test('a runtime destroyed before DOMContentLoaded never boots afterwards', (t) =
   assert.equal(env.activeObservers().length, 0);
   assert.deepEqual(env.pending(), IDLE);
 });
+
+/** Composer footer as rendered by the host (2.43.0): the "Add Context" button comes before the usage ring. */
+function addComposerFooter(env, composer, usageLabel = null) {
+  const doc = env.document;
+  const footer = doc.createElement('div');
+  footer.className = 'agy-composer-footer';
+  const addContext = doc.createElement('button');
+  addContext.setAttribute('data-testid', 'add-context-button');
+  addContext.setAttribute('aria-label', 'Add Context');
+  footer.appendChild(addContext);
+  let ring = null;
+  if (usageLabel !== null) {
+    ring = doc.createElement('button');
+    ring.setAttribute('data-testid', 'context-usage-indicator');
+    ring.setAttribute('aria-label', usageLabel);
+    footer.appendChild(ring);
+  }
+  composer.card.appendChild(footer);
+  return { footer, addContext, ring };
+}
+
+/** Height in px of the snow ridge the plugin last painted on this composer. */
+function paintedRidgePeak(env, composer) {
+  const canvas = composer.outer.querySelector('[data-ag-hf-role="snow"] canvas');
+  const ctx = canvas.getContext('2d');
+  let top = Infinity;
+  const lineTo = ctx.lineTo;
+  ctx.lineTo = (x, y) => {
+    top = Math.min(top, y);
+    return lineTo.call(ctx, x, y);
+  };
+  env.runFrames(600);
+  ctx.lineTo = lineTo;
+  return 96 - top;
+}
+
+const CONTEXT_POLL_MS = 4000;
+
+test("context usage is read from the host's usage ring, in any locale, not from the first context-labelled control", (t) => {
+  const env = setupDom(t);
+  const english = env.createComposer();
+  addComposerFooter(env, english, 'Context window 62% full');
+  const chinese = env.createComposer();
+  addComposerFooter(env, chinese, '脈絡窗口已使用 90%');
+  const fresh = env.createComposer();
+  addComposerFooter(env, fresh, null); // brand-new conversation: the host renders no ring yet
+
+  const runtime = injectRuntime();
+  assert.equal(runtime.getStats().attachedCount, 3);
+
+  const base = paintedRidgePeak(env, fresh);
+  const at62 = paintedRidgePeak(env, english);
+  const at90 = paintedRidgePeak(env, chinese);
+  assert.ok(at62 > base + 1, `62% usage is taller than the 35% base level (${at62.toFixed(2)} vs ${base.toFixed(2)})`);
+  assert.ok(at90 > at62 + 1, `90% is taller still (${at90.toFixed(2)})`);
+});
+
+test('followContextUsage tracks the ring as it changes and falls back to the base level when it disappears', (t) => {
+  const env = setupDom(t);
+  const composer = env.createComposer();
+  const { ring } = addComposerFooter(env, composer, 'Context window 20% full');
+  const runtime = injectRuntime();
+  assert.equal(runtime.getStats().detectedCtxPct, 20);
+
+  ring.setAttribute('aria-label', 'Context window 80% full');
+  env.advance(CONTEXT_POLL_MS);
+  assert.equal(runtime.getStats().detectedCtxPct, 80);
+  const at80 = paintedRidgePeak(env, composer);
+
+  ring.remove(); // the user starts a new conversation
+  env.advance(CONTEXT_POLL_MS);
+  assert.equal(runtime.getStats().detectedCtxPct, null, 'the settings tab no longer reports a stale percentage');
+  const base = paintedRidgePeak(env, composer);
+  assert.ok(base < at80 - 1, `the ridge returns to the base level (${base.toFixed(2)} vs ${at80.toFixed(2)})`);
+});
+
+test('text in the composer or around it is never mistaken for the context usage', (t) => {
+  const env = setupDom(t);
+  const composer = env.createComposer();
+  addComposerFooter(env, composer, null);
+
+  // A chat message two levels up that happens to mention a percentage, and a draft that does the same.
+  const message = env.document.createElement('p');
+  message.textContent = 'Ctx 12% was the old reading';
+  env.document.body.appendChild(message);
+  composer.input.textContent = 'context: 97% of my budget is gone';
+
+  const runtime = injectRuntime();
+  env.advance(CONTEXT_POLL_MS);
+  assert.equal(runtime.getStats().detectedCtxPct, null);
+});

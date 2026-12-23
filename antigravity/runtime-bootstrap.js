@@ -1021,6 +1021,44 @@ ${alignNativeSnowOnCodex}
     return cs.display !== 'none' && cs.visibility !== 'hidden';
   }
 
+  function parsePercent(text) {
+    const m = String(text || '').match(/(\d{1,3})\s*%/);
+    if (!m) return null;
+    const pct = Number(m[1]);
+    return Number.isFinite(pct) && pct >= 0 && pct <= 100 ? pct : null;
+  }
+
+  /**
+   * Percentage shown by the host's context-usage control inside `scope`, or null.
+   * The usage ring is matched by its test id (its label is localized: "Context window 42% full",
+   * "脈絡窗口已使用 42%"); other context-labelled controls are only a fallback for other host builds. Every
+   * candidate is inspected, because the composer footer starts with the "Add Context" button, which
+   * matches the generic selector but carries no percentage. Text is only trusted on small, label-like
+   * elements that are not part of the editor, so neither the user's draft nor chat content can match.
+   * When `scope` is an ancestor of the composer, controls that belong to a different composer are skipped.
+   */
+  function readContextPercent(scope, outerEl) {
+    const candidates = [
+      ...scope.querySelectorAll('[data-testid="context-usage-indicator"]'),
+      ...scope.querySelectorAll('[aria-label*="context" i], [data-testid*="context" i]')
+    ];
+    for (const el of candidates) {
+      if (el.closest('[contenteditable], textarea, [data-ag-hf-role]')) continue;
+      if (scope !== outerEl) {
+        const owner = el.closest('.surface-composer');
+        if (owner && owner !== outerEl) continue;
+      }
+      const fromLabel = parsePercent(el.getAttribute('aria-label'));
+      if (fromLabel !== null) return fromLabel;
+      const text = el.textContent || '';
+      if (text.length <= 48) {
+        const fromText = parsePercent(text);
+        if (fromText !== null) return fromText;
+      }
+    }
+    return null;
+  }
+
   function detectComposerContextFraction(outerEl) {
     const pills = document.querySelectorAll('#ag-live-metrics-pill, .ag-live-metrics-pill');
     for (const pill of pills) {
@@ -1034,29 +1072,16 @@ ${alignNativeSnowOnCodex}
       }
     }
 
+    // The composer itself first, so an indicator elsewhere on the page can never win over its own.
     const scopes = [outerEl, outerEl?.parentElement, outerEl?.parentElement?.parentElement].filter(Boolean);
     for (const scope of scopes) {
-      const ctxEl = scope.querySelector('[aria-label*="context" i], [data-testid*="context" i]');
-      if (ctxEl) {
-        const raw = `${ctxEl.getAttribute('aria-label') || ''} ${ctxEl.textContent || ''}`;
-        const m = raw.match(/(\d{1,3})\s*%/);
-        if (m) {
-          const pct = Number(m[1]);
-          if (Number.isFinite(pct) && pct >= 0 && pct <= 100) {
-            lastDetectedCtxPct = pct;
-            return pct / 100;
-          }
-        }
-      }
-      const m = (scope.textContent || '').match(/(?:\bCtx|\bContext)\s*[:·]?\s*(\d{1,3})\s*%/i);
-      if (m) {
-        const pct = Number(m[1]);
-        if (Number.isFinite(pct) && pct >= 0 && pct <= 100) {
-          lastDetectedCtxPct = pct;
-          return pct / 100;
-        }
+      const pct = readContextPercent(scope, outerEl);
+      if (pct !== null) {
+        lastDetectedCtxPct = pct;
+        return pct / 100;
       }
     }
+    lastDetectedCtxPct = null;
     return null;
   }
 
@@ -2383,10 +2408,10 @@ ${alignNativeSnowOnCodex}
       return;
     }
     for (const [outerEl, entry] of attachedMap.entries()) {
+      // No indicator (for example a brand-new conversation) means the configured base level, the same
+      // fallback the engine uses when it is attached; keeping the last detected value would be stale.
       const frac = detectComposerContextFraction(outerEl);
-      if (frac !== null) {
-        entry.controller.setSnowpack(frac, { snap: false });
-      }
+      entry.controller.setSnowpack(frac !== null ? frac : config.snowpackLevel, { snap: false });
     }
   }, 4000);
 
