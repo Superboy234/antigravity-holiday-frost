@@ -781,8 +781,10 @@ export function createCdpBridge({
         return;
       }
       if (action === 'applyUpdate') {
+        const sess = sessions.get(sourceTargetId);
+        if (!sess?.trusted) return;
         // The opt-in 9222 / 9223 guess is good enough to draw snow, not to let the page start a git pull
-        if (sessions.get(sourceTargetId)?.portTrust === 'default') {
+        if (sess.portTrust === 'default') {
           await reply({
             ok: false,
             applied: false,
@@ -794,8 +796,15 @@ export function createCdpBridge({
         const res = await updater.applyUpdate();
         if (res.ok && res.applied) {
           await hotReloadAll('git-update');
-          await reply(res);
-          if (res.needsDaemonRestart && typeof onRestartRequested === 'function') {
+          // The host process still runs the old modules; an embedder without a restart hook (the Studio
+          // started with --with-cdp) cannot replace itself, so say so instead of reporting full success
+          const canRestart = typeof onRestartRequested === 'function';
+          await reply(
+            res.needsDaemonRestart && !canRestart
+              ? { ...res, manualRestartRequired: true, message: `${res.message || ''}；背景程式也有更新，請手動重新啟動後才會生效` }
+              : res
+          );
+          if (res.needsDaemonRestart && canRestart) {
             setTimeout(() => onRestartRequested(), 600);
           }
         } else {

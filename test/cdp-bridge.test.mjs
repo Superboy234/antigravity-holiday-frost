@@ -745,3 +745,28 @@ test('the config watcher does not push defaults while the file is unreadable', a
   fs.writeFileSync(configPath, '{"snowDensity": 0.4}', 'utf8');
   await waitFor(() => page.runtime.config.snowDensity === 0.4, 'the repaired file is applied', 6000);
 });
+
+// --- studio-server-6: an update that needs a new host process --------------------------------------------
+
+test('an update that needs a new host process restarts it, or says that a manual restart is due', async (t) => {
+  for (const [needsDaemonRestart, withHook] of [[true, true], [true, false], [false, false]]) {
+    const label = JSON.stringify({ needsDaemonRestart, withHook });
+    const page = new FakePage('A');
+    let restarts = 0;
+    const { bridge } = setupBridge(t, [page], {
+      onRestartRequested: withHook ? () => (restarts += 1) : null,
+      updater: {
+        checkForUpdates: async () => ({ ok: true }),
+        applyUpdate: async () => ({ ok: true, applied: true, status: 'updated', needsDaemonRestart, message: 'done' })
+      }
+    });
+    await bridge.syncTargets();
+    page.bindingCalled('__agHolidayFrostAction', { reqId: 'u', action: 'applyUpdate' });
+    await waitFor(() => actionResults(page).length === 1, label);
+    const { result } = actionResults(page)[0];
+    assert.equal(Boolean(result.manualRestartRequired), needsDaemonRestart && !withHook, label);
+    assert.equal(result.message === 'done', !(needsDaemonRestart && !withHook), label);
+    if (withHook) await waitFor(() => restarts === 1, 'restart requested');
+    assert.equal(restarts, withHook ? 1 : 0, label);
+  }
+});
