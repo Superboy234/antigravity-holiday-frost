@@ -12,6 +12,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_CONFIG, THEME_CATALOG } from '../src/config.mjs';
@@ -65,6 +66,20 @@ export function isTrustedOriginHeader(value) {
   if (origin.protocol === 'plugin:') return true;
   if (origin.protocol === 'http:' || origin.protocol === 'https:') return isLoopbackHostname(origin.hostname);
   return false;
+}
+
+/**
+ * How the config file is named to HTTP clients: `~/...` when it lives under the home directory, the
+ * bare file name otherwise. The absolute path carries the OS account name and GET /api/config needs no
+ * token, so it never leaves the process.
+ */
+export function describeConfigPath(configPath, homeDir = os.homedir()) {
+  const resolved = path.resolve(String(configPath || ''));
+  const relative = homeDir ? path.relative(path.resolve(homeDir), resolved) : '';
+  if (relative && !relative.startsWith('..') && !path.isAbsolute(relative)) {
+    return `~/${relative.split(path.sep).join('/')}`;
+  }
+  return path.basename(resolved);
 }
 
 function safeTokenEqual(expected, provided) {
@@ -603,7 +618,7 @@ export function createStudioServer({
       if (method === 'GET' && pathname === '/api/config') {
         sendJson(res, 200, {
           config: readConfig(configPath),
-          configPath,
+          configPath: describeConfigPath(configPath),
           defaults: DEFAULT_CONFIG
         });
         return;

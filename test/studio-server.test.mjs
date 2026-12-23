@@ -6,6 +6,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { createStudioServer } from '../sidecar/studio-server.mjs';
+import * as studioModule from '../sidecar/studio-server.mjs';
 
 const TOKEN = 'unit-test-secret-token';
 
@@ -226,4 +227,30 @@ test('a write carrying a foreign Origin is refused even with a loopback Host and
     assert.equal(res.status, 200, `Origin: ${origin}`);
     assert.equal(JSON.parse(fs.readFileSync(cfgPath, 'utf8')).snowDensity, snowDensity);
   }
+});
+
+test('GET /api/config names the config file without disclosing its absolute path', async (t) => {
+  const { baseUrl, tmpDir } = await startStudio(t);
+  const res = await fetch(`${baseUrl}/api/config`);
+  assert.equal(res.status, 200);
+  const body = await res.json();
+
+  // Still a human-readable location for the page's status line...
+  assert.equal(typeof body.configPath, 'string');
+  assert.ok(body.configPath.endsWith('holiday-frost.json'), body.configPath);
+  // ...but not the absolute path, which carries the OS account name.
+  assert.equal(path.isAbsolute(body.configPath), false, body.configPath);
+  assert.equal(body.configPath.includes(os.homedir()), false, body.configPath);
+  assert.equal(body.configPath.includes(tmpDir), false, body.configPath);
+  assert.equal(JSON.stringify(body).includes(JSON.stringify(os.homedir()).slice(1, -1)), false);
+});
+
+test('describeConfigPath abbreviates the home directory and otherwise keeps only the file name', () => {
+  const home = path.resolve('/home/alice');
+  const inHome = path.join(home, '.gemini', 'antigravity', 'holiday-frost.json');
+  assert.equal(studioModule.describeConfigPath(inHome, home), '~/.gemini/antigravity/holiday-frost.json');
+  // Outside the home directory (AG_HOLIDAY_FROST_CONFIG, another drive): file name only.
+  assert.equal(studioModule.describeConfigPath(path.resolve('/srv/shared/frost.json'), home), 'frost.json');
+  // A sibling whose name merely starts like the home directory is not "inside" it.
+  assert.equal(studioModule.describeConfigPath(path.resolve('/home/alice2/frost.json'), home), 'frost.json');
 });
