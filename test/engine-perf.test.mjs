@@ -388,3 +388,32 @@ test('reduced motion: a config change that moves the melt target updates the sta
   ctrl.updateConfig({ typingMelt: false });
   assert.equal(frostCanvas.style.opacity, '1.000', 'turning typing-melt off restores the full frost');
 });
+
+test('FrostCrystalRenderer builds one linear gradient per corner in gradient mode, not two identical ones', () => {
+  const renderer = new CORE.FrostCrystalRenderer();
+  const vis = CORE.resolveEffectiveVisuals(
+    { ...CORE.DEFAULT_CONFIG, customColorEnabled: true, colorMode: 'gradient' },
+    'dark',
+    0,
+    true
+  );
+  assert.ok(vis.gradient, 'sanity: gradient mode resolves a gradient');
+  for (const [cornerLayout, corners] of [
+    ['diagonal', 2],
+    ['all-corners', 4]
+  ]) {
+    const ctx = createMockCanvasContext({ width: 600, height: 110 });
+    renderer.render({
+      ctx,
+      width: 600,
+      height: 110,
+      growth: 1,
+      palette: vis.palette,
+      intensity: 1,
+      cornerStyle: 'frost-ferns',
+      cornerLayout,
+      gradient: vis.gradient
+    });
+    assert.equal(ctx.counts.linearGrad, corners, `${cornerLayout}: accent fill and fern stroke share one gradient per corner`);
+  }
+});

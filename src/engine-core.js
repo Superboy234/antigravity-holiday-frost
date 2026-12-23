@@ -1018,17 +1018,8 @@
           )
         : `rgb(${palette.speckRgb})`;
 
-      const fernStroke = gradient
-        ? makeAngledLinearGradient(
-            ctx,
-            0,
-            0,
-            reach,
-            reach,
-            gradient.angleDeg,
-            gradient.stopCss.map((c) => `rgb(${c})`)
-          )
-        : `rgb(${palette.fernRgb})`;
+      // In gradient mode the fern stroke uses the very same gradient as the accent fill: share it.
+      const fernStroke = gradient ? accentFill : `rgb(${palette.fernRgb})`;
 
       // 2. Style-specific inner detail
       if (cornerStyle === 'frost-ferns') {
