@@ -23,6 +23,8 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { resolveConfigPath } from '../src/config-store.mjs';
 import { createCdpBridge, removeLiveOverlay } from './cdp-bridge.mjs';
+import { getDaemonStatusPath, writeDaemonStatus } from './daemon-status.mjs';
+import { getLocalBuildInfo } from './updater.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 export const PID_FILE_PATH = path.join(os.homedir(), '.gemini', 'antigravity', 'holiday-frost-daemon.pid');
@@ -223,6 +225,42 @@ export function startDaemon({ bridge, pidFile = PID_FILE_PATH, log = null, lockO
 }
 
 /**
+ * Adds what only the process knows (pid, start time, the build it was started from) to the bridge's
+ * status snapshots and writes them. The build is the one in memory: after a git update that needs a
+ * restart, `daemonCommit` stays the old one until the daemon was really replaced.
+ */
+export function createStatusReporter({
+  statusPath,
+  pid = process.pid,
+  daemonStartedAt = new Date().toISOString(),
+  write = writeDaemonStatus
+}) {
+  let snapshot = null;
+  let build = null;
+  const flush = () => {
+    if (!snapshot) return;
+    write(statusPath, {
+      pid,
+      daemonVersion: build?.version ?? null,
+      daemonCommit: build?.commit ?? null,
+      daemonStartedAt,
+      updatedAt: new Date().toISOString(),
+      ...snapshot
+    });
+  };
+  return {
+    onStatus(next) {
+      snapshot = next;
+      flush();
+    },
+    setBuildInfo(info) {
+      build = info;
+      flush();
+    }
+  };
+}
+
+/**
  * True when `argv1` (process.argv[1]) names this module file. Node resolves symlinks and junctions for
  * import.meta.url but not for argv[1], so both sides are compared as real paths; a plain string
  * comparison made the daemon exit silently when started through a linked directory.
@@ -322,8 +360,15 @@ async function main() {
     process.exit(0);
   };
 
+  // Written by the instance that really runs: a bridge that was never started reports nothing, so a
+  // second daemon, a stand-by one and --once leave the owner's status file alone
+  const daemonStartedAt = new Date().toISOString();
+  const reporter = createStatusReporter({ statusPath: getDaemonStatusPath(configPath), daemonStartedAt });
+
   bridge = createCdpBridge({
     configPath,
+    daemonStartedAt,
+    onStatus: reporter.onStatus,
     channel: opts.channel,
     explicitPort: opts.port,
     allowDefaultPort: opts.allowDefaultPort,
@@ -340,7 +385,11 @@ async function main() {
 
   process.on('SIGINT', () => cleanupAndExit(false));
   process.on('SIGTERM', () => cleanupAndExit(false));
-  process.on('unhandledRejection', () => {});
+  process.on('unhandledRejection', (reason) => {
+    log?.(`[holiday-frost] Unhandled rejection: ${reason?.stack || reason}`);
+    bridge.reportError(reason);
+  });
+  void getLocalBuildInfo().then(reporter.setBuildInfo, () => {});
 
   const pidFile = resolvePidFilePath(opts.pidFile);
   run = startDaemon({ bridge, pidFile, log });

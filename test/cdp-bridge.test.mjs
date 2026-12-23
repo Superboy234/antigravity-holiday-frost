@@ -648,3 +648,64 @@ test('hotReloadedAt is null until a hot reload happened; daemonStartedAt and inj
   assert.equal(bridge.getStatus().hotReloadedAt, reloaded.hotReloadedAt);
   await waitFor(() => bridge.getStatus().lastInjectedAt === page.runtime.meta.injectedAt, 'status follows');
 });
+
+// --- status transitions --------------------------------------------------------------------------------
+
+test('the status is published on transitions only, from start to stop', async (t) => {
+  const page = new FakePage('A');
+  const seen = [];
+  let endpoints = [];
+  const { bridge } = setupBridge(t, [page], {
+    onStatus: (snapshot) => seen.push(snapshot),
+    idleRetryMinMs: 60000, // the test drives every poll itself
+    idleRetryMaxMs: 60000,
+    probe: async () => {
+      const first = endpoints.find((endpoint) => endpoint.targets.length > 0) || {};
+      return { ...first, port: first.port ?? null, targets: endpoints.flatMap((e) => e.targets), endpoints };
+    }
+  });
+  const brief = (s) => [s.state, s.port, s.attachedTargets, s.hotReloadCount, s.lastError?.message ?? null];
+  const endpoint = (port) => ({ port, source: 'fake', trust: 'app', appVersion: '2.43.0', targets: [page.target] });
+
+  await bridge.syncTargets();
+  assert.deepEqual(seen, [], 'a bridge that was not started reports nothing');
+
+  bridge.start();
+  await sleep(20);
+  assert.deepEqual(seen.map(brief), [['searching', null, 0, 0, null]]);
+
+  endpoints = [endpoint(50001)];
+  await bridge.syncTargets();
+  assert.deepEqual(brief(seen.at(-1)), ['attached', 50001, 1, 0, null]);
+  assert.deepEqual([seen.at(-1).portSource, seen.at(-1).appVersion], ['fake', '2.43.0']);
+  assert.equal(seen.at(-1).lastInjectedAt, page.runtime.meta.injectedAt);
+
+  const afterAttach = seen.length;
+  for (let i = 0; i < 3; i++) await bridge.syncTargets();
+  assert.equal(seen.length, afterAttach, 'no heartbeat');
+
+  await bridge.hotReloadAll('manual');
+  assert.equal(seen.length, afterAttach + 1);
+  assert.deepEqual(brief(seen.at(-1)), ['attached', 50001, 1, 1, null]);
+  assert.ok(seen.at(-1).hotReloadedAt);
+
+  page.bundleFailuresLeft = 1;
+  await bridge.hotReloadAll('manual');
+  assert.match(seen.at(-1).lastError.message, /Bundle threw/);
+
+  endpoints = [endpoint(50002)]; // the app restarted on another port
+  for (const socket of [...page.sockets]) socket.close();
+  await waitFor(() => seen.at(-1).state === 'searching', 'detach');
+  await bridge.syncTargets();
+  assert.deepEqual([seen.at(-1).state, seen.at(-1).port], ['attached', 50002]);
+
+  bridge.reportError(new Error('from the process'));
+  assert.equal(seen.at(-1).lastError.message, 'from the process');
+
+  bridge.stop();
+  assert.deepEqual([seen.at(-1).state, seen.at(-1).port, seen.at(-1).attachedTargets], ['stopped', null, 0]);
+  const afterStop = seen.length;
+  bridge.reportError(new Error('late'));
+  await sleep(10);
+  assert.equal(seen.length, afterStop, 'silent after stop');
+});

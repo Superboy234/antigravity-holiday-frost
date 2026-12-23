@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import * as daemon from '../antigravity/cdp-daemon.mjs';
+import { createCdpBridge } from '../antigravity/cdp-bridge.mjs';
+import { readDaemonStatus } from '../antigravity/daemon-status.mjs';
 
 /*
  * Importing cdp-daemon.mjs is side-effect free (main() only runs when it is the entry point).
@@ -285,4 +287,54 @@ test('a service-managed loser stands by until the holder exits instead of exitin
 test('--allow-default-port is off unless given', () => {
   assert.equal(daemon.parseCliArgs(['--quiet']).allowDefaultPort, false);
   assert.equal(daemon.parseCliArgs(['--quiet', '--allow-default-port']).allowDefaultPort, true);
+});
+
+// --- status file --------------------------------------------------------------------------------------
+
+test('the status reporter writes the documented shape and adds the build once it is known', (t) => {
+  const statusPath = path.join(makeTempDir(t), 'holiday-frost-status.json');
+  const daemonStartedAt = '2026-01-02T03:04:05.678Z';
+  const reporter = daemon.createStatusReporter({ statusPath, pid: 4242, daemonStartedAt });
+  reporter.setBuildInfo({ version: '1.2.3', commit: 'abc1234', dirty: false });
+  assert.equal(readDaemonStatus(statusPath), null, 'nothing is written before the bridge reported');
+
+  const snapshot = {
+    state: 'attached',
+    port: 50001,
+    portSource: 'DevToolsActivePort(stable)',
+    appVersion: '2.43.0',
+    attachedTargets: 1,
+    lastInjectedAt: daemonStartedAt,
+    lastError: null,
+    hotReloadCount: 0,
+    hotReloadedAt: null
+  };
+  reporter.onStatus(snapshot);
+  const { updatedAt, ...rest } = readDaemonStatus(statusPath);
+  assert.equal(new Date(updatedAt).toISOString(), updatedAt);
+  assert.deepEqual(rest, {
+    schema: 1,
+    pid: 4242,
+    daemonVersion: '1.2.3',
+    daemonCommit: 'abc1234',
+    daemonStartedAt,
+    ...snapshot
+  });
+});
+
+test('a daemon that lost the pid file does not touch the status of the running one', (t) => {
+  const dir = makeTempDir(t);
+  const pidFile = path.join(dir, 'daemon.pid');
+  fs.writeFileSync(pidFile, '111', 'utf8');
+  const written = [];
+  const bridge = createCdpBridge({
+    configPath: path.join(dir, 'holiday-frost.json'),
+    probe: async () => ({ port: null, targets: [], endpoints: [] }),
+    onStatus: (snapshot) => written.push(snapshot.state)
+  });
+  const run = daemon.startDaemon({ bridge, pidFile, lockOptions: { pid: 222, isAlive: () => true, isDaemon: () => true } });
+  assert.equal(run.started, false);
+  bridge.stop();
+  bridge.reportError(new Error('late'));
+  assert.deepEqual(written, []);
 });

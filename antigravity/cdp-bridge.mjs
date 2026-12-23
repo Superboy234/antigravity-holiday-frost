@@ -408,6 +408,7 @@ export function createCdpBridge({
   idleRetryMaxMs = 12000,
   fallbackPollConfigMs = 5000,
   onRestartRequested = null,
+  onStatus = null, // called with a status snapshot whenever it changed between start() and stop()
   logger = null,
   // Injection seams (tests / embedders); the defaults keep the production behaviour
   probe: probeTargets = probeActiveTargets,
@@ -423,6 +424,9 @@ export function createCdpBridge({
   let lastSourceSig = getSourceBundleSignature();
   let activePort = null;
   let activeSource = null;
+  let appVersion = null;
+  let started = false;
+  let lastPublished = '';
   let targetTimer = null;
   let fallbackConfigTimer = null;
   let configDebounceTimer = null;
@@ -473,6 +477,35 @@ export function createCdpBridge({
 
   function recordError(err) {
     lastError = { message: String(err?.message || err || 'Unknown error').slice(0, 300), at: new Date().toISOString() };
+    publishStatus();
+  }
+
+  function getStatusSnapshot() {
+    // Windows that have run the bundle; one that is connected but still failing does not count
+    const attachedTargets = [...sessions.values()].filter((sess) => sess.injectedAt).length;
+    return {
+      state: stopped ? 'stopped' : attachedTargets > 0 ? 'attached' : 'searching',
+      port: activePort,
+      portSource: activeSource,
+      appVersion,
+      attachedTargets,
+      lastInjectedAt,
+      lastError,
+      hotReloadCount,
+      hotReloadedAt
+    };
+  }
+
+  /** Report transitions only: called wherever something may have changed, silent when nothing did. */
+  function publishStatus() {
+    if (!started || typeof onStatus !== 'function') return;
+    const snapshot = getStatusSnapshot();
+    const key = JSON.stringify(snapshot);
+    if (key === lastPublished) return;
+    lastPublished = key;
+    try {
+      onStatus(snapshot);
+    } catch {}
   }
 
   /** False while this target still has polls to sit out; each call counts as one poll. */
@@ -535,6 +568,7 @@ export function createCdpBridge({
     if (stopped || sessions.get(sess.targetId) !== sess || isInjectable(sess)) return;
     logger?.(`[holiday-frost] Target ${sess.targetId} left the Antigravity UI; detached.`);
     dropSession(sess);
+    publishStatus();
     idleRetryDelayMs = idleRetryMinMs;
     scheduleNextTargetSync(1500);
   }
@@ -552,6 +586,7 @@ export function createCdpBridge({
     if (stopped || !sess || !isInjectable(sess)) return;
     void injectSession(sess).then((booted) => {
       if (booted) logger?.(`[holiday-frost] Re-injected target ${targetId} after a page load.`);
+      publishStatus();
     });
   }
 
@@ -662,7 +697,6 @@ export function createCdpBridge({
     hotReloadedAt = new Date().toISOString();
     const meta = await refreshBuildMeta();
     meta.lastReloadReason = reason;
-    if (sessions.size === 0) return 0;
     let updated = 0;
     for (const sess of [...sessions.values()]) {
       if (stopped) break;
@@ -672,6 +706,7 @@ export function createCdpBridge({
     if (updated > 0) {
       logger?.(`[holiday-frost] Hot-reloaded ${updated} target(s) (${reason}, #${hotReloadCount}).`);
     }
+    publishStatus();
     return updated;
   }
 
@@ -780,13 +815,17 @@ export function createCdpBridge({
       if (stopped) return 0;
       const endpoints = probe.endpoints || (probe.port ? [probe] : []);
       dropUnlistedSessions(endpoints);
-      if (probe.targets.length === 0) return 0;
-
-      if (probe.port !== activePort) {
+      // While windows are attached, one unanswered probe is no reason to forget their port
+      if (probe.port !== activePort && (probe.port || sessions.size === 0)) {
         activePort = probe.port;
         activeSource = probe.source;
-        logger?.(`[holiday-frost] Connected to Antigravity CDP on 127.0.0.1:${probe.port} (${probe.source})`);
+        appVersion = null;
+        if (activePort) {
+          logger?.(`[holiday-frost] Connected to Antigravity CDP on 127.0.0.1:${probe.port} (${probe.source})`);
+        }
       }
+      if (probe.port && probe.appVersion) appVersion = probe.appVersion;
+      if (probe.targets.length === 0) return 0;
 
       // Attached windows first: cheap liveness probe, bundle only where the runtime is gone
       let injectedNow = await repairAttachedSessions(probe.targets);
@@ -813,6 +852,7 @@ export function createCdpBridge({
           onClosed: (closed) => {
             // A late close of a replaced connection must not unregister its successor
             if (sessions.get(closed.targetId) === closed) sessions.delete(closed.targetId);
+            if (!syncing) publishStatus(); // a running sync reports its own outcome
             if (!stopped && sessions.size === 0) {
               idleRetryDelayMs = idleRetryMinMs;
               scheduleNextTargetSync(1500);
@@ -846,6 +886,7 @@ export function createCdpBridge({
       return 0;
     } finally {
       syncing = false;
+      publishStatus();
     }
   }
 
@@ -948,6 +989,8 @@ export function createCdpBridge({
 
   function start() {
     stopped = false;
+    started = true;
+    publishStatus();
     idleRetryDelayMs = idleRetryMinMs;
     setupFileWatchers();
     void syncTargets().then(() => {
@@ -981,6 +1024,11 @@ export function createCdpBridge({
     }
     for (const sess of sessions.values()) sess.close();
     sessions.clear();
+    activePort = null;
+    activeSource = null;
+    appVersion = null;
+    publishStatus();
+    started = false;
   }
 
   function getStatus() {
@@ -1002,6 +1050,7 @@ export function createCdpBridge({
     syncTargets,
     hotReloadAll,
     broadcastConfig,
-    getStatus
+    getStatus,
+    reportError: recordError
   };
 }
