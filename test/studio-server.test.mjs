@@ -1,9 +1,60 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { createStudioServer } from '../sidecar/studio-server.mjs';
+
+const TOKEN = 'unit-test-secret-token';
+
+// Every server in this file: scratch config under os.tmpdir(), fixed test token, CDP bridge off,
+// ephemeral loopback port. GET /api/status is never requested (it probes local CDP ports).
+async function startStudio(t, options = {}) {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-hf-studio-'));
+  const cfgPath = path.join(tmpDir, 'holiday-frost.json');
+  const studio = createStudioServer({ configPath: cfgPath, authToken: TOKEN, enableCdp: false, ...options });
+  await new Promise((resolve) => studio.server.listen(0, '127.0.0.1', resolve));
+  const { port } = studio.server.address();
+  t.after(async () => {
+    studio.server.closeAllConnections();
+    await new Promise((resolve) => studio.server.close(resolve));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+  return { ...studio, tmpDir, cfgPath, port, baseUrl: `http://127.0.0.1:${port}` };
+}
+
+// node:http instead of fetch: fetch does not let a caller choose the Host header.
+function rawRequest(port, { method = 'GET', pathName = '/', headers = {}, body = null } = {}) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, method, path: pathName, headers, agent: false }, (res) => {
+      const chunks = [];
+      res.on('data', (chunk) => chunks.push(chunk));
+      res.on('end', () =>
+        resolve({ status: res.statusCode, headers: res.headers, text: Buffer.concat(chunks).toString('utf8') })
+      );
+    });
+    req.on('error', reject);
+    if (body !== null) req.write(body);
+    req.end();
+  });
+}
+
+function postConfig(port, payload, headers = {}) {
+  const body = typeof payload === 'string' ? payload : JSON.stringify(payload);
+  return rawRequest(port, {
+    method: 'POST',
+    pathName: '/api/config',
+    headers: {
+      'Content-Type': 'application/json',
+      'Content-Length': Buffer.byteLength(body),
+      'X-Sidecar-Token': TOKEN,
+      ...headers
+    },
+    body
+  });
+}
 
 test('Sidecar Studio server enforces CSRF token and persists configuration', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-hf-studio-'));
@@ -63,5 +114,116 @@ test('Sidecar Studio server enforces CSRF token and persists configuration', asy
   } finally {
     await new Promise((resolve) => server.close(resolve));
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('requests addressed to a non-loopback Host are refused on every route (DNS rebinding)', async (t) => {
+  const { port, cfgPath } = await startStudio(t);
+  const foreign = `attacker.example:${port}`;
+
+  // The page that embeds the write token must not be served to a rebound hostname...
+  const page = await rawRequest(port, { headers: { Host: foreign } });
+  assert.equal(page.status, 403);
+  assert.equal(page.text.includes(TOKEN), false, 'token leaked to a foreign Host');
+
+  // ...nor the engine, nor the config...
+  for (const pathName of ['/?view=sidebar', '/engine-core.js', '/api/config', '/nope']) {
+    const res = await rawRequest(port, { pathName, headers: { Host: foreign } });
+    assert.equal(res.status, 403, `GET ${pathName}`);
+    assert.equal(res.text.includes(TOKEN), false);
+    assert.equal(res.text.includes('holiday-frost.json'), false);
+  }
+
+  // ...and a write with the right token is refused before anything is persisted.
+  const write = await postConfig(port, { enabled: false, injectSettingsPanel: false }, { Host: foreign });
+  assert.equal(write.status, 403);
+  assert.equal(fs.existsSync(cfgPath), false, 'config was written for a foreign Host');
+
+  // Shapes a browser never sends as Host are refused too: user-info tricks, paths, look-alike names.
+  for (const host of [
+    `127.0.0.1@attacker.example:${port}`,
+    `attacker.example@127.0.0.1:${port}`,
+    `127.0.0.1.attacker.example:${port}`,
+    `localhost.attacker.example:${port}`,
+    `notlocalhost:${port}`,
+    `127.0.0.1:${port}/x`
+  ]) {
+    const res = await rawRequest(port, { headers: { Host: host } });
+    assert.equal(res.status, 403, `Host: ${JSON.stringify(host)}`);
+    assert.equal(res.text.includes(TOKEN), false);
+  }
+});
+
+test('a request with a missing or empty Host header is refused', async (t) => {
+  const { port } = await startStudio(t);
+  const rawExchange = (requestText) =>
+    new Promise((resolve, reject) => {
+      const socket = net.connect(port, '127.0.0.1', () => socket.write(requestText));
+      let text = '';
+      socket.setEncoding('utf8');
+      socket.on('data', (chunk) => {
+        text += chunk;
+      });
+      socket.on('end', () => resolve(text));
+      socket.on('error', reject);
+    });
+
+  // HTTP/1.0 is the only way to omit Host (node itself answers 400 to HTTP/1.1 without one).
+  for (const requestText of ['GET / HTTP/1.0\r\n\r\n', 'GET / HTTP/1.1\r\nHost:\r\nConnection: close\r\n\r\n']) {
+    const reply = await rawExchange(requestText);
+    assert.match(reply, /^HTTP\/1\.1 403 /, JSON.stringify(requestText));
+    assert.equal(reply.includes(TOKEN), false);
+  }
+});
+
+test('loopback Host names keep working whatever port they carry', async (t) => {
+  const { port } = await startStudio(t);
+  // Hostname only: Antigravity proxies plugin://<authority> to http://localhost|127.0.0.1:<port>,
+  // and a forwarded port must not lock the Studio out.
+  for (const host of [
+    `127.0.0.1:${port}`,
+    `localhost:${port}`,
+    `LOCALHOST:${port}`,
+    `[::1]:${port}`,
+    `studio.localhost:${port}`,
+    'localhost',
+    '127.0.0.1:1'
+  ]) {
+    const page = await rawRequest(port, { headers: { Host: host } });
+    assert.equal(page.status, 200, `GET / with Host ${host}`);
+    assert.ok(page.text.includes(`content="${TOKEN}"`));
+  }
+});
+
+test('a write carrying a foreign Origin is refused even with a loopback Host and a valid token', async (t) => {
+  const { port, cfgPath } = await startStudio(t);
+
+  for (const origin of [
+    'http://attacker.example',
+    `http://attacker.example:${port}`,
+    'https://localhost.attacker.example',
+    'null',
+    'file://',
+    'chrome-extension://abcdefghijklmnop'
+  ]) {
+    const res = await postConfig(port, { enabled: false }, { Origin: origin });
+    assert.equal(res.status, 403, `Origin: ${origin}`);
+    assert.equal(fs.existsSync(cfgPath), false, `config was written for Origin ${origin}`);
+  }
+
+  // Same-origin browser writes, Antigravity's plugin:// frame, and non-browser clients (no Origin) pass.
+  const allowed = [
+    `http://127.0.0.1:${port}`,
+    `http://localhost:${port}`,
+    `http://[::1]:${port}`,
+    `http://studio.localhost:${port}`,
+    `plugin://antigravity-holiday-frost--studio-${port}`,
+    undefined
+  ];
+  for (const [index, origin] of allowed.entries()) {
+    const snowDensity = 1 + (index + 1) / 10;
+    const res = await postConfig(port, { snowDensity }, origin === undefined ? {} : { Origin: origin });
+    assert.equal(res.status, 200, `Origin: ${origin}`);
+    assert.equal(JSON.parse(fs.readFileSync(cfgPath, 'utf8')).snowDensity, snowDensity);
   }
 });

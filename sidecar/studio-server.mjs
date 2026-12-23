@@ -5,6 +5,8 @@
  * Strictly adheres to the Antigravity managed Web-UI Sidecar contract:
  *   - Binds strictly to 127.0.0.1:<ANTIGRAVITY_SIDECAR_WEB_PORT> (or --port / 8791 standalone)
  *   - Protects mutating API endpoints using ANTIGRAVITY_SIDECAR_UI_TOKEN (constant-time compare)
+ *   - Answers only requests addressed to a loopback Host name (DNS-rebinding guard) and refuses writes
+ *     that carry a foreign Origin
  *   - Minimal stdout logging to prevent task-log write amplification
  */
 import crypto from 'node:crypto';
@@ -23,6 +25,47 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 const ENGINE_CORE_PATH = path.join(ROOT_DIR, 'src', 'engine-core.js');
 const LOOPBACK_HOST = '127.0.0.1';
 const DEFAULT_STANDALONE_PORT = 8791;
+
+const LOOPBACK_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '[::1]']);
+
+/**
+ * True for the names a browser resolves to this machine without asking DNS: 127.0.0.1, localhost,
+ * [::1] and anything under the reserved .localhost TLD. A DNS-rebinding page always arrives under the
+ * attacker's own hostname, so this is what tells it apart from the Studio's real users.
+ */
+function isLoopbackHostname(hostname) {
+  const name = String(hostname || '').toLowerCase().replace(/\.$/, '');
+  return LOOPBACK_HOSTNAMES.has(name) || name.endsWith('.localhost');
+}
+
+/**
+ * Host header check. Only the hostname is compared, never the port: Antigravity reaches the sidecar
+ * through its plugin:// proxy as http://localhost:<port> or http://127.0.0.1:<port>, and a forwarded or
+ * proxied port must not lock the Studio out. Anything that is not a bare `name[:port]` is refused.
+ */
+export function isTrustedHostHeader(value) {
+  if (typeof value !== 'string') return false;
+  const match = /^(\[[0-9a-f:.]+\]|[a-z0-9._-]+)(?::\d{1,5})?$/i.exec(value.trim());
+  return Boolean(match) && isLoopbackHostname(match[1]);
+}
+
+/**
+ * Origin header check for state-changing requests. No Origin (non-browser clients), a loopback http(s)
+ * origin (the Studio opened in a browser) and plugin://<authority> (the frame Antigravity embeds the
+ * sidecar page in) are accepted; every other origin, including the opaque "null", is refused.
+ */
+export function isTrustedOriginHeader(value) {
+  if (value === undefined) return true;
+  let origin;
+  try {
+    origin = new URL(String(value));
+  } catch {
+    return false;
+  }
+  if (origin.protocol === 'plugin:') return true;
+  if (origin.protocol === 'http:' || origin.protocol === 'https:') return isLoopbackHostname(origin.hostname);
+  return false;
+}
 
 function safeTokenEqual(expected, provided) {
   if (typeof expected !== 'string' || typeof provided !== 'string') return false;
@@ -523,6 +566,17 @@ export function createStudioServer({
       const url = new URL(req.url || '/', `http://${LOOPBACK_HOST}`);
       const pathname = url.pathname;
       const method = (req.method || 'GET').toUpperCase();
+
+      // DNS-rebinding guard: the page embeds the write token, so nothing at all is served to a request
+      // that was addressed to a non-loopback name.
+      if (!isTrustedHostHeader(req.headers.host)) {
+        sendJson(res, 403, { error: 'Forbidden: unexpected Host header' });
+        return;
+      }
+      if (method !== 'GET' && method !== 'HEAD' && !isTrustedOriginHeader(req.headers.origin)) {
+        sendJson(res, 403, { error: 'Forbidden: unexpected Origin header' });
+        return;
+      }
 
       if (method === 'GET' && pathname === '/') {
         const isSidebar = url.searchParams.get('view') === 'sidebar';
