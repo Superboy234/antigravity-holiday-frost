@@ -22,7 +22,18 @@
   if (!CORE) return;
 
   const STORAGE_KEY = 'ag_holiday_frost_userscript_v1';
+  const INSTANCE_KEY = '__AG_HOLIDAY_FROST_USERSCRIPT__';
   const THEMES = Object.keys(CORE.THEMES);
+
+  // A second copy of this script in the same page (installed twice, re-injected by the manager, pasted into
+  // the console) would put a second button and a second pair of layers on every composer. The newest copy
+  // takes over instead: it first asks the one that is running to clean up after itself.
+  const previous = window[INSTANCE_KEY];
+  if (previous && typeof previous.destroy === 'function') {
+    try {
+      previous.destroy();
+    } catch {}
+  }
 
   function loadConfig() {
     try {
@@ -133,6 +144,21 @@
   // attached, so the button stays around for Shift+Click to switch the effect back on.
   let fab = null;
 
+  const onFabEnter = () => {
+    fab.style.opacity = '1';
+  };
+  const onFabLeave = () => {
+    fab.style.opacity = '0.55';
+  };
+  const onFabClick = (evt) => {
+    if (evt.shiftKey) {
+      saveConfig({ enabled: !cfg.enabled });
+      return;
+    }
+    const nextIdx = (THEMES.indexOf(cfg.theme) + 1) % THEMES.length;
+    saveConfig({ theme: THEMES[nextIdx], enabled: true });
+  };
+
   function createFab() {
     const btn = document.createElement('button');
     btn.type = 'button';
@@ -155,20 +181,9 @@
       'opacity:0.55',
       'transition:opacity 150ms ease'
     ].join(';');
-    btn.addEventListener('mouseenter', () => {
-      btn.style.opacity = '1';
-    });
-    btn.addEventListener('mouseleave', () => {
-      btn.style.opacity = '0.55';
-    });
-    btn.addEventListener('click', (evt) => {
-      if (evt.shiftKey) {
-        saveConfig({ enabled: !cfg.enabled });
-        return;
-      }
-      const nextIdx = (THEMES.indexOf(cfg.theme) + 1) % THEMES.length;
-      saveConfig({ theme: THEMES[nextIdx], enabled: true });
-    });
+    btn.addEventListener('mouseenter', onFabEnter);
+    btn.addEventListener('mouseleave', onFabLeave);
+    btn.addEventListener('click', onFabClick);
     return btn;
   }
 
@@ -180,6 +195,15 @@
     if (!fab) fab = createFab();
     const body = document.body;
     if (body && fab.parentNode !== body) body.appendChild(fab);
+  }
+
+  function destroyFab() {
+    if (!fab) return;
+    fab.removeEventListener('mouseenter', onFabEnter);
+    fab.removeEventListener('mouseleave', onFabLeave);
+    fab.removeEventListener('click', onFabClick);
+    fab.remove();
+    fab = null;
   }
 
   // A chat page mutates its DOM many times per second while an answer streams in, mostly with text nodes.
@@ -203,14 +227,36 @@
   }
 
   function scheduleSync(mutations) {
-    if (syncTimer !== null || !hasElementMutation(mutations)) return;
+    if (disposed || syncTimer !== null || !hasElementMutation(mutations)) return;
     syncTimer = window.setTimeout(() => {
       syncTimer = null;
       sync();
     }, SYNC_DEBOUNCE_MS);
   }
 
+  let observer = null;
+  let disposed = false;
+
+  const instance = {
+    destroy() {
+      if (disposed) return;
+      disposed = true;
+      if (observer) observer.disconnect();
+      if (syncTimer !== null) {
+        window.clearTimeout(syncTimer);
+        syncTimer = null;
+      }
+      for (const entry of attached.values()) {
+        entry.ctrl.destroy();
+      }
+      attached.clear();
+      destroyFab();
+      if (window[INSTANCE_KEY] === instance) delete window[INSTANCE_KEY];
+    }
+  };
+  window[INSTANCE_KEY] = instance;
+
   sync();
-  const observer = new MutationObserver(scheduleSync);
+  observer = new MutationObserver(scheduleSync);
   observer.observe(document.body, { childList: true, subtree: true });
 })();

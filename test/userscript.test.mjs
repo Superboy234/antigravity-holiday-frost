@@ -324,3 +324,65 @@ test("only a visible native overlay is yielded to, and only when nativeBehavior 
     });
   }
 });
+
+test('running the userscript again replaces the previous instance instead of stacking on it', (t) => {
+  const env = setup(t);
+  const composer = env.createComposer();
+  const settle = () => {
+    env.settle(SYNC_SETTLE_MS);
+    env.settle(SYNC_SETTLE_MS);
+  };
+
+  runUserscript(env);
+  settle();
+  const baseline = {
+    listeners: env.liveListeners(),
+    observers: env.activeObservers().length,
+    canvases: env.document.querySelectorAll('canvas').length
+  };
+
+  // Installed twice, re-injected by the manager, or pasted into the console again.
+  for (let i = 0; i < 3; i++) {
+    runUserscript(env);
+    settle();
+  }
+
+  assert.equal(floatingButtons(env).length, 1, 'still one floating button');
+  assert.deepEqual(layerState(composer), VISIBLE, 'still one frost and one snow layer');
+  assert.equal(env.document.querySelectorAll('canvas').length, baseline.canvases);
+  assert.equal(env.liveListeners(), baseline.listeners, 'listeners do not pile up');
+  assert.equal(env.activeObservers().length, baseline.observers, 'observers do not pile up');
+
+  // Only the newest instance reacts to the button.
+  floatingButtons(env)[0].dispatchEvent({ type: 'click', shiftKey: false });
+  assert.equal(storedConfig().theme, THEME_IDS[1], 'one click advances the theme by exactly one');
+});
+
+test('destroying the userscript instance releases every node, listener, observer and timer', (t) => {
+  const env = setup(t);
+  const composer = env.createComposer();
+  runUserscript(env);
+  env.settle(SYNC_SETTLE_MS);
+
+  const instance = env.window.__AG_HOLIDAY_FROST_USERSCRIPT__;
+  assert.equal(typeof instance?.destroy, 'function', 'the running instance is reachable for a later copy');
+
+  env.document.body.appendChild(env.document.createElement('div')); // arms the rescan timer
+  env.flushMutations();
+  instance.destroy();
+
+  assert.equal(floatingButtons(env).length, 0);
+  assert.deepEqual(layerState(composer), NONE);
+  assert.equal(composer.outer.style.position, '', 'inline styles are restored');
+  assert.equal(env.liveListeners(), 0);
+  assert.equal(env.activeObservers().length, 0);
+  assert.deepEqual(env.pending(), { raf: 0, timeouts: 0, intervals: 0 });
+  assert.equal(env.window.__AG_HOLIDAY_FROST_USERSCRIPT__, undefined);
+
+  // A destroyed instance stays inert, and destroying twice is harmless.
+  const later = env.createComposer();
+  env.settle(SYNC_SETTLE_MS);
+  instance.destroy();
+  assert.deepEqual(layerState(later), NONE);
+  assert.equal(floatingButtons(env).length, 0);
+});
