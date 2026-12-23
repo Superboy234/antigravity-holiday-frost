@@ -1154,13 +1154,16 @@
   // ============================================================================
   const MAX_FLAKE_POOL = 72;
   const RIDGE_MOUND_EXTRA_PX = 2.4;
+  // Falling circles are filled in batches of similar opacity. 16 levels keep the painted opacity within
+  // 1/32 of the exact per-flake value the official effect uses, so the fade in and out stays smooth.
+  const FLAKE_ALPHA_LEVELS = 16;
 
   class SnowRidgeSimulation {
     constructor(seed = 42) {
       this._rng = createRng(seed);
       this._flakes = [];
       this._puffs = [];
-      this._flakeBuckets = [[], [], [], []];
+      this._flakeBuckets = Array.from({ length: FLAKE_ALPHA_LEVELS }, () => []);
       this._canvasW = 0;
       this._canvasH = 0;
       this._deck = { x: 0, y: 0, width: 0, cornerRadiusPx: 20 };
@@ -1487,7 +1490,7 @@
           ctx.fillStyle = `rgb(${palette.flakeRgb})`;
         }
         if (canBatchCircles) {
-          for (let b = 0; b < 4; b++) this._flakeBuckets[b].length = 0;
+          for (let b = 0; b < FLAKE_ALPHA_LEVELS; b++) this._flakeBuckets[b].length = 0;
         }
 
         for (let i = 0; i < activeCount; i++) {
@@ -1532,7 +1535,7 @@
           const alpha = fl.alpha * palette.flakeAlphaScale * fadeTop * fadeBottom;
           if (alpha > 0.01) {
             if (canBatchCircles) {
-              const bi = Math.min(3, Math.floor(clamp01(alpha) * 4));
+              const bi = Math.min(FLAKE_ALPHA_LEVELS - 1, Math.floor(clamp01(alpha) * FLAKE_ALPHA_LEVELS));
               this._flakeBuckets[bi].push(fl);
             } else {
               if (gradient) {
@@ -1546,13 +1549,13 @@
           }
         }
 
-        // Batched circle draw: collapses up to 72 draw calls into at most 4
+        // Batched circle draw: one fill per opacity level in use instead of one per flake
         if (canBatchCircles) {
           const rMul = particleShape === 'ember' ? this._particleScale * 1.35 : this._particleScale;
-          for (let b = 0; b < 4; b++) {
+          for (let b = 0; b < FLAKE_ALPHA_LEVELS; b++) {
             const list = this._flakeBuckets[b];
             if (list.length === 0) continue;
-            ctx.globalAlpha = (b + 0.5) / 4;
+            ctx.globalAlpha = (b + 0.5) / FLAKE_ALPHA_LEVELS;
             ctx.beginPath();
             for (let j = 0; j < list.length; j++) {
               const fl = list[j];
@@ -2082,7 +2085,8 @@
         }
         if (!snowRaf) snowRaf = window.requestAnimationFrame(stepSnow);
       } else if (!snowRaf && snowTimer === null) {
-        // Ultra-light ~14.5fps ambient snow cadence; ramps instantaneously to 60fps during puffs
+        // Ambient snow cadence, the same as the official effect: a ~70 ms timer followed by an animation
+        // frame, i.e. 12 fps on a 60 Hz display. Ramps to the display rate while puffs are in flight.
         snowTimer = window.setTimeout(() => {
           snowTimer = null;
           if (isAnimatingAllowed() && config.enabled && config.snowEnabled) {

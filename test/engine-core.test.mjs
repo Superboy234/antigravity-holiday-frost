@@ -189,7 +189,40 @@ test('custom RGB, animated rainbow gradient, all corner styles/layouts, and all 
   }
 });
 
-test('v1.6.0 perf: 4-bucket flake batching keeps fill draw calls <= 5 and FrostCrystalRenderer LRU bounded to 8', () => {
+test('batched flakes fade smoothly: the painted opacity stays within 1/32 of each flake\'s own', () => {
+  const sim = new CORE.SnowRidgeSimulation(7);
+  const deckY = 96;
+  sim.resize(632, 124, { x: 16, y: deckY, width: 600, cornerRadiusPx: 20 });
+  sim.setSnowpack(1.0, { snap: true });
+  const { palette } = CORE.resolveThemeBundle('winter-frost', 'dark');
+  const ctx = createMockCanvasContext();
+  const clamp01 = (v) => Math.min(1, Math.max(0, v));
+  const levels = new Set();
+  let arcs = [];
+  let drawn = 0;
+  let worst = 0;
+  ctx.beginPath = () => {
+    arcs = [];
+  };
+  ctx.arc = (x, y) => arcs.push(y);
+  ctx.fill = () => {
+    if (arcs.length) levels.add(ctx.globalAlpha);
+    for (const y of arcs) {
+      const flake = sim._flakes.find((f) => f.y === y);
+      if (!flake) continue;
+      const fadeTop = clamp01(y / 22);
+      const fadeBottom = y > deckY + 4 ? clamp01(1 - (y - (deckY + 4)) / 18) : 1;
+      worst = Math.max(worst, Math.abs(ctx.globalAlpha - clamp01(flake.alpha * palette.flakeAlphaScale * fadeTop * fadeBottom)));
+      drawn++;
+    }
+  };
+  for (let i = 0; i < 400; i++) sim.stepAndDraw(ctx, i / 12, 0.05, palette, 'flake', { ridgeStyle: 'none', gradient: null });
+  assert.ok(drawn > 5000, `flakes were measured (${drawn})`);
+  assert.ok(worst <= 1 / 32 + 1e-9, `largest opacity error ${worst.toFixed(3)}`);
+  assert.ok(levels.size > 8, `${levels.size} opacity levels in use`);
+});
+
+test('v1.6.0 perf: flake batching keeps fill draw calls bounded and FrostCrystalRenderer LRU bounded to 8', () => {
   const sim = new CORE.SnowRidgeSimulation(123);
   sim.resize(632, 124, { x: 16, y: 96, width: 600, cornerRadiusPx: 20 });
   sim.setSnowpack(1.0, { snap: true }); // spawns full 44 flakes
@@ -199,8 +232,8 @@ test('v1.6.0 perf: 4-bucket flake batching keeps fill draw calls <= 5 and FrostC
 
   assert.ok(ctx.counts.arc >= 30, `Expected >= 30 active flakes drawn, got ${ctx.counts.arc}`);
   assert.ok(
-    ctx.counts.fill <= 5,
-    `Expected batched 4-bucket flake fills + 1 ridge fill <= 5, got ${ctx.counts.fill}`
+    ctx.counts.fill <= 17 && ctx.counts.fill < ctx.counts.arc / 2,
+    `Expected at most 16 batched flake fills + 1 ridge fill, got ${ctx.counts.fill} for ${ctx.counts.arc} flakes`
   );
 
   // Verify LRU cache bound <= 8 and lazy geometry skipping unused stars for frost-ferns
