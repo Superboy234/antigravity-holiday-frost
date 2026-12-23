@@ -440,6 +440,37 @@ test('a value the server refuses is reported and the control returns to what is 
   assert.ok(active[0].innerHTML.includes('Aurora Borealis'), 'the page keeps showing a theme that was not saved');
 });
 
+test('Enter that confirms an input method candidate does not send the preview text', async (t) => {
+  const page = await bootPage(t);
+  const input = page.getEl('demoInput');
+  input.value = 'ㄋㄧˇ你好';
+  input.fire('keydown', { key: 'Enter', isComposing: true });
+  input.fire('keydown', { key: 'Enter', keyCode: 229 });
+  assert.equal(input.value, 'ㄋㄧˇ你好');
+  input.fire('keydown', { key: 'Enter' });
+  assert.equal(input.value, '');
+});
+
+/** What the theme cards of the in-app settings tab save besides the theme itself. */
+const themeLook = (cornerStyle) => ({
+  customColorEnabled: false,
+  cornerStyle,
+  particleShape: 'auto',
+  ridgeStyle: 'snow-ridge'
+});
+
+test('picking a theme brings its whole look, not only its id', async (t) => {
+  const page = await bootPage(t);
+  writeConfig({ customColorEnabled: true, primaryColor: '#ff0000', cornerStyle: 'minimal-rim' }, page.cfgPath);
+  page.window.fire('focus');
+  await page.settle();
+  page.themeButtons().find((btn) => btn.innerHTML.includes('Halloween')).fire('click');
+  await page.flush();
+  const saved = readConfig(page.cfgPath);
+  assert.equal(saved.cornerStyle, 'soft-glow', 'the corners belonging to the theme');
+  assert.equal(saved.customColorEnabled, false, 'custom colours no longer cover the theme');
+});
+
 test('picking a theme sets nativeBehavior by the rule of the in-app settings tab', async (t) => {
   const page = await bootPage(t);
   assert.equal(readConfig(page.cfgPath).nativeBehavior, 'yield');
@@ -449,13 +480,20 @@ test('picking a theme sets nativeBehavior by the rule of the in-app settings tab
   // picked here would be previewed and saved but never appear in the composer.
   button('Aurora Borealis').fire('click');
   await page.flush();
-  assert.deepEqual(page.posts, [{ theme: 'aurora-ice', enabled: true, nativeBehavior: 'replace' }]);
+  assert.deepEqual(page.posts, [
+    { theme: 'aurora-ice', enabled: true, nativeBehavior: 'replace', ...themeLook('frost-ferns') }
+  ]);
   assert.equal(readConfig(page.cfgPath).nativeBehavior, 'replace');
 
   const official = Object.values(THEME_CATALOG).find((theme) => theme.source === 'official');
   button(official.label).fire('click');
   await page.flush();
-  assert.deepEqual(page.posts.at(-1), { theme: official.id, enabled: true, nativeBehavior: 'yield' });
+  assert.deepEqual(page.posts.at(-1), {
+    theme: official.id,
+    enabled: true,
+    nativeBehavior: 'yield',
+    ...themeLook('frost-ferns')
+  });
 
   // Clicking the theme that is already active changes no theme, so the strategy chosen in the settings
   // tab (yield with a custom theme is a valid explicit choice) stays as it is.

@@ -552,6 +552,7 @@ function renderStudioHtml({ csrfToken, isSidebar }) {
 
       demoInput.addEventListener('input', updateCharStat);
       demoInput.addEventListener('keydown', (e) => {
+        if (e.isComposing || e.keyCode === 229) return; // this Enter confirms an input method candidate
         if (e.key === 'Enter' && !e.shiftKey) {
           e.preventDefault();
           demoInput.value = '';
@@ -596,7 +597,14 @@ function renderStudioHtml({ csrfToken, isSidebar }) {
             const patch = { theme: t.id, enabled: true };
             // Same rule as the theme cards of the in-app settings tab: under 'yield' the app's own effect
             // hides the plugin for the whole official window, so a custom theme needs 'replace' to be seen.
-            if (cfg.theme !== t.id) patch.nativeBehavior = t.source === 'official' ? 'yield' : 'replace';
+            // The rest of the look belongs to the theme too; old custom colours would cover it completely.
+            if (cfg.theme !== t.id) {
+              patch.nativeBehavior = t.source === 'official' ? 'yield' : 'replace';
+              patch.customColorEnabled = false;
+              patch.cornerStyle = CORE.THEMES[t.id].cornerStyle || 'frost-ferns';
+              patch.particleShape = 'auto';
+              patch.ridgeStyle = 'snow-ridge';
+            }
             updateField(patch);
           });
           grid.appendChild(btn);
