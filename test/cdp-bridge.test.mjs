@@ -794,3 +794,17 @@ test('a binding call from a frame embedded in the app is ignored, the main frame
   page.bindingCalled('__agHolidayFrostSaveConfig', { snowDensity: 0.5 }, 2);
   assert.equal(density(), 0.5, 'a context nothing is known about is not refused');
 });
+
+test('a window that missed a hot reload gets it with the next poll, although its old runtime is alive', async (t) => {
+  const page = new FakePage('A');
+  const { bridge } = setupBridge(t, [page]);
+  await bridge.syncTargets();
+  page.cdpError = (msg) => (isBundle(msg) ? 'Internal error' : null);
+  assert.equal(await bridge.hotReloadAll('source-change'), 0);
+  assert.equal(page.runtime.meta.hotReloadCount, 0, 'still the previous runtime');
+
+  page.cdpError = null;
+  assert.equal(await bridge.syncTargets(), 1);
+  assert.equal(page.runtime.meta.hotReloadCount, 1);
+  assert.equal(await bridge.syncTargets(), 0, 'and only once');
+});

@@ -131,6 +131,7 @@ export class CdpTargetSession {
     this.port = null;
     this.portTrust = null;
     this.injectedAt = null; // ISO time of the last successful boot in this window
+    this.outdated = false; // the latest injection failed: a runtime that is still alive is an older one
     this._onSaveConfig = onSaveConfig;
     this._onAction = onAction;
     this._onClosed = onClosed;
@@ -588,10 +589,12 @@ export function createCdpBridge({
         const injectedAt = new Date().toISOString();
         await sess.inject(buildInjectedBundle(currentConfig, { ...bootMeta, injectedAt }));
         sess.injectedAt = injectedAt;
+        sess.outdated = false;
         lastInjectedAt = injectedAt;
       } catch (err) {
         // Dropped on purpose meanwhile (navigated away, bridge stopped): not a failure
         if (stopped || sess.revoked) return false;
+        sess.outdated = true;
         noteFailure({ targetId: sess.targetId, url }, err);
         if (err instanceof CdpForeignPageError) dropSession(sess);
         return false;
@@ -649,7 +652,8 @@ export function createCdpBridge({
   /**
    * Health check that rides on the target poll (no timer of its own): one by-value `typeof` per attached
    * window that discovery still lists as eligible. A window whose runtime is gone (DOM-ready event
-   * missed, earlier boot threw) gets the bundle again, so it heals within one poll.
+   * missed, earlier boot threw) gets the bundle again, so it heals within one poll. So does a window whose
+   * last hot reload did not get through: its runtime is alive, but it is the previous one.
    */
   async function repairAttachedSessions(targets) {
     const due = [];
@@ -663,7 +667,7 @@ export function createCdpBridge({
     let repaired = 0;
     for (let i = 0; i < due.length; i++) {
       if (stopped) break;
-      if (verdicts[i] !== 'missing') continue;
+      if (verdicts[i] === 'unknown' || (verdicts[i] === 'alive' && !due[i].outdated)) continue;
       if (await injectSession(due[i])) repaired++;
     }
     if (repaired > 0) {
