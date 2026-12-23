@@ -158,7 +158,35 @@
     if (body && fab.parentNode !== body) body.appendChild(fab);
   }
 
+  // A chat page mutates its DOM many times per second while an answer streams in, mostly with text nodes.
+  // A composer can only appear, disappear or change when elements are added or removed, so only those
+  // batches schedule a rescan, and a burst of them is coalesced into one (same policy as the in-app runtime).
+  const SYNC_DEBOUNCE_MS = 350;
+  let syncTimer = null;
+
+  function hasElementMutation(mutations) {
+    for (let i = 0; i < mutations.length; i++) {
+      const added = mutations[i].addedNodes;
+      for (let j = 0; j < added.length; j++) {
+        if (added[j].nodeType === 1) return true;
+      }
+      const removed = mutations[i].removedNodes;
+      for (let j = 0; j < removed.length; j++) {
+        if (removed[j].nodeType === 1) return true;
+      }
+    }
+    return false;
+  }
+
+  function scheduleSync(mutations) {
+    if (syncTimer !== null || !hasElementMutation(mutations)) return;
+    syncTimer = window.setTimeout(() => {
+      syncTimer = null;
+      sync();
+    }, SYNC_DEBOUNCE_MS);
+  }
+
   sync();
-  const observer = new MutationObserver(() => sync());
+  const observer = new MutationObserver(scheduleSync);
   observer.observe(document.body, { childList: true, subtree: true });
 })();

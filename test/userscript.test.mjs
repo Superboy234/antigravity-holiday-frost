@@ -7,7 +7,8 @@ import {
   SYNC_SETTLE_MS,
   runUserscript,
   floatingButtons,
-  layerState
+  layerState,
+  countRescans
 } from '../test-support/userscript-harness.mjs';
 import '../src/engine-core.js';
 
@@ -130,4 +131,65 @@ test('a disabled effect keeps its controller and the button, so Shift+click re-e
   env.settle(SYNC_SETTLE_MS);
   assert.deepEqual(layerState(composer), NONE);
   assert.equal(floatingButtons(env).length, 0);
+});
+
+test('streamed text never triggers a rescan; element mutations are coalesced into one debounced rescan', (t) => {
+  const env = setup(t);
+  const transcript = env.document.createElement('div');
+  const message = env.document.createElement('p');
+  transcript.appendChild(message);
+  env.document.body.appendChild(transcript);
+
+  runUserscript(env);
+  const rescans = countRescans(env);
+
+  // An answer streams in token by token: 100 separate mutation batches that only add text nodes.
+  for (let i = 0; i < 100; i++) {
+    message.appendChild(env.document.createTextNode(`token ${i} `));
+    env.flushMutations();
+  }
+  env.settle(1000);
+  assert.equal(rescans.passes, 0, 'text-only mutation batches must not rescan the document');
+
+  // One batch that adds an element: nothing synchronously, exactly one rescan once the debounce elapses.
+  transcript.appendChild(env.document.createElement('p'));
+  env.flushMutations();
+  assert.equal(rescans.passes, 0, 'the rescan is deferred, not run inside the observer callback');
+  env.settle(SYNC_SETTLE_MS);
+  assert.equal(rescans.passes, 1, 'one element mutation batch leads to exactly one rescan');
+
+  // 100 element batches (adds and removes) inside one debounce window still cost a single rescan.
+  for (let i = 0; i < 100; i++) {
+    const node = env.document.createElement('p');
+    transcript.appendChild(node);
+    env.flushMutations();
+    if (i % 2) {
+      node.remove();
+      env.flushMutations();
+    }
+    env.advance(2);
+  }
+  assert.equal(rescans.passes, 1, 'no rescan while the burst is still inside the debounce window');
+  env.settle(SYNC_SETTLE_MS);
+  assert.equal(rescans.passes, 2, 'the whole burst is coalesced into one rescan');
+
+  env.settle(5000);
+  assert.equal(rescans.passes, 2, 'a quiet page is never rescanned');
+  assert.deepEqual(env.pending(), { raf: 0, timeouts: 0, intervals: 0 }, 'and no timer is left pending');
+});
+
+test('a removal-only mutation still triggers the debounced rescan that releases the composer', (t) => {
+  const env = setup(t);
+  const composer = env.createComposer();
+  runUserscript(env);
+  env.settle(SYNC_SETTLE_MS);
+  assert.deepEqual(layerState(composer), VISIBLE);
+  const rescans = countRescans(env);
+
+  composer.outer.remove();
+  env.flushMutations();
+  assert.equal(rescans.passes, 0);
+  env.settle(SYNC_SETTLE_MS);
+  assert.equal(rescans.passes, 1);
+  assert.deepEqual(layerState(composer), NONE, 'the controller of the removed composer is destroyed');
 });
