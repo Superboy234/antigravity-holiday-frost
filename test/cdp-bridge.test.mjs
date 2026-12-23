@@ -937,3 +937,108 @@ test('a window that missed a hot reload gets it with the next poll, although its
   assert.equal(page.runtime.meta.hotReloadCount, 1);
   assert.equal(await bridge.syncTargets(), 0, 'and only once');
 });
+
+// --- settings that must survive a bad moment -------------------------------------------------------------
+
+/** While `state.on`, reading the config fails the way it does when another program holds it exclusively. */
+function lockConfig(t, configPath) {
+  const state = { on: true };
+  const real = fs.readFileSync;
+  t.mock.method(fs, 'readFileSync', (file, ...rest) => {
+    if (state.on && file === configPath) throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
+    return real(file, ...rest);
+  });
+  return state;
+}
+
+test('a refused binding is asked for again with the next injection', async (t) => {
+  for (const refusedName of ['__agHolidayFrostSaveConfig', '__agHolidayFrostAction']) {
+    const page = new FakePage('A');
+    const granted = new Set();
+    let refusals = 1;
+    page.cdpError = (msg) => {
+      if (msg.method !== 'Runtime.addBinding') return null;
+      if (msg.params.name === refusedName && refusals-- > 0) return 'Inspected target navigated or closed';
+      granted.add(msg.params.name);
+      return null;
+    };
+    const { bridge } = setupBridge(t, [page]);
+    await bridge.syncTargets();
+    await bridge.syncTargets();
+    assert.deepEqual([...granted].sort(), ['__agHolidayFrostAction', '__agHolidayFrostSaveConfig'], refusedName);
+    assert.notEqual(page.runtime, null);
+
+    page.url = 'https://example.com/'; // letting go still takes both back
+    page.reload();
+    await waitFor(() => page.methods().filter((m) => m === 'Runtime.removeBinding').length === 2, 'bindings removed');
+  }
+});
+
+test('a daemon that stood by starts with the settings that are on disk by then', async (t) => {
+  const page = new FakePage('A');
+  const { bridge, configPath } = setupBridge(t, [page], { config: { theme: 'winter-frost', snowDensity: 0.5 } });
+  writeConfig({ theme: 'aurora-ice', snowDensity: 1.4 }, configPath); // by the daemon that was running meanwhile
+  bridge.start();
+  await waitFor(() => page.runtime !== null, 'attached');
+  assert.deepEqual([page.runtime.config.theme, page.runtime.config.snowDensity], ['aurora-ice', 1.4]);
+});
+
+test('a config file that is locked at the start is waited for, not taken for defaults', async (t) => {
+  const page = new FakePage('A');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-hf-bridge-lock-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const configPath = path.join(dir, 'holiday-frost.json');
+  writeConfig({ theme: 'aurora-ice', snowDensity: 1.4 }, configPath);
+  const lock = lockConfig(t, configPath);
+  const { bridge } = setupBridge(t, [page], { configPath, configRetryMs: 20 });
+  bridge.start();
+  await waitFor(() => /EBUSY/.test(bridge.getStatus().lastError?.message), 'the reason is reported');
+  await sleep(60);
+  assert.equal(page.bundles.length, 0, 'no window may show, and later save, settings nobody has read');
+  lock.on = false;
+  await waitFor(() => page.runtime !== null, 'attached once the file can be read', 4000);
+  assert.deepEqual([page.runtime.config.theme, page.runtime.config.snowDensity], ['aurora-ice', 1.4]);
+});
+
+test('a config change that is locked when the watcher looks is applied after the lock is gone', async (t) => {
+  const page = new FakePage('A');
+  const { bridge, configPath } = setupBridge(t, [page], { config: { snowDensity: 0.9 }, configRetryMs: 20 });
+  bridge.start();
+  await waitFor(() => page.runtime !== null, 'attached');
+  const lock = lockConfig(t, configPath);
+  fs.writeFileSync(configPath, '{"snowDensity": 0.4}', 'utf8');
+  await waitFor(() => /EBUSY/.test(bridge.getStatus().lastError?.message), 'the watcher met the lock', 6000);
+  assert.equal(page.runtime.config.snowDensity, 0.9);
+  lock.on = false; // nothing touches the file again
+  await waitFor(() => page.runtime.config.snowDensity === 0.4, 'the change is applied', 2000);
+});
+
+test('a save that cannot be written is reported and written later, without undoing other changes', async (t) => {
+  const page = new FakePage('A');
+  const { bridge, configPath, state } = setupBridge(t, [page], {
+    config: { snowDensity: 0.9, theme: 'winter-frost' },
+    saveRetryMs: 30
+  });
+  await bridge.syncTargets();
+  const lock = lockConfig(t, configPath);
+  page.bindingCalled('__agHolidayFrostSaveConfig', { ...page.runtime.config, snowDensity: 0.4 });
+  assert.match(bridge.getStatus().lastError?.message ?? '', /could not be saved.*EBUSY/);
+  assert.ok(state.logs.some((line) => /could not be saved/.test(line)));
+
+  lock.on = false;
+  writeConfig({ theme: 'aurora-ice' }, configPath); // the Studio, before the retry
+  await waitFor(() => readConfig(configPath).snowDensity === 0.4, 'the retry wrote the change');
+  assert.equal(readConfig(configPath).theme, 'aurora-ice', 'only what was changed in the app is written again');
+});
+
+test('the back-off holds in a window that changed its address without loading a page', async (t) => {
+  const page = new FakePage('A');
+  const { bridge } = setupBridge(t, [page]);
+  await bridge.syncTargets();
+  page.url = 'http://127.0.0.1:41234/c/42'; // history.pushState: only the target list shows it
+  page.runtime = null;
+  page.bundleFailuresLeft = 99;
+  const before = page.bundles.length;
+  for (let i = 0; i < 8; i++) await bridge.syncTargets();
+  assert.equal(page.bundles.length - before, 4, 'polls 1, 2, 4 and 8 instead of every one');
+});

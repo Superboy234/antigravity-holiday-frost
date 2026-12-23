@@ -14,7 +14,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readConfig, writeConfig, resolveConfigPath, getConfigMtimeSignature } from '../src/config-store.mjs';
+import { readConfigDetailed, writeConfig, resolveConfigPath, getConfigMtimeSignature } from '../src/config-store.mjs';
 import { probeActiveTargets, isEligibleAntigravityTarget, isAllowedTargetUrl } from './cdp-discovery.mjs';
 import { getLocalBuildInfo, checkForUpdates, applyUpdate } from './updater.mjs';
 
@@ -144,7 +144,8 @@ export class CdpTargetSession {
     this._pending = new Map();
     this._closed = false;
     this._domainsEnabled = false;
-    this._bindingsAdded = false;
+    this._bindingsRequested = false; // some may exist: revoke() has to remove them
+    this._bindingsReady = false; // the browser confirmed all of them
     this.revoked = false;
     this._documentSeq = 0; // counts main-frame navigations
     this._mainFrameId = null;
@@ -340,9 +341,12 @@ export class CdpTargetSession {
       this._domainsEnabled = true;
     }
     if (!this.hostVerified) await this._verifyHost();
-    if (!this._bindingsAdded) {
-      this._bindingsAdded = true; // set first: a half-done pair must be removed as well
+    if (!this._bindingsReady) {
+      // Without them the page looks fine and silently saves nothing, so a failed round is repeated with the
+      // next injection. Asking twice for the same name is harmless.
+      this._bindingsRequested = true;
       for (const name of BINDING_NAMES) await this.send('Runtime.addBinding', { name });
+      this._bindingsReady = true;
     }
   }
 
@@ -402,7 +406,7 @@ export class CdpTargetSession {
   async revoke() {
     this.revoked = true;
     this.hostVerified = false;
-    if (this._bindingsAdded) {
+    if (this._bindingsRequested) {
       await Promise.allSettled(BINDING_NAMES.map((name) => this.send('Runtime.removeBinding', { name }, 1500)));
     }
     this.close();
@@ -453,6 +457,8 @@ export function createCdpBridge({
   idleRetryMinMs = 3000,
   idleRetryMaxMs = 12000,
   fallbackPollConfigMs = 5000,
+  configRetryMs = 500, // first pause before a locked config file is read again; doubles up to 30 s
+  saveRetryMs = 2500, // longer than the cool-down of writeConfig(), which gives up at once until then
   onRestartRequested = null,
   onStatus = null, // called with a status snapshot whenever it changed between start() and stop()
   logger = null,
@@ -465,8 +471,17 @@ export function createCdpBridge({
 } = {}) {
   const HEALTH_PROBE_TIMEOUT_MS = 2500;
   const MAX_INJECT_SKIP_POLLS = 20;
-  let currentConfig = readConfig(configPath);
+  const MAX_SAVE_RETRIES = 5;
   let lastConfigSig = getConfigMtimeSignature(configPath);
+  const initialConfig = readConfigDetailed(configPath);
+  let currentConfig = initialConfig.config;
+  // False while the file exists but nobody could read it yet: currentConfig is only the defaults then, and a
+  // window that got them would write them over the user's settings with its next save.
+  let configKnown = initialConfig.status !== 'unreadable';
+  let configReadFailures = 0; // in a row
+  let configRetryTimer = null;
+  let unwritten = null; // { patch }: settings from a window that are not on disk yet
+  let saveRetryTimer = null;
   let lastSourceSig = getSourceBundleSignature();
   let activePort = null;
   let activeSource = null;
@@ -660,7 +675,8 @@ export function createCdpBridge({
     for (const target of targets) {
       const sess = sessions.get(target.id);
       if (!sess) continue;
-      if (isDue(target)) due.push(sess);
+      // Not target.url: after history.pushState it differs from the address the failures were noted under
+      if (isDue({ id: target.id, url: sess.url })) due.push(sess);
     }
     if (due.length === 0) return 0;
     const verdicts = await Promise.all(due.map(probeRuntime));
@@ -738,16 +754,48 @@ export function createCdpBridge({
     }
   }
 
-  /** Load the config file into currentConfig; an unreadable one keeps the last good settings. */
+  /**
+   * Load the config file into currentConfig; a damaged or locked one keeps the last good settings. Damaged
+   * content is looked at again when the file changes. A lock leaves no trace when it ends, so that file is
+   * read again after a pause.
+   */
   function reloadConfig() {
-    lastConfigSig = getConfigMtimeSignature(configPath);
-    if (isConfigFileUnreadable(configPath)) {
-      recordError(new Error(`Config file is not valid JSON, keeping the last good settings: ${path.basename(configPath)}`));
+    const signature = getConfigMtimeSignature(configPath);
+    const { config, status, error } = readConfigDetailed(configPath);
+    if (status === 'unreadable') {
+      lastConfigSig = null;
+      if (configReadFailures === 0) {
+        recordError(new Error(`Config file cannot be read (${error?.code || 'error'}), will retry: ${path.basename(configPath)}`));
+        logger?.(`[holiday-frost] ${lastError.message}`);
+      }
+      scheduleConfigRetry(Math.min(30000, configRetryMs * 2 ** configReadFailures));
+      configReadFailures = Math.min(configReadFailures + 1, 10);
+      return false;
+    }
+    configReadFailures = 0;
+    lastConfigSig = signature;
+    const firstRead = !configKnown;
+    configKnown = true;
+    if (status === 'corrupt') {
+      const fallback = firstRead ? 'using the defaults' : 'keeping the last good settings';
+      if (firstRead) currentConfig = config;
+      recordError(new Error(`Config file is not valid JSON, ${fallback}: ${path.basename(configPath)}`));
       logger?.(`[holiday-frost] ${lastError.message}`);
       return false;
     }
-    currentConfig = readConfig(configPath);
+    currentConfig = config;
     return true;
+  }
+
+  function scheduleConfigRetry(delayMs) {
+    if (!started || stopped || configRetryTimer) return;
+    configRetryTimer = setTimeout(() => {
+      configRetryTimer = null;
+      const wasKnown = configKnown;
+      checkConfigChange();
+      if (!wasKnown && configKnown) scheduleNextTargetSync(0); // the windows were waiting for this
+    }, delayMs);
+    configRetryTimer.unref?.();
   }
 
   async function runHotReloadPass(reason) {
@@ -778,10 +826,36 @@ export function createCdpBridge({
       if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
       safeObj[k] = partialCfg[k];
     }
-    // writeConfig() merges onto the file; when that is unreadable, merge onto the last good settings
-    const base = isConfigFileUnreadable(configPath) ? currentConfig : null;
-    const saved = writeConfig(base ? { ...base, ...safeObj } : safeObj, configPath);
-    void broadcastConfig(saved, sourceTargetId);
+    persistFromRenderer(safeObj, sourceTargetId);
+  }
+
+  function persistFromRenderer(patch, sourceTargetId, attempts = 0) {
+    clearTimeout(saveRetryTimer);
+    saveRetryTimer = null;
+    const full = { ...unwritten?.patch, ...patch };
+    unwritten = null;
+    let saved;
+    try {
+      // writeConfig() merges onto the file; when that is unreadable, merge onto the last good settings
+      const base = isConfigFileUnreadable(configPath) ? currentConfig : null;
+      saved = writeConfig(base ? { ...base, ...full } : full, configPath);
+    } catch (err) {
+      if (attempts === 0) {
+        recordError(new Error(`Settings could not be saved (${err?.code || err?.message || 'error'}): ${path.basename(configPath)}`));
+        logger?.(`[holiday-frost] ${lastError.message}`);
+      }
+      if (attempts >= MAX_SAVE_RETRIES || stopped) return;
+      // Windows send their whole config. Keep what differs, so that the retry cannot undo a change that
+      // another program saves in the meantime.
+      const changed = Object.fromEntries(
+        Object.entries(full).filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(currentConfig[key]))
+      );
+      unwritten = { patch: changed };
+      saveRetryTimer = setTimeout(() => persistFromRenderer({}, sourceTargetId, attempts + 1), saveRetryMs);
+      saveRetryTimer.unref?.();
+      return;
+    }
+    void broadcastConfig(saved, attempts === 0 ? sourceTargetId : null);
   }
 
   async function handleActionFromRenderer(payload, sourceTargetId) {
@@ -880,6 +954,7 @@ export function createCdpBridge({
 
   async function syncTargets() {
     if (stopped || syncing) return 0;
+    if (!configKnown && !reloadConfig() && !configKnown) return 0;
     syncing = true;
     try {
       const probe = await probeTargets({ channel, explicitPort, allowDefaultPort });
@@ -1061,6 +1136,9 @@ export function createCdpBridge({
     publishStatus();
     idleRetryDelayMs = idleRetryMinMs;
     setupFileWatchers();
+    // The bridge may have been created long ago (a daemon standing by for another one)
+    configKnown = false;
+    reloadConfig();
     void syncTargets().then(() => {
       scheduleNextTargetSync();
     });
@@ -1084,6 +1162,10 @@ export function createCdpBridge({
       clearTimeout(sourceDebounceTimer);
       sourceDebounceTimer = null;
     }
+    clearTimeout(configRetryTimer);
+    configRetryTimer = null;
+    clearTimeout(saveRetryTimer);
+    saveRetryTimer = null;
     while (watchers.length > 0) {
       const w = watchers.pop();
       try {
