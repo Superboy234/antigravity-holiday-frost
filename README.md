@@ -1,9 +1,8 @@
 <div align="center">
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="./assets/banner-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="./assets/banner-light.svg">
-  <img alt="Antigravity Holiday Frost — Permanent Seasonal Touches Plugin" src="./assets/banner-dark.svg" width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/hero-dark.webp">
+  <img src="docs/media/hero-light.webp" width="100%" alt="Antigravity Holiday Frost：積著雪、角落結霜的空白訊息輸入框，提示文字的位置寫著「過了 1 月 1 日，霜還在。」，後面掛著一本撕頁日曆（深色版是 1 月 1 日，淺色版是大暑）">
 </picture>
 
 <br />
@@ -54,6 +53,13 @@
 - **零左側對話欄佔用**：安裝後不污染對話列表，只在系統設定側邊欄新增與 `Codex 主题`、`用量与分析` 像素級對齊的 **`節慶點綴`** 分頁。
 - **預設智慧退讓（`nativeBehavior: "yield"`）**：官方活動期間若原版特效開啟則自動退讓不重疊；1 月 1 日到期或新版移除時立即無縫接手。
 - **全管線極簡輕量**：雪花分桶批次繪製、霜層只在畫面真的會變時重繪、視窗失焦零動畫幀、設定與原始碼以 OS `fs.watch` 監聽而非輪詢。
+
+<div align="center">
+  <a href="docs/media/promo.mp4"><img src="docs/media/promo-preview.webp" width="100%" alt="動態預覽：日曆從 12 月 31 日撕到 1 月 1 日，雪停了一下又繼續下，再一路撕到大暑，輸入框上的霜和積雪都還在。點開的完整影片接著示範打字融霜（滿二十四個字（含標點）只剩 6%）與送出後霜結回來。"></a>
+  <p>點圖看完整影片（27 秒，有聲）。</p>
+</div>
+
+<sub>霜的位置、落雪與融霜速度由專案的 <code>src/engine-core.js</code> 計算，輸入框照 <code>demo/index.html</code> 重製（原本的提示文字在影片中省略，在主圖中換成標語）。為了近看，主圖與影片都放大了畫面、調濃了霜並補上更細的針葉，積雪、雪量、雪花大小、飄雪範圍與送出時的雪爆也加大；近景大雪花與雪爆為另外繪製，淺色主圖的雪改用白色。1 月 1 日雪停的那一下是剪接效果。Ctx 為示範數值。</sub>
 
 ---
 
