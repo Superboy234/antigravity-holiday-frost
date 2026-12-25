@@ -60,6 +60,16 @@
     ['none', '僅飄落（無堆積）']
   ]);
 
+  const HAT_POSITION_OPTIONS = Object.freeze([
+    ['left', '原版左上角'],
+    ['right', '右上角鏡像']
+  ]);
+
+  const HAT_COLOR_OPTIONS = Object.freeze([
+    ['classic', '經典深紅毛呢'],
+    ['theme', '跟隨主題 / 自訂漸層']
+  ]);
+
   let prevUiState = null;
   if (globalScope[RUNTIME_KEY] && typeof globalScope[RUNTIME_KEY].destroy === 'function') {
     try {
@@ -197,7 +207,7 @@
 
     const hideNative =
       config.enabled && config.nativeBehavior === 'replace'
-        ? '[data-testid="holiday-frost-overlay"],[data-testid="holiday-snow-overlay"]{display:none !important;}'
+        ? '[data-testid="holiday-hat-button"],[data-testid="holiday-frost-overlay"],[data-testid="holiday-snow-overlay"]{display:none !important;}'
         : '';
 
     const alignNativeSnowOnCodex =
@@ -378,7 +388,7 @@ ${alignNativeSnowOnCodex}
   position: relative;
   border-radius: 14px;
   border: 1px solid var(--hf-line);
-  padding: 78px 24px 20px;
+  padding: 84px 40px 20px;
   background: radial-gradient(circle at 50% 0%, rgba(59, 130, 246, 0.06), transparent 65%), var(--hf-surface);
   color: var(--hf-pv-fg);
   transition: background-color 180ms ease, color 180ms ease, border-color 180ms ease;
@@ -588,6 +598,10 @@ ${alignNativeSnowOnCodex}
   background: transparent;
   color: var(--hf-muted);
   user-select: none;
+}
+#${SETTINGS_PANE_ID} .ag-hf-archive-slot.ag-hf-slot-full {
+  grid-column: 1 / -1;
+  padding: 10px 15px;
 }
 #${SETTINGS_PANE_ID} .ag-hf-slot-icon {
   width: 28px;
@@ -1075,6 +1089,24 @@ ${alignNativeSnowOnCodex}
     return cs.display !== 'none' && cs.visibility !== 'hidden';
   }
 
+  function hasVisibleNativeHolidayHat(outerEl) {
+    if (!outerEl) return false;
+    const scopes = [outerEl, outerEl.parentElement].filter(Boolean);
+    for (let i = 0; i < scopes.length; i++) {
+      const buttons = scopes[i].querySelectorAll('[data-testid="holiday-hat-button"]');
+      for (let j = 0; j < buttons.length; j++) {
+        const btn = buttons[j];
+        if (btn.hasAttribute('data-ag-hf-role')) continue;
+        const cs = window.getComputedStyle(btn);
+        const opacity = Number.parseFloat(cs.opacity);
+        if (cs.display !== 'none' && cs.visibility !== 'hidden' && (!Number.isFinite(opacity) || opacity > 0.05)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   function parsePercent(text) {
     const m = String(text || '').match(/(\d{1,3})\s*%/);
     if (!m) return null;
@@ -1214,9 +1246,15 @@ ${alignNativeSnowOnCodex}
     addItem(config.enabled ? '隱藏節慶點綴' : '開啟節慶點綴', '', () => {
       persistConfig({ enabled: !config.enabled });
     });
+    addItem(config.hatEnabled ? '隱藏聖誕帽' : '戴上聖誕帽', '🎅', () => {
+      persistConfig({ hatEnabled: !config.hatEnabled, enabled: true });
+    });
     const sep = document.createElement('div');
     sep.className = 'ag-hf-sep';
     menu.appendChild(sep);
+    addItem('聖誕帽派對煙火', '🎁', () => {
+      for (const entry of attachedMap.values()) entry.controller.triggerHatParty();
+    });
     addItem('觸發雪爆測試', '❄', () => {
       for (const entry of attachedMap.values()) entry.controller.triggerBurst(22, false);
     });
@@ -1273,10 +1311,16 @@ ${alignNativeSnowOnCodex}
   }
 
   function effectiveConfigForOuter(outerEl) {
-    if (config.nativeBehavior === 'yield' && hasVisibleNativeHolidayOverlay(outerEl)) {
-      return { ...config, enabled: false };
-    }
-    return config;
+    if (config.nativeBehavior !== 'yield') return config;
+    const nativeFrostSnow = hasVisibleNativeHolidayOverlay(outerEl);
+    const nativeHat = hasVisibleNativeHolidayHat(outerEl);
+    if (!nativeFrostSnow && !nativeHat) return config;
+    return {
+      ...config,
+      frostEnabled: nativeFrostSnow ? false : config.frostEnabled,
+      snowEnabled: nativeFrostSnow ? false : config.snowEnabled,
+      hatEnabled: nativeHat ? false : config.hatEnabled
+    };
   }
 
   function applyConfigToAll() {
@@ -1312,7 +1356,13 @@ ${alignNativeSnowOnCodex}
           // a feature flag resolves late). Re-evaluate the yield decision on every DOM sync instead of
           // freezing the one taken at attach time.
           const effective = effectiveConfigForOuter(outer);
-          if (existing.controller.getConfig().enabled !== effective.enabled) {
+          const prev = existing.controller.getConfig();
+          if (
+            prev.enabled !== effective.enabled ||
+            prev.frostEnabled !== effective.frostEnabled ||
+            prev.snowEnabled !== effective.snowEnabled ||
+            prev.hatEnabled !== effective.hatEnabled
+          ) {
             existing.controller.updateConfig(effective);
           }
           if (forceThemeRefresh) {
@@ -1586,6 +1636,15 @@ ${alignNativeSnowOnCodex}
       previewController?.refreshTheme();
     });
 
+    const partyBtn = document.createElement('button');
+    partyBtn.type = 'button';
+    partyBtn.className = 'ag-hf-pill-btn ag-hf-pill-btn-sm';
+    partyBtn.textContent = '派對';
+    partyBtn.addEventListener('click', () => {
+      previewController?.triggerHatParty();
+      for (const entry of attachedMap.values()) entry.controller.triggerHatParty();
+    });
+
     const avalancheBtn = document.createElement('button');
     avalancheBtn.type = 'button';
     avalancheBtn.className = 'ag-hf-pill-btn ag-hf-pill-btn-sm';
@@ -1595,7 +1654,7 @@ ${alignNativeSnowOnCodex}
       for (const entry of attachedMap.values()) entry.controller.triggerBurst(28, true);
     });
 
-    toolBtns.append(surfaceBtn, avalancheBtn);
+    toolBtns.append(surfaceBtn, partyBtn, avalancheBtn);
     toolbar.append(tag, toolBtns);
     stage.appendChild(toolbar);
 
@@ -1975,6 +2034,24 @@ ${alignNativeSnowOnCodex}
       addSelectRow(list, '頂部堆積樣式', null, 'ridgeStyle', RIDGE_STYLE_OPTIONS, (v) =>
         v !== 'snow-ridge' ? { nativeBehavior: 'replace' } : {}
       );
+      addSelectRow(list, '聖誕帽位置', '戴在輸入框左上角（原版）或右上角鏡像。', 'hatPosition', HAT_POSITION_OPTIONS, (v) => ({
+        hatEnabled: true,
+        enabled: true,
+        ...(v !== 'left' ? { nativeBehavior: 'replace' } : {})
+      }));
+      addSelectRow(
+        list,
+        '聖誕帽配色',
+        '保留經典深紅毛呢，或跟隨主題與自訂漸層動態染色。',
+        'hatColorMode',
+        HAT_COLOR_OPTIONS,
+        (v) => ({
+          hatEnabled: true,
+          enabled: true,
+          ...(v !== 'classic' ? { nativeBehavior: 'replace' } : {})
+        })
+      );
+      addLiveRangeRow(list, '聖誕帽大小', null, 'hatScale', 0.6, 1.5, 0.05, (v) => `${Math.round(v * 100)}%`, false);
       addLiveRangeRow(list, '飄落速度', null, 'fallSpeed', 0.2, 2.5, 0.1, (v) => `${v.toFixed(1)}x`);
       addLiveRangeRow(list, '風力搖擺', null, 'windSway', 0, 2.5, 0.1, (v) => `${v.toFixed(1)}x`);
       addLiveRangeRow(list, '粒子大小', null, 'particleScale', 0.5, 2.0, 0.1, (v) => `${v.toFixed(1)}x`);
@@ -1984,6 +2061,8 @@ ${alignNativeSnowOnCodex}
     } else {
       addSwitchRow(list, '角落特效層', null, 'frostEnabled');
       addSwitchRow(list, '頂部飄落與堆積層', null, 'snowEnabled');
+      addSwitchRow(list, '聖誕帽彩蛋層', '在輸入框角上戴上立體毛絨聖誕帽，懸停搖擺、點擊彈跳。', 'hatEnabled');
+      addSwitchRow(list, '點擊聖誕帽派對煙火', '點擊帽子噴出 🎁🎄🎉❄️✨ 派對特效（可重複遊玩不消失）。', 'hatPartyBurst');
       addSwitchRow(
         list,
         '跟隨對話上下文 (Ctx %)',
@@ -2088,6 +2167,7 @@ ${alignNativeSnowOnCodex}
           cornerStyle: themeObj.cornerStyle || 'frost-ferns',
           particleShape: 'auto',
           ridgeStyle: 'snow-ridge',
+          ...(themeObj.id === 'santa-hat' ? { hatEnabled: true, hatPartyBurst: true } : {}),
           enabled: true,
           nativeBehavior: isOfficial ? 'yield' : 'replace'
         });
@@ -2223,9 +2303,11 @@ ${alignNativeSnowOnCodex}
     const offGrid = document.createElement('div');
     offGrid.className = 'ag-hf-card-grid';
     officialThemes.forEach((t) => offGrid.appendChild(makeTargetCard(t)));
-    if (officialThemes.length % 2 === 1) {
-      offGrid.appendChild(makeFutureOfficialSlot());
+    const futureSlot = makeFutureOfficialSlot();
+    if (officialThemes.length % 2 === 0) {
+      futureSlot.classList.add('ag-hf-slot-full');
     }
+    offGrid.appendChild(futureSlot);
     offSec.appendChild(offGrid);
 
     const expandedOfficial = officialThemes.find((t) => t.id === expandedTargetId);
@@ -2742,11 +2824,18 @@ ${alignNativeSnowOnCodex}
       previewController?.triggerBurst(count, false);
       for (const entry of attachedMap.values()) entry.controller.triggerBurst(count, false);
     },
+    triggerHatParty() {
+      previewController?.triggerHatParty();
+      for (const entry of attachedMap.values()) entry.controller.triggerHatParty();
+    },
     getStats() {
       return {
         attachedCount: attachedMap.size,
         theme: config.theme,
         enabled: config.enabled,
+        hatEnabled: config.hatEnabled,
+        hatPosition: config.hatPosition,
+        hatColorMode: config.hatColorMode,
         nativeBehavior: config.nativeBehavior,
         customColorEnabled: config.customColorEnabled,
         colorMode: config.colorMode,

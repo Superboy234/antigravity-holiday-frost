@@ -252,3 +252,22 @@ test('v1.6.0 perf: flake batching keeps fill draw calls bounded and FrostCrystal
   assert.ok(renderer._fernCache.size <= 8, `Expected fern LRU <= 8, got ${renderer._fernCache.size}`);
   assert.equal(renderer._starCache.size, 0, 'Expected star cache untouched for frost-ferns style');
 });
+
+test('v1.8.0 Santa Hat: official archive, 8-emoji burst specs, and classic/theme dyeing', () => {
+  assert.equal(CORE.THEMES['santa-hat']?.source, 'official');
+  assert.equal(CORE.PARTY_BURST_SPECS.length, 8);
+
+  const classic = CORE.resolveHatColors({ hatColorMode: 'classic' }, null);
+  assert.equal(classic.mid, '#A81520');
+
+  const vis = CORE.resolveEffectiveVisuals(
+    { customColorEnabled: true, colorMode: 'gradient', primaryColor: '#38BDF8', secondaryColor: '#818CF8', accentColor: '#F472B6' },
+    'dark',
+    0
+  );
+  const themed = CORE.resolveHatColors({ hatColorMode: 'theme' }, vis);
+  assert.match(themed.highlight, /^#[0-9A-F]{6}$/);
+  assert.match(themed.mid, /^#[0-9A-F]{6}$/);
+  assert.match(themed.deep, /^#[0-9A-F]{6}$/);
+  assert.notEqual(themed.mid, classic.mid);
+});

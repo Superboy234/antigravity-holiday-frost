@@ -2,6 +2,17 @@
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.8.0] - 2026-12-25
+
+Official 2026 Santa Hat archive, WAAPI interactive hat animations, and independent per-layer yield.
+
+### Added
+
+- **Official Seasonal Archive — 2026 Santa Hat (`santa-hat`)**: archived alongside `winter-frost` in the Official Archive section (while keeping the reserved future-holiday slot below).
+- **Clean-room plush vector Santa Hat layer (`HolidayHatOverlay`)**: zero external images, zero `innerHTML`, zero idle animation frames. Perches on the composer corner with WAAPI hover wiggle (`550 ms`), squash-and-stretch hop arc (`680 ms`), and repeatable 8-emoji party bursts (`🎁🎄🎉❄️✨`) without disappearing after one celebration.
+- **Customization & hardened preset fields**: `hatEnabled`, `hatPosition` (`left` / `right`), `hatScale` (`0.6`–`1.5`), `hatPartyBurst`, and `hatColorMode` (`classic` crimson felt or `theme` live dyeing from the active theme/gradient), exposed in the Level-2 settings drawer, live preview (`派對` button), quick context menu, and dual-validated preset JSON codec.
+- **Independent per-layer yield (`nativeBehavior: "yield"`)**: native frost/snow overlays and the native `[data-testid="holiday-hat-button"]` are detected independently, so dismissing the official hat brings back the plugin hat immediately without doubling the native frost layer; switching to `replace` hides the native hat cleanly as well.
+
 ## [1.7.0] - 2026-12-24
 
 Reliability, security and rendering-cost release. Config files and preset files from 1.6.0 keep working.
@@ -99,5 +110,6 @@ Counted with a fake clock and a counting canvas, 1.6.0 → 1.7.0:
 
 Batched snow rendering, pause while unfocused, file watching instead of polling. First tagged release; for earlier versions (1.0.0 to 1.5.0, 2026-12-16 and 2026-12-17) see the commit history.
 
-[1.7.0]: https://github.com/Superboy234/antigravity-holiday-frost/compare/v1.6.0...main
+[1.8.0]: https://github.com/Superboy234/antigravity-holiday-frost/compare/v1.6.0...v1.8.0
+[1.7.0]: https://github.com/Superboy234/antigravity-holiday-frost/compare/v1.6.0...471302d
 [1.6.0]: https://github.com/Superboy234/antigravity-holiday-frost/releases/tag/v1.6.0

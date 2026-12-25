@@ -517,3 +517,36 @@ test('a composer without a usage ring does not hide the percentage read from ano
   env.advance(CONTEXT_POLL_MS);
   assert.equal(runtime.getStats().detectedCtxPct, 62);
 });
+
+test('Santa Hat yields independently from native frost/snow and takes over when the official hat is dismissed', (t) => {
+  const env = setupDom(t);
+  const composer = env.createComposer();
+  setNativeOverlay(env, composer, true);
+  const nativeHat = env.document.createElement('button');
+  nativeHat.setAttribute('data-testid', 'holiday-hat-button');
+  composer.outer.parentNode.insertBefore(nativeHat, composer.outer);
+
+  const hatWrap = () => composer.outer.querySelector('[data-ag-hf-role="hat"]');
+  const runtime = injectRuntime();
+  assert.ok(hatWrap(), 'plugin hat node is mounted');
+  assert.equal(hatWrap().style.display, 'none', 'yields while the official hat button is visible');
+  assert.deepEqual(pluginLayers(composer), { attached: true, snowVisible: false, frostVisible: false });
+
+  // User clicks "Got it" on the official hat: the official hat disappears while official frost stays visible.
+  nativeHat.remove();
+  env.settle(DOM_SYNC_DEBOUNCE_MS);
+  assert.equal(hatWrap().style.display, '', 'plugin Santa Hat takes over immediately after official hat is dismissed');
+  assert.deepEqual(
+    pluginLayers(composer),
+    { attached: true, snowVisible: false, frostVisible: false },
+    'frost and snow still yield to the remaining official overlays'
+  );
+  assert.deepEqual(env.pending(), { raf: 0, timeouts: 0, intervals: 1 }, 'static hat requires zero animation frames');
+
+  // Re-enabling replace hides both native frost/snow and native hat cleanly.
+  runtime.updateConfig({ nativeBehavior: 'replace' });
+  assert.match(
+    env.document.getElementById('ag-hf-runtime-style').textContent,
+    /\[data-testid="holiday-hat-button"\]/
+  );
+});

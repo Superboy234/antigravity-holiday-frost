@@ -1,5 +1,5 @@
 /**
- * Antigravity Holiday Frost — Clean-Room Multi-Festival Dual-Layer Canvas Engine (src/engine-core.js)
+ * Antigravity Holiday Frost — Clean-Room Multi-Festival Tri-Layer Engine (src/engine-core.js)
  * Zero dependencies.
  *
  * Layer 1 (Corners): 4 corner styles (frost-ferns, soft-glow, sparkle-burst, minimal-rim),
@@ -8,11 +8,14 @@
  * Layer 2 (Falling): 7 particle shapes (flake, crystal, petal, sparkle, heart, confetti, ember),
  *                    3 ridge styles (snow-ridge, soft-mist, none), custom speed / wind / scale,
  *                    Gaussian landing mounds, typing puffs, submit burst, and context avalanche.
+ * Layer 3 (Santa Hat): Clean-room plush vector Santa Hat perched on the composer corner with
+ *                    WAAPI hover wiggle, squash-and-stretch hop arc, 8-emoji party burst,
+ *                    classic crimson or live theme/gradient dyeing, and 0% idle CPU.
  */
 (function initHolidayFrostCore(globalScope) {
   'use strict';
 
-  const CORE_VERSION = '1.7.0';
+  const CORE_VERSION = '1.8.0';
 
   const THEMES = Object.freeze({
     'winter-frost': {
@@ -60,6 +63,53 @@
         ridgeTopRgba: 'rgba(235, 245, 255, 0.98)',
         ridgeBottomRgba: 'rgba(168, 204, 240, 0.92)',
         ridgeStrokeRgba: 'rgba(92, 152, 216, 0.38)'
+      }
+    },
+    'santa-hat': {
+      id: 'santa-hat',
+      source: 'official',
+      archiveTag: 'Official · Dec 25, 2026 – Jan 1',
+      label: 'Santa Hat (1:1)',
+      labelZh: '聖誕帽彩蛋（官方原版）',
+      season: '2026 官方存檔',
+      particleShape: 'flake',
+      cornerStyle: 'frost-ferns',
+      previewColors: ['#B91C1C', '#F8F4EC', '#FDE68A'],
+      dark: {
+        hazeRgb: '248,148,154',
+        hazeAlphaInner: 0.14,
+        hazeAlphaMid: 0.055,
+        speckRgb: '255,244,236',
+        speckAlphaScale: 1.0,
+        fernRgb: '255,224,228',
+        fernAlphaScale: 0.98,
+        rimRgb: '252,188,188',
+        rimAlpha: 0.44,
+        flakeRgb: '255,255,255',
+        flakeAlphaScale: 1.0,
+        puffRgb: '255,242,226',
+        puffAlphaScale: 0.88,
+        ridgeTopRgba: 'rgba(255, 252, 248, 0.98)',
+        ridgeBottomRgba: 'rgba(230, 212, 216, 0.94)',
+        ridgeStrokeRgba: 'rgba(248, 113, 113, 0.28)'
+      },
+      light: {
+        hazeRgb: '185,28,28',
+        hazeAlphaInner: 0.11,
+        hazeAlphaMid: 0.045,
+        speckRgb: '180,72,72',
+        speckAlphaScale: 0.84,
+        fernRgb: '165,42,52',
+        fernAlphaScale: 0.94,
+        rimRgb: '185,56,64',
+        rimAlpha: 0.38,
+        flakeRgb: '110,162,218',
+        flakeAlphaScale: 0.85,
+        puffRgb: '205,72,78',
+        puffAlphaScale: 0.8,
+        ridgeTopRgba: 'rgba(255, 250, 246, 0.98)',
+        ridgeBottomRgba: 'rgba(232, 204, 206, 0.92)',
+        ridgeStrokeRgba: 'rgba(185, 28, 28, 0.30)'
       }
     },
     'lunar-new-year': {
@@ -347,6 +397,11 @@
     surfaceMode: 'auto',
     frostEnabled: true,
     snowEnabled: true,
+    hatEnabled: true,
+    hatPosition: 'left',
+    hatScale: 1.0,
+    hatPartyBurst: true,
+    hatColorMode: 'classic',
     frostIntensity: 1.0,
     snowDensity: 1.0,
     snowpackLevel: 0.35,
@@ -384,6 +439,8 @@
   const VALID_PARTICLE_SHAPES = ['auto', 'flake', 'crystal', 'petal', 'sparkle', 'heart', 'confetti', 'ember'];
   const VALID_RIDGE_STYLES = ['snow-ridge', 'soft-mist', 'none'];
   const VALID_GRADIENT_TYPES = ['linear', 'radial', 'rainbow'];
+  const VALID_HAT_POSITIONS = ['left', 'right'];
+  const VALID_HAT_COLOR_MODES = ['classic', 'theme'];
 
   function clamp01(value) {
     return value < 0 ? 0 : value > 1 ? 1 : value;
@@ -491,6 +548,13 @@
       surfaceMode,
       frostEnabled: asBool(src.frostEnabled, DEFAULT_CONFIG.frostEnabled),
       snowEnabled: asBool(src.snowEnabled, DEFAULT_CONFIG.snowEnabled),
+      hatEnabled: asBool(src.hatEnabled, DEFAULT_CONFIG.hatEnabled),
+      hatPosition: VALID_HAT_POSITIONS.includes(src.hatPosition) ? src.hatPosition : DEFAULT_CONFIG.hatPosition,
+      hatScale: roundTo2(clampRange(src.hatScale, 0.6, 1.5, DEFAULT_CONFIG.hatScale)),
+      hatPartyBurst: asBool(src.hatPartyBurst, DEFAULT_CONFIG.hatPartyBurst),
+      hatColorMode: VALID_HAT_COLOR_MODES.includes(src.hatColorMode)
+        ? src.hatColorMode
+        : DEFAULT_CONFIG.hatColorMode,
       frostIntensity: roundTo2(clampRange(src.frostIntensity, 0.1, 1.8, DEFAULT_CONFIG.frostIntensity)),
       snowDensity: roundTo2(clampRange(src.snowDensity, 0.2, 2.0, DEFAULT_CONFIG.snowDensity)),
       snowpackLevel: roundTo2(clampRange(src.snowpackLevel, 0, 1, DEFAULT_CONFIG.snowpackLevel)),
@@ -1689,6 +1753,511 @@
     }
   }
 
+  // ============================================================================
+  // Layer 3: Clean-Room Plush Vector Santa Hat & WAAPI Party Burst (0% Idle CPU)
+  // ============================================================================
+  const PARTY_BURST_SPECS = Object.freeze([
+    { emoji: '\u{1F381}', peakX: -28, peakY: -86, endX: -32, endY: -94, rotateDeg: -12, fontSizePx: 19, delayMs: 0, durationMs: 880 },
+    { emoji: '\u{1F384}', peakX: -66, peakY: -64, endX: -74, endY: -68, rotateDeg: -16, fontSizePx: 18, delayMs: 18, durationMs: 920 },
+    { emoji: '\u{1F389}', peakX: 14, peakY: -74, endX: 19, endY: -80, rotateDeg: 14, fontSizePx: 18, delayMs: 12, durationMs: 860 },
+    { emoji: '\u2744\uFE0F', peakX: -52, peakY: -96, endX: -58, endY: -102, rotateDeg: -22, fontSizePx: 15, delayMs: 32, durationMs: 940 },
+    { emoji: '\u{1F381}', peakX: -8, peakY: -98, endX: -10, endY: -104, rotateDeg: 10, fontSizePx: 15, delayMs: 40, durationMs: 900 },
+    { emoji: '\u2728', peakX: -80, peakY: -44, endX: -86, endY: -48, rotateDeg: -14, fontSizePx: 13, delayMs: 28, durationMs: 780 },
+    { emoji: '\u2728', peakX: 28, peakY: -52, endX: 33, endY: -56, rotateDeg: 16, fontSizePx: 12, delayMs: 48, durationMs: 760 },
+    { emoji: '\u2744\uFE0F', peakX: -36, peakY: -58, endX: -40, endY: -63, rotateDeg: 18, fontSizePx: 12, delayMs: 55, durationMs: 800 }
+  ]);
+
+  let hatSvgUidSeq = 0;
+
+  function parseRgbString(str, fallback) {
+    if (typeof str !== 'string') return fallback;
+    const parts = str.split(',').map((v) => Number(v.trim()));
+    if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) return fallback;
+    return [clampRange(parts[0], 0, 255, 180), clampRange(parts[1], 0, 255, 28), clampRange(parts[2], 0, 255, 34)];
+  }
+
+  function rgbTupleToHex(rgb) {
+    const toHex = (n) => Math.round(clampRange(n, 0, 255, 0)).toString(16).padStart(2, '0');
+    return `#${toHex(rgb[0])}${toHex(rgb[1])}${toHex(rgb[2])}`.toUpperCase();
+  }
+
+  function resolveHatColors(config, visuals) {
+    if (!config || config.hatColorMode !== 'theme' || !visuals) {
+      return {
+        highlight: '#D92634',
+        mid: '#A81520',
+        deep: '#600A11',
+        crease: '#4A060B',
+        cuffTop: '#FFFEFA',
+        cuffMid: '#F3ECE0',
+        cuffShadow: '#D8CEBD'
+      };
+    }
+    let baseA;
+    let baseB;
+    if (visuals.gradient && visuals.gradient.stops && visuals.gradient.stops.length >= 2) {
+      baseA = visuals.gradient.stops[0];
+      baseB = visuals.gradient.stops[1];
+    } else {
+      baseA = parseRgbString(visuals.palette?.hazeRgb, [185, 28, 34]);
+      baseB = parseRgbString(visuals.palette?.fernRgb, baseA);
+    }
+    const highlight = mixRgb(baseA, [255, 255, 255], 0.16);
+    const mid = mixRgb(baseA, baseB, 0.45);
+    const deep = mixRgb(mid, [12, 10, 18], 0.48);
+    const crease = mixRgb(deep, [8, 6, 12], 0.42);
+    return {
+      highlight: rgbTupleToHex(highlight),
+      mid: rgbTupleToHex(mid),
+      deep: rgbTupleToHex(deep),
+      crease: rgbTupleToHex(crease),
+      cuffTop: '#FFFEFA',
+      cuffMid: '#F3ECE0',
+      cuffShadow: '#D8CEBD'
+    };
+  }
+
+  function createSvgEl(tag, attrs = {}) {
+    const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    for (const k of Object.keys(attrs)) {
+      el.setAttribute(k, String(attrs[k]));
+    }
+    return el;
+  }
+
+  function buildSantaHatSvg(uid, colors) {
+    const svg = createSvgEl('svg', {
+      viewBox: '0 0 260 202',
+      width: '260',
+      height: '202',
+      'aria-hidden': 'true',
+      focusable: 'false'
+    });
+    svg.style.cssText = 'display:block;width:100%;height:auto;pointer-events:none;user-select:none;';
+
+    const defs = createSvgEl('defs');
+    const tailGradId = `${uid}-tail`;
+    const crownGradId = `${uid}-crown`;
+    const cuffGradId = `${uid}-cuff`;
+    const pomGradId = `${uid}-pom`;
+
+    const tailGrad = createSvgEl('linearGradient', { id: tailGradId, x1: '0%', y1: '0%', x2: '100%', y2: '100%' });
+    const tailStop0 = createSvgEl('stop', { offset: '0%', 'stop-color': colors.highlight });
+    const tailStop1 = createSvgEl('stop', { offset: '55%', 'stop-color': colors.mid });
+    const tailStop2 = createSvgEl('stop', { offset: '100%', 'stop-color': colors.deep });
+    tailGrad.append(tailStop0, tailStop1, tailStop2);
+
+    const crownGrad = createSvgEl('radialGradient', { id: crownGradId, cx: '42%', cy: '28%', r: '72%' });
+    const crownStop0 = createSvgEl('stop', { offset: '0%', 'stop-color': colors.highlight });
+    const crownStop1 = createSvgEl('stop', { offset: '54%', 'stop-color': colors.mid });
+    const crownStop2 = createSvgEl('stop', { offset: '100%', 'stop-color': colors.deep });
+    crownGrad.append(crownStop0, crownStop1, crownStop2);
+
+    const cuffGrad = createSvgEl('linearGradient', { id: cuffGradId, x1: '0%', y1: '0%', x2: '0%', y2: '100%' });
+    cuffGrad.append(
+      createSvgEl('stop', { offset: '0%', 'stop-color': colors.cuffTop }),
+      createSvgEl('stop', { offset: '62%', 'stop-color': colors.cuffMid }),
+      createSvgEl('stop', { offset: '100%', 'stop-color': colors.cuffShadow })
+    );
+
+    const pomGrad = createSvgEl('radialGradient', { id: pomGradId, cx: '38%', cy: '34%', r: '68%' });
+    pomGrad.append(
+      createSvgEl('stop', { offset: '0%', 'stop-color': '#FFFFFF' }),
+      createSvgEl('stop', { offset: '58%', 'stop-color': colors.cuffMid }),
+      createSvgEl('stop', { offset: '100%', 'stop-color': colors.cuffShadow })
+    );
+
+    defs.append(tailGrad, crownGrad, cuffGrad, pomGrad);
+    svg.appendChild(defs);
+
+    const tailPath = createSvgEl('path', {
+      d: 'M 140 16 C 102 6, 70 30, 50 66 C 38 88, 30 102, 22 114 L 54 122 C 68 96, 86 72, 114 54 C 128 45, 138 34, 148 22 Z',
+      fill: `url(#${tailGradId})`
+    });
+
+    const crownPath = createSvgEl('path', {
+      d: 'M 74 136 C 78 96, 94 56, 120 30 C 134 15, 154 12, 174 26 C 204 48, 226 88, 238 134 Z',
+      fill: `url(#${crownGradId})`
+    });
+
+    const foldShadow = createSvgEl('path', {
+      d: 'M 146 21 C 126 36, 108 58, 92 84 C 110 66, 130 48, 152 34 C 158 29, 154 19, 146 21 Z',
+      fill: colors.crease,
+      opacity: '0.52'
+    });
+    const velvetSheen = createSvgEl('path', {
+      d: 'M 156 30 C 178 46, 198 76, 210 116 C 200 84, 182 58, 158 42 Z',
+      fill: '#FFFFFF',
+      opacity: '0.13'
+    });
+    const cuffCastShadow = createSvgEl('path', {
+      d: 'M 72 130 Q 156 120 238 128 L 240 139 Q 156 131 70 140 Z',
+      fill: colors.crease,
+      opacity: '0.32'
+    });
+
+    const cuffPath = createSvgEl('path', {
+      d: [
+        'M 64 132',
+        'Q 78 124 94 129',
+        'Q 112 122 130 128',
+        'Q 150 121 170 127',
+        'Q 190 121 208 128',
+        'Q 226 123 242 132',
+        'Q 255 142 252 158',
+        'Q 256 174 246 186',
+        'Q 234 196 216 193',
+        'Q 196 198 174 194',
+        'Q 152 199 130 194',
+        'Q 108 198 88 193',
+        'Q 68 196 58 184',
+        'Q 49 170 54 154',
+        'Q 50 139 64 132 Z'
+      ].join(' '),
+      fill: `url(#${cuffGradId})`,
+      stroke: 'rgba(180,168,150,0.34)',
+      'stroke-width': '1.2'
+    });
+
+    const cuffHighlights = createSvgEl('g', { fill: '#FFFFFF', opacity: '0.58' });
+    const tufts = [
+      [82, 146, 9, 5],
+      [118, 141, 11, 5.5],
+      [158, 143, 12, 5.5],
+      [198, 142, 11, 5],
+      [230, 148, 8.5, 4.8],
+      [98, 166, 10, 4.5],
+      [146, 169, 11, 4.5],
+      [192, 167, 10, 4.5]
+    ];
+    for (let i = 0; i < tufts.length; i++) {
+      cuffHighlights.appendChild(
+        createSvgEl('ellipse', { cx: tufts[i][0], cy: tufts[i][1], rx: tufts[i][2], ry: tufts[i][3] })
+      );
+    }
+
+    const pomShadow = createSvgEl('circle', {
+      cx: '33',
+      cy: '122',
+      r: '22',
+      fill: 'rgba(40,18,18,0.16)'
+    });
+    const pomPath = createSvgEl('path', {
+      d: [
+        'M 29 95',
+        'Q 42 93 48 104',
+        'Q 57 112 52 125',
+        'Q 53 139 40 142',
+        'Q 29 149 18 140',
+        'Q 6 136 8 122',
+        'Q 2 110 13 102',
+        'Q 18 93 29 95 Z'
+      ].join(' '),
+      fill: `url(#${pomGradId})`,
+      stroke: 'rgba(180,168,150,0.30)',
+      'stroke-width': '1.1'
+    });
+    const pomHighlight = createSvgEl('ellipse', {
+      cx: '24',
+      cy: '110',
+      rx: '8',
+      ry: '5.5',
+      fill: '#FFFFFF',
+      opacity: '0.7'
+    });
+
+    svg.append(
+      tailPath,
+      crownPath,
+      foldShadow,
+      velvetSheen,
+      cuffCastShadow,
+      cuffPath,
+      cuffHighlights,
+      pomShadow,
+      pomPath,
+      pomHighlight
+    );
+
+    let lastColorKey = `${colors.highlight}|${colors.mid}|${colors.deep}|${colors.crease}`;
+    return {
+      svg,
+      setColors(nextColors) {
+        const key = `${nextColors.highlight}|${nextColors.mid}|${nextColors.deep}|${nextColors.crease}`;
+        if (key === lastColorKey) return;
+        lastColorKey = key;
+        tailStop0.setAttribute('stop-color', nextColors.highlight);
+        tailStop1.setAttribute('stop-color', nextColors.mid);
+        tailStop2.setAttribute('stop-color', nextColors.deep);
+        crownStop0.setAttribute('stop-color', nextColors.highlight);
+        crownStop1.setAttribute('stop-color', nextColors.mid);
+        crownStop2.setAttribute('stop-color', nextColors.deep);
+        foldShadow.setAttribute('fill', nextColors.crease);
+        cuffCastShadow.setAttribute('fill', nextColors.crease);
+      }
+    };
+  }
+
+  class HolidayHatOverlay {
+    constructor(outerEl, { onClick, onContextMenu } = {}) {
+      this.outerEl = outerEl;
+      this.onClick = onClick || null;
+      this.onContextMenu = onContextMenu || null;
+      this.uid = `ag-hf-hat-${++hatSvgUidSeq}`;
+      this.disposed = false;
+      this.hopping = false;
+      this.wiggleAnim = null;
+      this.hopAnim = null;
+      this.activeBursts = new Set();
+      this.position = 'left';
+      this.scale = 1.0;
+      this.gap = 0;
+      this.reducedMotion = false;
+      this.partyBurstEnabled = true;
+      this._lastDisplay = null;
+      this._lastTransformKey = '';
+
+      this.wrap = document.createElement('div');
+      this.wrap.setAttribute('data-ag-hf-role', 'hat');
+      this.wrap.style.cssText =
+        'pointer-events:none;position:absolute;inset:0;z-index:5;overflow:visible;';
+
+      this.btn = document.createElement('button');
+      this.btn.type = 'button';
+      this.btn.setAttribute('data-ag-hf-role', 'hat-button');
+      this.btn.setAttribute('aria-label', '聖誕帽彩蛋（點擊彈跳放煙火 · 右鍵開啟選單）');
+      this.btn.title = '聖誕帽彩蛋 · 點擊慶祝煙火 / 右鍵選單';
+      this.btn.style.cssText = [
+        'position:absolute',
+        'top:0',
+        'left:0',
+        'width:70px',
+        'padding:0',
+        'margin:0',
+        'border:0',
+        'background:transparent',
+        'cursor:pointer',
+        'pointer-events:auto',
+        'user-select:none',
+        'outline:none',
+        'border-radius:12px',
+        'filter:drop-shadow(0 5px 7px rgba(0, 0, 0, 0.55))',
+        'transition:opacity 240ms ease'
+      ].join(';');
+
+      this.svgBundle = buildSantaHatSvg(this.uid, resolveHatColors(null, null));
+      this.btn.appendChild(this.svgBundle.svg);
+      this.wrap.appendChild(this.btn);
+      this.outerEl.appendChild(this.wrap);
+
+      this._onPointerEnter = () => this.triggerWiggle();
+      this._onClick = (evt) => {
+        evt.preventDefault();
+        evt.stopPropagation();
+        this.triggerParty();
+        this.onClick?.(evt);
+      };
+      this._onContextMenu = (evt) => {
+        evt.preventDefault();
+        evt.stopPropagation();
+        this.onContextMenu?.(evt);
+      };
+
+      this.btn.addEventListener('pointerenter', this._onPointerEnter);
+      this.btn.addEventListener('click', this._onClick);
+      this.btn.addEventListener('contextmenu', this._onContextMenu);
+      this._applyTransform(true);
+    }
+
+    _baseCoords() {
+      const isRight = this.position === 'right';
+      const s = this.scale;
+      const baseX = isRight ? Math.round(34 * s) : Math.round(-34 * s);
+      const baseY = Math.round(-42 * s - this.gap);
+      return { isRight, s, baseX, baseY };
+    }
+
+    _applyTransform(force = false) {
+      const { isRight, s, baseX, baseY } = this._baseCoords();
+      const key = `${isRight ? 'R' : 'L'}|${s}|${baseX}|${baseY}`;
+      if (!force && key === this._lastTransformKey) return;
+      this._lastTransformKey = key;
+      this.btn.style.width = `${Math.round(70 * s)}px`;
+      if (isRight) {
+        this.btn.style.left = 'auto';
+        this.btn.style.right = '0';
+        this.btn.style.transformOrigin = '38% 88%';
+        this.svgBundle.svg.style.transform = 'scaleX(-1) rotate(-18deg)';
+        this.svgBundle.svg.style.transformOrigin = '62% 88%';
+      } else {
+        this.btn.style.left = '0';
+        this.btn.style.right = 'auto';
+        this.btn.style.transformOrigin = '62% 88%';
+        this.svgBundle.svg.style.transform = 'rotate(-18deg)';
+        this.svgBundle.svg.style.transformOrigin = '62% 88%';
+      }
+      this.btn.style.transform = `translate(${baseX}px, ${baseY}px)`;
+    }
+
+    setGap(gap) {
+      const next = Number(gap) || 0;
+      if (next === this.gap) return;
+      this.gap = next;
+      if (!this.hopping) this._applyTransform();
+    }
+
+    update({ visible, position, scale, gap, reducedMotion, partyBurst, colors }) {
+      if (this.disposed) return;
+      const nextDisplay = visible ? '' : 'none';
+      if (nextDisplay !== this._lastDisplay) {
+        this._lastDisplay = nextDisplay;
+        this.wrap.style.display = nextDisplay;
+      }
+      this.position = position === 'right' ? 'right' : 'left';
+      this.scale = clampRange(scale, 0.6, 1.5, 1.0);
+      this.gap = Number(gap) || 0;
+      this.reducedMotion = Boolean(reducedMotion);
+      this.partyBurstEnabled = Boolean(partyBurst);
+      if (colors) this.svgBundle.setColors(colors);
+      if (!this.hopping) this._applyTransform();
+    }
+
+    triggerWiggle() {
+      if (this.disposed || this.reducedMotion || typeof this.svgBundle.svg.animate !== 'function') return;
+      this.wiggleAnim?.cancel();
+      const prefix = this.position === 'right' ? 'scaleX(-1) ' : '';
+      const anim = this.svgBundle.svg.animate(
+        [
+          { transform: `${prefix}rotate(-18deg)`, offset: 0 },
+          { transform: `${prefix}rotate(-25deg)`, offset: 0.3 },
+          { transform: `${prefix}rotate(-14deg)`, offset: 0.65 },
+          { transform: `${prefix}rotate(-18deg)`, offset: 1 }
+        ],
+        { duration: 550, easing: 'ease-in-out' }
+      );
+      this.wiggleAnim = anim;
+      const done = () => {
+        if (this.wiggleAnim === anim) this.wiggleAnim = null;
+      };
+      anim.onfinish = done;
+      anim.oncancel = done;
+    }
+
+    triggerParty() {
+      if (this.disposed) return;
+      if (this.partyBurstEnabled && !this.reducedMotion) {
+        this._spawnPartyBurst();
+      }
+      if (this.reducedMotion || this.hopping || typeof this.btn.animate !== 'function') return;
+      this.hopAnim?.cancel();
+      const { isRight, baseX, baseY } = this._baseCoords();
+      const dir = isRight ? -1 : 1;
+      const peakX = baseX + dir * 12;
+      const peakY = baseY - 24;
+      this.hopping = true;
+      const anim = this.btn.animate(
+        [
+          { transform: `translate(${baseX}px, ${baseY}px) rotate(0deg) scale(1)`, offset: 0 },
+          { transform: `translate(${baseX}px, ${baseY + 2}px) rotate(${-5 * dir}deg) scale(1.06, 0.89)`, offset: 0.16 },
+          { transform: `translate(${peakX}px, ${peakY}px) rotate(${13 * dir}deg) scale(0.96, 1.06)`, offset: 0.5 },
+          { transform: `translate(${baseX}px, ${baseY + 2}px) rotate(${-4 * dir}deg) scale(1.06, 0.90)`, offset: 0.82 },
+          { transform: `translate(${baseX}px, ${baseY}px) rotate(0deg) scale(1)`, offset: 1 }
+        ],
+        { duration: 680, easing: 'cubic-bezier(0.33, 0, 0.3, 1)' }
+      );
+      this.hopAnim = anim;
+      const finish = () => {
+        if (this.hopAnim === anim) {
+          this.hopAnim = null;
+          this.hopping = false;
+          this._applyTransform(true);
+        }
+      };
+      anim.onfinish = finish;
+      anim.oncancel = finish;
+    }
+
+    _spawnPartyBurst() {
+      if (this.activeBursts.size >= 2) return;
+      const isRight = this.position === 'right';
+      const dir = isRight ? -1 : 1;
+      const host = document.createElement('div');
+      host.setAttribute('aria-hidden', 'true');
+      host.setAttribute('data-ag-hf-role', 'hat-party-burst');
+      host.style.cssText = isRight
+        ? `pointer-events:none;position:absolute;right:26px;top:${-8 - this.gap}px;width:0;height:0;z-index:6;overflow:visible;user-select:none;`
+        : `pointer-events:none;position:absolute;left:26px;top:${-8 - this.gap}px;width:0;height:0;z-index:6;overflow:visible;user-select:none;`;
+      this.wrap.appendChild(host);
+      this.activeBursts.add(host);
+
+      const anims = [];
+      let maxTotalMs = 0;
+      for (let i = 0; i < PARTY_BURST_SPECS.length; i++) {
+        const sp = PARTY_BURST_SPECS[i];
+        const el = document.createElement('span');
+        el.textContent = sp.emoji;
+        el.style.cssText = `position:absolute;left:0;top:0;display:block;line-height:1;font-size:${sp.fontSizePx}px;opacity:0;`;
+        host.appendChild(el);
+        if (typeof el.animate === 'function') {
+          const px = sp.peakX * dir;
+          const ex = sp.endX * dir;
+          const rot = sp.rotateDeg * dir;
+          const delay = 120 + sp.delayMs;
+          maxTotalMs = Math.max(maxTotalMs, delay + sp.durationMs);
+          const a = el.animate(
+            [
+              { transform: 'translate(-50%, -50%) scale(0.25) rotate(0deg)', opacity: 0, offset: 0 },
+              {
+                transform: `translate(calc(-50% + ${Math.round(px * 0.62)}px), calc(-50% + ${Math.round(sp.peakY * 0.68)}px)) scale(1.08) rotate(${Math.round(rot * 0.55)}deg)`,
+                opacity: 1,
+                offset: 0.24
+              },
+              {
+                transform: `translate(calc(-50% + ${px}px), calc(-50% + ${sp.peakY}px)) scale(1) rotate(${Math.round(rot * 0.85)}deg)`,
+                opacity: 1,
+                offset: 0.58
+              },
+              {
+                transform: `translate(calc(-50% + ${ex}px), calc(-50% + ${sp.endY}px)) scale(0.86) rotate(${rot}deg)`,
+                opacity: 0,
+                offset: 1
+              }
+            ],
+            { duration: sp.durationMs, delay, easing: 'cubic-bezier(0.16, 1, 0.3, 1)', fill: 'both' }
+          );
+          anims.push(a);
+        }
+      }
+
+      const cleanupTimer = window.setTimeout(() => {
+        for (let i = 0; i < anims.length; i++) {
+          try {
+            anims[i].cancel();
+          } catch {}
+        }
+        host.remove();
+        this.activeBursts.delete(host);
+      }, maxTotalMs + 80);
+      host._cleanupTimer = cleanupTimer;
+    }
+
+    destroy() {
+      if (this.disposed) return;
+      this.disposed = true;
+      this.wiggleAnim?.cancel();
+      this.hopAnim?.cancel();
+      for (const host of this.activeBursts) {
+        if (host._cleanupTimer) window.clearTimeout(host._cleanupTimer);
+        host.remove();
+      }
+      this.activeBursts.clear();
+      this.btn.removeEventListener('pointerenter', this._onPointerEnter);
+      this.btn.removeEventListener('click', this._onClick);
+      this.btn.removeEventListener('contextmenu', this._onContextMenu);
+      this.wrap.remove();
+    }
+  }
+
   // Frost grow/melt redraw gate (see stepFrost). 9.5 ms keeps every frame on displays up to ~105 Hz.
   const FROST_MIN_DRAW_INTERVAL_MS = 9.5;
   const FROST_MIN_DRAW_DELTA = 0.002;
@@ -1793,6 +2362,21 @@
 
     const frostRenderer = new FrostCrystalRenderer();
     const snowSim = new SnowRidgeSimulation(42);
+    const hatOverlay = new HolidayHatOverlay(outerEl, {
+      onClick: () => {
+        if (isAnimatingAllowed() && config.enabled && config.snowEnabled) {
+          snowSim.triggerPuff(10, 0.12, false);
+          scheduleSnowNext();
+        }
+      },
+      onContextMenu: (evt) => {
+        if (typeof onOpenSettings === 'function') {
+          onOpenSettings(evt);
+        } else if (typeof onDismiss === 'function') {
+          onDismiss();
+        }
+      }
+    });
 
     let frostCtx = null;
     let frostW = 0;
@@ -1892,6 +2476,15 @@
       frostWrap.style.display = showAll && config.frostEnabled ? '' : 'none';
       snowWrap.style.display = showAll && config.snowEnabled ? '' : 'none';
       dismissBtn.style.display = showAll && config.showDismissButton ? 'flex' : 'none';
+      hatOverlay.update({
+        visible: showAll && config.hatEnabled,
+        position: config.hatPosition,
+        scale: config.hatScale,
+        gap: computeGap(),
+        reducedMotion,
+        partyBurst: config.hatPartyBurst,
+        colors: resolveHatColors(config, getVisuals(0))
+      });
     }
 
     function drawFrostFrame(timeSec = performance.now() / 1000, onlyIfChanged = false) {
@@ -2183,6 +2776,7 @@
       snowCanvas.style.top = `${-gap - 96}px`;
       ridgeHit.style.top = `${-gap - 4}px`;
       dismissBtn.style.top = `${-(gap + 96) + 6}px`;
+      hatOverlay.setGap(gap);
 
       snowCtx = resizeCanvas(snowCanvas, canvasW, canvasH, dpr);
       snowSim.resize(canvasW, canvasH, {
@@ -2554,6 +3148,10 @@
         snowSim.triggerPuff(count, collapseBase ? 0.14 : 0.04, collapseBase);
         scheduleSnowNext();
       },
+      triggerHatParty() {
+        if (!config.enabled || !config.hatEnabled) return;
+        hatOverlay.triggerParty();
+      },
       refreshTheme() {
         const nextSurface = resolveSurface();
         if (nextSurface !== currentSurface) {
@@ -2561,6 +3159,7 @@
           invalidateVisuals();
           drawFrostFrame();
           drawStaticSnow();
+          applyVisibility();
         }
         // A theme can add or remove the frame the ridge sits on.
         if (syncSnowLayout()) drawStaticSnow();
@@ -2593,6 +3192,7 @@
         ridgeHit.removeEventListener('contextmenu', onRidgeContextMenu);
         unwatchDpr();
         motionQuery?.removeEventListener?.('change', onMotionPreferenceChange);
+        hatOverlay.destroy();
         frostWrap.remove();
         snowWrap.remove();
         if (forcedOuterPos) outerEl.style.position = prevOuterPos;
@@ -2621,6 +3221,11 @@
     'theme',
     'frostEnabled',
     'snowEnabled',
+    'hatEnabled',
+    'hatPosition',
+    'hatScale',
+    'hatPartyBurst',
+    'hatColorMode',
     'frostIntensity',
     'snowDensity',
     'snowpackLevel',
@@ -2652,6 +3257,8 @@
     'enabled',
     'frostEnabled',
     'snowEnabled',
+    'hatEnabled',
+    'hatPartyBurst',
     'followContextUsage',
     'typingMelt',
     'typingPuffs',
@@ -2661,11 +3268,29 @@
   ]);
   const PRESET_COLOR_KEYS = new Set(['primaryColor', 'secondaryColor', 'accentColor']);
   // Keys that decide what the effect looks like, and the subset whose default value is the official style.
-  const PRESET_LOOK_KEYS = ['theme', 'customColorEnabled', 'cornerStyle', 'cornerLayout', 'particleShape', 'ridgeStyle'];
-  const PRESET_STYLE_KEYS = ['cornerStyle', 'cornerLayout', 'particleShape', 'ridgeStyle'];
+  const PRESET_LOOK_KEYS = [
+    'theme',
+    'customColorEnabled',
+    'cornerStyle',
+    'cornerLayout',
+    'particleShape',
+    'ridgeStyle',
+    'hatPosition',
+    'hatColorMode'
+  ];
+  const PRESET_STYLE_KEYS = [
+    'cornerStyle',
+    'cornerLayout',
+    'particleShape',
+    'ridgeStyle',
+    'hatPosition',
+    'hatColorMode'
+  ];
   const PRESET_ENUMS = Object.freeze({
     theme: Object.keys(THEMES),
     nativeBehavior: ['yield', 'replace', 'coexist'],
+    hatPosition: VALID_HAT_POSITIONS,
+    hatColorMode: VALID_HAT_COLOR_MODES,
     colorMode: ['solid', 'gradient'],
     gradientType: VALID_GRADIENT_TYPES,
     cornerStyle: VALID_CORNER_STYLES,
@@ -2675,6 +3300,7 @@
   });
   const PRESET_NUMBERS = Object.freeze({
     frostIntensity: [0.1, 1.8],
+    hatScale: [0.6, 1.5],
     snowDensity: [0.2, 2.0],
     snowpackLevel: [0, 1],
     meltCharCount: [6, 80],
@@ -2895,6 +3521,9 @@
     resolveEffectiveVisuals,
     FrostCrystalRenderer,
     SnowRidgeSimulation,
+    HolidayHatOverlay,
+    PARTY_BURST_SPECS,
+    resolveHatColors,
     attachHolidayFrost
   });
 

@@ -15,6 +15,8 @@ import {
   THEME_CATALOG,
   VALID_THEMES,
   VALID_NATIVE_BEHAVIORS,
+  VALID_HAT_POSITIONS,
+  VALID_HAT_COLOR_MODES,
   VALID_COLOR_MODES,
   VALID_GRADIENT_TYPES,
   VALID_CORNER_STYLES,
@@ -46,6 +48,11 @@ export const IMPORTABLE_SETTING_KEYS = Object.freeze([
   'theme',
   'frostEnabled',
   'snowEnabled',
+  'hatEnabled',
+  'hatPosition',
+  'hatScale',
+  'hatPartyBurst',
+  'hatColorMode',
   'frostIntensity',
   'snowDensity',
   'snowpackLevel',
@@ -78,6 +85,8 @@ const IMPORTABLE_SET = new Set(IMPORTABLE_SETTING_KEYS);
 const ENUM_VALIDATORS = Object.freeze({
   theme: VALID_THEMES,
   nativeBehavior: VALID_NATIVE_BEHAVIORS,
+  hatPosition: VALID_HAT_POSITIONS,
+  hatColorMode: VALID_HAT_COLOR_MODES,
   colorMode: VALID_COLOR_MODES,
   gradientType: VALID_GRADIENT_TYPES,
   cornerStyle: VALID_CORNER_STYLES,
@@ -88,6 +97,7 @@ const ENUM_VALIDATORS = Object.freeze({
 
 const NUMBER_RANGES = Object.freeze({
   frostIntensity: [0.1, 1.8],
+  hatScale: [0.6, 1.5],
   snowDensity: [0.2, 2.0],
   snowpackLevel: [0, 1],
   meltCharCount: [6, 80],
@@ -102,6 +112,8 @@ const BOOL_KEYS = new Set([
   'enabled',
   'frostEnabled',
   'snowEnabled',
+  'hatEnabled',
+  'hatPartyBurst',
   'followContextUsage',
   'typingMelt',
   'typingPuffs',
@@ -113,8 +125,24 @@ const BOOL_KEYS = new Set([
 const COLOR_KEYS = new Set(['primaryColor', 'secondaryColor', 'accentColor']);
 
 // Keys that decide what the effect looks like, and the subset whose default value is the official style.
-const LOOK_KEYS = Object.freeze(['theme', 'customColorEnabled', 'cornerStyle', 'cornerLayout', 'particleShape', 'ridgeStyle']);
-const STYLE_KEYS = Object.freeze(['cornerStyle', 'cornerLayout', 'particleShape', 'ridgeStyle']);
+const LOOK_KEYS = Object.freeze([
+  'theme',
+  'customColorEnabled',
+  'cornerStyle',
+  'cornerLayout',
+  'particleShape',
+  'ridgeStyle',
+  'hatPosition',
+  'hatColorMode'
+]);
+const STYLE_KEYS = Object.freeze([
+  'cornerStyle',
+  'cornerLayout',
+  'particleShape',
+  'ridgeStyle',
+  'hatPosition',
+  'hatColorMode'
+]);
 
 function isCustomLook(cfg) {
   return (

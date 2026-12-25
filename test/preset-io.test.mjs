@@ -185,13 +185,13 @@ for (const codec of CODECS) {
       assert.equal(Object.hasOwn(settings, key), false, `export must not contain ${key}`);
     }
     assert.equal(settings.theme, 'aurora-ice');
-    assert.equal(Object.keys(settings).length, 29);
+    assert.equal(Object.keys(settings).length, 34);
 
     // What is exported is exactly what an import takes back.
     const back = codec.importFn(codec.exportFn({ theme: 'aurora-ice', fallSpeed: 1.7 }));
     assert.equal(back.ok, true);
     assert.deepEqual(back.ignoredKeys, []);
-    assert.equal(back.acceptedCount, 29);
+    assert.equal(back.acceptedCount, 34);
   });
 }
 
@@ -207,6 +207,8 @@ for (const codec of CODECS) {
       '{"cornerLayout":"all-corners"}',
       '{"particleShape":"heart"}',
       '{"ridgeStyle":"none"}',
+      '{"hatPosition":"right"}',
+      '{"hatColorMode":"theme"}',
       JSON.stringify({ $schema: PRESET_SCHEMA_ID, formatVersion: 1, settings: { theme: 'aurora-ice', snowDensity: 1.2 } })
     ];
     for (const text of customLooks) {
@@ -225,6 +227,7 @@ for (const codec of CODECS) {
   test(`[${codec.name}] import keeps "yield" for the official look, unrelated settings and an explicit choice`, () => {
     const officialLooks = [
       '{"theme":"winter-frost","typingMelt":false}',
+      '{"theme":"santa-hat","hatEnabled":true,"hatPartyBurst":true}',
       '{"snowDensity":1.2,"fallSpeed":1.4}',
       '{"customColorEnabled":false,"cornerStyle":"frost-ferns","cornerLayout":"diagonal","particleShape":"auto","ridgeStyle":"snow-ridge"}',
       '{"primaryColor":"#FF0000"}'

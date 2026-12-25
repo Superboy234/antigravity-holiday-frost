@@ -1,7 +1,7 @@
 {
   "name": "antigravity-holiday-frost",
-  "version": "1.7.0",
-  "description": "Preserve Antigravity's original Seasonal Touches frost & falling snow permanently past Jan 1 — zero-clutter Codex-Theme-style CDP plugin + Settings tab.",
+  "version": "1.8.0",
+  "description": "Preserve Antigravity's original Seasonal Touches (Winter Frost + Santa Hat) permanently past Jan 1 — zero-clutter Codex-Theme-style CDP plugin + Settings tab.",
   "type": "module",
   "license": "MIT",
   "engines": {

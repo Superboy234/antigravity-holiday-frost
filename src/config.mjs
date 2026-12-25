@@ -7,6 +7,7 @@ export const CONFIG_VERSION = 2;
 
 export const VALID_THEMES = Object.freeze([
   'winter-frost',
+  'santa-hat',
   'lunar-new-year',
   'sakura-drift',
   'valentine-glow',
@@ -18,6 +19,8 @@ export const VALID_THEMES = Object.freeze([
 export const VALID_SURFACE_MODES = Object.freeze(['auto', 'dark', 'light']);
 export const VALID_NATIVE_BEHAVIORS = Object.freeze(['yield', 'replace', 'coexist']);
 export const VALID_TARGET_SCOPES = Object.freeze(['primary', 'all']);
+export const VALID_HAT_POSITIONS = Object.freeze(['left', 'right']);
+export const VALID_HAT_COLOR_MODES = Object.freeze(['classic', 'theme']);
 
 export const VALID_COLOR_MODES = Object.freeze(['solid', 'gradient']);
 export const VALID_GRADIENT_TYPES = Object.freeze(['linear', 'radial', 'rainbow']);
@@ -81,6 +84,53 @@ export const THEME_CATALOG = Object.freeze({
       ridgeTopRgba: 'rgba(235, 245, 255, 0.98)',
       ridgeBottomRgba: 'rgba(168, 204, 240, 0.92)',
       ridgeStrokeRgba: 'rgba(92, 152, 216, 0.38)'
+    }
+  },
+  'santa-hat': {
+    id: 'santa-hat',
+    source: 'official',
+    archiveTag: 'Official · Dec 25, 2026 – Jan 1',
+    label: 'Santa Hat (1:1)',
+    labelZh: '聖誕帽彩蛋（官方原版）',
+    season: '2026 官方存檔',
+    particleShape: 'flake',
+    cornerStyle: 'frost-ferns',
+    previewColors: ['#B91C1C', '#F8F4EC', '#FDE68A'],
+    dark: {
+      hazeRgb: '248,148,154',
+      hazeAlphaInner: 0.14,
+      hazeAlphaMid: 0.055,
+      speckRgb: '255,244,236',
+      speckAlphaScale: 1.0,
+      fernRgb: '255,224,228',
+      fernAlphaScale: 0.98,
+      rimRgb: '252,188,188',
+      rimAlpha: 0.44,
+      flakeRgb: '255,255,255',
+      flakeAlphaScale: 1.0,
+      puffRgb: '255,242,226',
+      puffAlphaScale: 0.88,
+      ridgeTopRgba: 'rgba(255, 252, 248, 0.98)',
+      ridgeBottomRgba: 'rgba(230, 212, 216, 0.94)',
+      ridgeStrokeRgba: 'rgba(248, 113, 113, 0.28)'
+    },
+    light: {
+      hazeRgb: '185,28,28',
+      hazeAlphaInner: 0.11,
+      hazeAlphaMid: 0.045,
+      speckRgb: '180,72,72',
+      speckAlphaScale: 0.84,
+      fernRgb: '165,42,52',
+      fernAlphaScale: 0.94,
+      rimRgb: '185,56,64',
+      rimAlpha: 0.38,
+      flakeRgb: '110,162,218',
+      flakeAlphaScale: 0.85,
+      puffRgb: '205,72,78',
+      puffAlphaScale: 0.8,
+      ridgeTopRgba: 'rgba(255, 250, 246, 0.98)',
+      ridgeBottomRgba: 'rgba(232, 204, 206, 0.92)',
+      ridgeStrokeRgba: 'rgba(185, 28, 28, 0.30)'
     }
   },
   'lunar-new-year': {
@@ -368,6 +418,11 @@ export const DEFAULT_CONFIG = Object.freeze({
   surfaceMode: 'auto',
   frostEnabled: true,
   snowEnabled: true,
+  hatEnabled: true,
+  hatPosition: 'left',
+  hatScale: 1.0,
+  hatPartyBurst: true,
+  hatColorMode: 'classic',
   frostIntensity: 1.0,
   snowDensity: 1.0,
   snowpackLevel: 0.35,
@@ -444,6 +499,15 @@ export function normalizeConfig(raw = {}) {
       : DEFAULT_CONFIG.surfaceMode,
     frostEnabled: asBool(src.frostEnabled, DEFAULT_CONFIG.frostEnabled),
     snowEnabled: asBool(src.snowEnabled, DEFAULT_CONFIG.snowEnabled),
+    hatEnabled: asBool(src.hatEnabled, DEFAULT_CONFIG.hatEnabled),
+    hatPosition: VALID_HAT_POSITIONS.includes(src.hatPosition)
+      ? src.hatPosition
+      : DEFAULT_CONFIG.hatPosition,
+    hatScale: Number(clampNumber(src.hatScale, 0.6, 1.5, DEFAULT_CONFIG.hatScale).toFixed(2)),
+    hatPartyBurst: asBool(src.hatPartyBurst, DEFAULT_CONFIG.hatPartyBurst),
+    hatColorMode: VALID_HAT_COLOR_MODES.includes(src.hatColorMode)
+      ? src.hatColorMode
+      : DEFAULT_CONFIG.hatColorMode,
     frostIntensity: Number(clampNumber(src.frostIntensity, 0.1, 1.8, DEFAULT_CONFIG.frostIntensity).toFixed(2)),
     snowDensity: Number(clampNumber(src.snowDensity, 0.2, 2.0, DEFAULT_CONFIG.snowDensity).toFixed(2)),
     snowpackLevel: Number(clampNumber(src.snowpackLevel, 0, 1, DEFAULT_CONFIG.snowpackLevel).toFixed(2)),
