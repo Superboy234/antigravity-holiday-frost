@@ -135,3 +135,52 @@ test('a disabled effect hides its layers and stays completely idle', (t) => {
   ctrl.updateConfig({ enabled: false });
   assert.deepEqual(env.pending(), IDLE, 'disabling stops them again');
 });
+
+test('Santa Hat card toggles cleanly via hatCardEnabled, celebrates & auto-collapses, and leaves zero listeners on destroy', (t) => {
+  let hidHat = false;
+  const { env, composer, ctrl } = setup(t, {
+    config: { hatEnabled: true, hatCardEnabled: true, hatPartyBurst: false },
+    attach: { onHideHat: () => { hidHat = true; } }
+  });
+  const hatBtn = composer.outer.querySelector('[data-ag-hf-role="hat-button"]');
+  const cardWrap = composer.outer.querySelector('[data-ag-hf-role="hat-card-wrapper"]');
+  const celebrateBtn = composer.outer.querySelector('[data-ag-hf-role="hat-card-celebrate"]');
+  const hideBtn = composer.outer.querySelector('[data-ag-hf-role="hat-card-hide"]');
+  const titleEl = composer.outer.querySelector('[data-ag-hf-role="hat-card-title"]');
+
+  assert.equal(cardWrap.getAttribute('data-open'), 'false');
+
+  // Click hat opens card and binds Escape handler
+  hatBtn.click();
+  assert.equal(cardWrap.getAttribute('data-open'), 'true');
+  assert.equal(hatBtn.getAttribute('aria-expanded'), 'true');
+
+  // Escape closes the card cleanly
+  env.window.dispatchEvent({ type: 'keydown', key: 'Escape' });
+  assert.equal(cardWrap.getAttribute('data-open'), 'false');
+
+  // Re-open and click celebrate -> switches text then auto-closes after 1600ms
+  hatBtn.click();
+  celebrateBtn.click();
+  assert.match(titleEl.textContent, /節日快樂/);
+  env.advance(2200);
+  assert.equal(cardWrap.getAttribute('data-open'), 'false');
+  assert.match(titleEl.textContent, /驚喜彩蛋/);
+
+  // Turning hatCardEnabled off prevents card from opening on click
+  ctrl.updateConfig({ hatCardEnabled: false });
+  assert.equal(cardWrap.style.display, 'none');
+  hatBtn.click();
+  assert.equal(cardWrap.getAttribute('data-open'), 'false');
+
+  // Re-enabling and clicking hide hat fires onHideHat
+  ctrl.updateConfig({ hatCardEnabled: true });
+  hatBtn.click();
+  hideBtn.click();
+  assert.equal(hidHat, true);
+  assert.equal(cardWrap.getAttribute('data-open'), 'false');
+
+  ctrl.destroy();
+  assert.equal(env.liveListeners(), 0, 'all hat, card and Escape listeners removed');
+  assert.deepEqual(env.pending(), IDLE, 'all card timers cleared');
+});

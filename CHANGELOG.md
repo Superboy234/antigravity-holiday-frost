@@ -2,6 +2,13 @@
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.8.1] - 2026-12-26
+
+### Added
+
+- **Toggleable Santa Hat gift card (`hatCardEnabled`)**: preserves the official slide-out surprise card above the composer when clicking the Santa Hat — with the exact 460 ms card reveal, synchronized 680 ms hop arc onto the card's corner, light/dark adaptive styling, Escape-key close, repeatable celebration phase (`慶祝一下` → 8-emoji burst + 22-flake snow burst → auto-collapse), and one-click hide hat button.
+- Exposed as an independent toggle in **Settings → 互動 / 共存 (`點擊聖誕帽展開彩蛋卡`)**, in the quick context menu, and in the hardened preset JSON allowlist (35 fields). When switched off, clicking the hat performs an in-place hop and party burst without opening the card.
+
 ## [1.8.0] - 2026-12-25
 
 Official 2026 Santa Hat archive, WAAPI interactive hat animations, and independent per-layer yield.
@@ -110,6 +117,7 @@ Counted with a fake clock and a counting canvas, 1.6.0 → 1.7.0:
 
 Batched snow rendering, pause while unfocused, file watching instead of polling. First tagged release; for earlier versions (1.0.0 to 1.5.0, 2026-12-16 and 2026-12-17) see the commit history.
 
+[1.8.1]: https://github.com/Superboy234/antigravity-holiday-frost/compare/v1.8.0...v1.8.1
 [1.8.0]: https://github.com/Superboy234/antigravity-holiday-frost/compare/v1.6.0...v1.8.0
 [1.7.0]: https://github.com/Superboy234/antigravity-holiday-frost/compare/v1.6.0...471302d
 [1.6.0]: https://github.com/Superboy234/antigravity-holiday-frost/releases/tag/v1.6.0

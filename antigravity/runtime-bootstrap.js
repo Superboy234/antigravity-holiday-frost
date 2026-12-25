@@ -1249,10 +1249,13 @@ ${alignNativeSnowOnCodex}
     addItem(config.hatEnabled ? '隱藏聖誕帽' : '戴上聖誕帽', '🎅', () => {
       persistConfig({ hatEnabled: !config.hatEnabled, enabled: true });
     });
+    addItem(config.hatCardEnabled ? '停用點擊展開卡片' : '啟用點擊展開卡片', '🎁', () => {
+      persistConfig({ hatCardEnabled: !config.hatCardEnabled, hatEnabled: true, enabled: true });
+    });
     const sep = document.createElement('div');
     sep.className = 'ag-hf-sep';
     menu.appendChild(sep);
-    addItem('聖誕帽派對煙火', '🎁', () => {
+    addItem('聖誕帽派對煙火', '🎉', () => {
       for (const entry of attachedMap.values()) entry.controller.triggerHatParty();
     });
     addItem('觸發雪爆測試', '❄', () => {
@@ -1382,6 +1385,7 @@ ${alignNativeSnowOnCodex}
         ridgeTopGap: (oEl) => getRidgeTopGap(oEl),
         getContextFraction: () => detectComposerContextFraction(outer),
         onDismiss: () => persistConfig({ enabled: false }),
+        onHideHat: () => persistConfig({ hatEnabled: false }),
         onOpenSettings: (evt) => openQuickMenu(evt)
       });
       attachedMap.set(outer, { controller, cardEl: card, inputEl: input });
@@ -1710,6 +1714,7 @@ ${alignNativeSnowOnCodex}
       inputEl: input,
       config: { ...config, followContextUsage: false, showDismissButton: false },
       ridgeTopGap: 0,
+      onHideHat: () => persistConfig({ hatEnabled: false }),
       getSurfaceMode: () => (previewSurfaceOverride === 'auto' ? null : previewSurfaceOverride)
     });
 
@@ -2062,6 +2067,12 @@ ${alignNativeSnowOnCodex}
       addSwitchRow(list, '角落特效層', null, 'frostEnabled');
       addSwitchRow(list, '頂部飄落與堆積層', null, 'snowEnabled');
       addSwitchRow(list, '聖誕帽彩蛋層', '在輸入框角上戴上立體毛絨聖誕帽，懸停搖擺、點擊彈跳。', 'hatEnabled');
+      addSwitchRow(
+        list,
+        '點擊聖誕帽展開彩蛋卡',
+        '保留原版點擊帽子滑出驚喜卡片（關閉後點擊僅原地彈跳放煙火）。',
+        'hatCardEnabled'
+      );
       addSwitchRow(list, '點擊聖誕帽派對煙火', '點擊帽子噴出 🎁🎄🎉❄️✨ 派對特效（可重複遊玩不消失）。', 'hatPartyBurst');
       addSwitchRow(
         list,
@@ -2834,6 +2845,7 @@ ${alignNativeSnowOnCodex}
         theme: config.theme,
         enabled: config.enabled,
         hatEnabled: config.hatEnabled,
+        hatCardEnabled: config.hatCardEnabled,
         hatPosition: config.hatPosition,
         hatColorMode: config.hatColorMode,
         nativeBehavior: config.nativeBehavior,

@@ -419,6 +419,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   frostEnabled: true,
   snowEnabled: true,
   hatEnabled: true,
+  hatCardEnabled: true,
   hatPosition: 'left',
   hatScale: 1.0,
   hatPartyBurst: true,
@@ -500,6 +501,7 @@ export function normalizeConfig(raw = {}) {
     frostEnabled: asBool(src.frostEnabled, DEFAULT_CONFIG.frostEnabled),
     snowEnabled: asBool(src.snowEnabled, DEFAULT_CONFIG.snowEnabled),
     hatEnabled: asBool(src.hatEnabled, DEFAULT_CONFIG.hatEnabled),
+    hatCardEnabled: asBool(src.hatCardEnabled, DEFAULT_CONFIG.hatCardEnabled),
     hatPosition: VALID_HAT_POSITIONS.includes(src.hatPosition)
       ? src.hatPosition
       : DEFAULT_CONFIG.hatPosition,

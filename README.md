@@ -83,7 +83,7 @@
 
 ## ✨ 核心能力矩陣
 
-| 能力維度 | 原版 Antigravity Seasonal Touches | Antigravity Holiday Frost (`v1.8.0`) |
+| 能力維度 | 原版 Antigravity Seasonal Touches | Antigravity Holiday Frost (`v1.8.1`) |
 | --- | --- | --- |
 | **有效期限制** | 僅限節慶期間（1/1 到期移除；聖誕帽點完即隱藏） | **永久留存**，全年可用且可於官方過期／點完隱藏後無縫接手 |
 | **角落冰晶結霜層** | 右上 100% + 左下 36% 霜霧／微粒／深度 2 霜蕨／冰緣 | **1:1 完整保留**，另增 4 種角落樣式與 3 種角落佈局 |
@@ -306,6 +306,7 @@ antigravity-holiday-frost/
 | `frostEnabled` | `true` | 開啟角落冰晶結霜層 |
 | `snowEnabled` | `true` | 開啟頂部飄雪與積雪脊層 |
 | `hatEnabled` | `true` | 開啟輸入框角上立體向量聖誕帽彩蛋層（零常駐動畫幀、支援獨立退讓） |
+| `hatCardEnabled` | `true` | 點擊聖誕帽平滑展開上方驚喜彩蛋卡片（可自由開關；關閉後僅原地彈跳放煙火） |
 | `followContextUsage` | `true` | 自動讀取對話 `Ctx %` 連動積雪厚度、雪花量與壓縮雪崩 |
 | `typingMelt` | `true` | 打字體溫融霜（0 → 24 字平滑融化至 6%，清空後結霜回歸） |
 | `typingPuffs` | `true` | 打字節流輕揚細雪（5 顆） |

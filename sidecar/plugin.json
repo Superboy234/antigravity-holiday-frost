@@ -1,7 +1,7 @@
 {
   "name": "antigravity-holiday-frost",
   "displayName": "Holiday Frost Studio",
-  "version": "1.8.0",
+  "version": "1.8.1",
   "description": "Standalone seasonal frost and falling snow effects for Antigravity with interactive preview, multi-season themes, and live hot-synced configuration.",
   "logo": "assets/logo.svg"
 }

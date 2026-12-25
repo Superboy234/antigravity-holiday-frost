@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Antigravity Holiday Frost (Universal Web Composer)
 // @namespace    https://github.com/Superboy234/antigravity-holiday-frost
-// @version      1.8.0
+// @version      1.8.1
 // @description  Bring clean-room seasonal frost crystals and interactive falling snow ridges to AI chat composers.
 // @author       Superboy234
 // @license      MIT

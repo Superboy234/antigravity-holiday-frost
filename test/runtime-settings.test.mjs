@@ -567,3 +567,18 @@ test('the update panel shows the notice that came with the reload', (t) => {
   openPluginTab(env);
   assert.match(pane(env).textContent, /restart it yourself/);
 });
+
+test('the Santa Hat gift card toggle updates hatCardEnabled from Settings', (t) => {
+  const { env, runtime } = bootSettings(t);
+  openDrawerOfActiveTheme(env);
+  buttonByText(env, '互動 / 共存').click();
+  const row = rowByLabel(env, '點擊聖誕帽展開彩蛋卡');
+  assert.ok(row, 'gift card toggle row is rendered');
+  const box = row.querySelector('input');
+  assert.equal(box.checked, true);
+  toggleWithKeyboard(box);
+  assert.equal(runtime.getConfig().hatCardEnabled, false);
+  assert.equal(runtime.getStats().hatCardEnabled, false);
+  toggleWithKeyboard(rowByLabel(env, '點擊聖誕帽展開彩蛋卡').querySelector('input'));
+  assert.equal(runtime.getConfig().hatCardEnabled, true);
+});

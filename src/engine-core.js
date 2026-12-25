@@ -15,7 +15,7 @@
 (function initHolidayFrostCore(globalScope) {
   'use strict';
 
-  const CORE_VERSION = '1.8.0';
+  const CORE_VERSION = '1.8.1';
 
   const THEMES = Object.freeze({
     'winter-frost': {
@@ -398,6 +398,7 @@
     frostEnabled: true,
     snowEnabled: true,
     hatEnabled: true,
+    hatCardEnabled: true,
     hatPosition: 'left',
     hatScale: 1.0,
     hatPartyBurst: true,
@@ -549,6 +550,7 @@
       frostEnabled: asBool(src.frostEnabled, DEFAULT_CONFIG.frostEnabled),
       snowEnabled: asBool(src.snowEnabled, DEFAULT_CONFIG.snowEnabled),
       hatEnabled: asBool(src.hatEnabled, DEFAULT_CONFIG.hatEnabled),
+      hatCardEnabled: asBool(src.hatCardEnabled, DEFAULT_CONFIG.hatCardEnabled),
       hatPosition: VALID_HAT_POSITIONS.includes(src.hatPosition) ? src.hatPosition : DEFAULT_CONFIG.hatPosition,
       hatScale: roundTo2(clampRange(src.hatScale, 0.6, 1.5, DEFAULT_CONFIG.hatScale)),
       hatPartyBurst: asBool(src.hatPartyBurst, DEFAULT_CONFIG.hatPartyBurst),
@@ -1999,16 +2001,26 @@
   }
 
   class HolidayHatOverlay {
-    constructor(outerEl, { onClick, onContextMenu } = {}) {
+    constructor(outerEl, { onClick, onCelebrate, onHideHat, onContextMenu } = {}) {
       this.outerEl = outerEl;
       this.onClick = onClick || null;
+      this.onCelebrate = onCelebrate || null;
+      this.onHideHat = onHideHat || null;
       this.onContextMenu = onContextMenu || null;
       this.uid = `ag-hf-hat-${++hatSvgUidSeq}`;
+      this.cardId = `${this.uid}-card`;
       this.disposed = false;
       this.hopping = false;
+      this.cardOpen = false;
+      this.cardPhase = 'offer'; // 'offer' | 'celebrated'
+      this.cardHeight = 106;
+      this.cardEnabled = true;
+      this.surface = 'dark';
       this.wiggleAnim = null;
       this.hopAnim = null;
       this.activeBursts = new Set();
+      this.cardTimers = new Set();
+      this.escBound = false;
       this.position = 'left';
       this.scale = 1.0;
       this.gap = 0;
@@ -2016,17 +2028,144 @@
       this.partyBurstEnabled = true;
       this._lastDisplay = null;
       this._lastTransformKey = '';
+      this._lastSurface = '';
 
       this.wrap = document.createElement('div');
       this.wrap.setAttribute('data-ag-hf-role', 'hat');
       this.wrap.style.cssText =
         'pointer-events:none;position:absolute;inset:0;z-index:5;overflow:visible;';
 
+      // Expandable holiday gift card sitting flush atop the composer (toggleable via hatCardEnabled)
+      this.cardWrap = document.createElement('div');
+      this.cardWrap.id = this.cardId;
+      this.cardWrap.setAttribute('role', 'region');
+      this.cardWrap.setAttribute('aria-label', '節慶驚喜彩蛋卡片');
+      this.cardWrap.setAttribute('aria-hidden', 'true');
+      this.cardWrap.setAttribute('data-ag-hf-role', 'hat-card-wrapper');
+      this.cardWrap.setAttribute('data-open', 'false');
+      this.cardWrap.style.cssText = [
+        'position:absolute',
+        'left:14px',
+        'right:14px',
+        'bottom:100%',
+        'overflow:hidden',
+        'height:0px',
+        'z-index:4',
+        'pointer-events:none',
+        'transition:height 460ms cubic-bezier(0.22, 1, 0.36, 1)'
+      ].join(';');
+
+      this.cardInner = document.createElement('div');
+      this.cardInner.setAttribute('data-ag-hf-role', 'hat-card');
+      this.cardInner.style.cssText = [
+        'border-radius:16px 16px 0 0',
+        'border-width:1px 1px 0 1px',
+        'border-style:solid',
+        'padding:14px 16px 18px',
+        'font-family:var(--font-sans,system-ui,-apple-system,Segoe UI,sans-serif)',
+        'box-sizing:border-box'
+      ].join(';');
+
+      const topRow = document.createElement('div');
+      topRow.style.cssText = 'display:flex;align-items:flex-start;gap:12px;';
+
+      this.badgeEl = document.createElement('span');
+      this.badgeEl.setAttribute('aria-hidden', 'true');
+      this.badgeEl.style.cssText = [
+        'display:inline-flex',
+        'align-items:center',
+        'justify-content:center',
+        'width:28px',
+        'height:28px',
+        'border-radius:8px',
+        'flex-shrink:0',
+        'font-size:15px',
+        'line-height:1'
+      ].join(';');
+      this.badgeEl.textContent = '\u{1F381}';
+
+      const textCol = document.createElement('div');
+      textCol.style.cssText = 'min-width:0;flex:1;';
+      this.cardTitleEl = document.createElement('div');
+      this.cardTitleEl.setAttribute('data-ag-hf-role', 'hat-card-title');
+      this.cardTitleEl.style.cssText = 'font-size:13.5px;font-weight:600;line-height:1.35;';
+      this.cardSubEl = document.createElement('div');
+      this.cardSubEl.setAttribute('data-ag-hf-role', 'hat-card-subtitle');
+      this.cardSubEl.style.cssText = 'margin-top:2px;font-size:12px;line-height:1.45;';
+      textCol.append(this.cardTitleEl, this.cardSubEl);
+
+      this.closeCardBtn = document.createElement('button');
+      this.closeCardBtn.type = 'button';
+      this.closeCardBtn.setAttribute('data-ag-hf-role', 'hat-card-close');
+      this.closeCardBtn.setAttribute('aria-label', '收起彩蛋卡片');
+      this.closeCardBtn.title = '收起彩蛋卡片';
+      this.closeCardBtn.textContent = '×';
+      this.closeCardBtn.style.cssText = [
+        'margin-left:auto',
+        'flex-shrink:0',
+        'width:24px',
+        'height:24px',
+        'border-radius:8px',
+        'border:0',
+        'background:transparent',
+        'cursor:pointer',
+        'display:inline-flex',
+        'align-items:center',
+        'justify-content:center',
+        'font-size:16px',
+        'line-height:1',
+        'padding:0'
+      ].join(';');
+
+      topRow.append(this.badgeEl, textCol, this.closeCardBtn);
+
+      this.cardActionsEl = document.createElement('div');
+      this.cardActionsEl.style.cssText = 'margin-top:12px;padding-left:40px;display:flex;flex-wrap:wrap;align-items:center;gap:8px;';
+
+      this.celebrateBtn = document.createElement('button');
+      this.celebrateBtn.type = 'button';
+      this.celebrateBtn.setAttribute('data-ag-hf-role', 'hat-card-celebrate');
+      this.celebrateBtn.textContent = '慶祝一下';
+      this.celebrateBtn.style.cssText = [
+        'height:26px',
+        'padding:0 12px',
+        'border-radius:9999px',
+        'border:0',
+        'background:#3B82F6',
+        'color:#FFFFFF',
+        'font-size:12px',
+        'font-weight:500',
+        'cursor:pointer',
+        'font-family:inherit'
+      ].join(';');
+
+      this.hideHatBtn = document.createElement('button');
+      this.hideHatBtn.type = 'button';
+      this.hideHatBtn.setAttribute('data-ag-hf-role', 'hat-card-hide');
+      this.hideHatBtn.textContent = '隱藏聖誕帽';
+      this.hideHatBtn.style.cssText = [
+        'height:26px',
+        'padding:0 10px',
+        'border-radius:9999px',
+        'border:1px solid transparent',
+        'background:transparent',
+        'font-size:12px',
+        'font-weight:500',
+        'cursor:pointer',
+        'font-family:inherit'
+      ].join(';');
+
+      this.cardActionsEl.append(this.celebrateBtn, this.hideHatBtn);
+      this.cardInner.append(topRow, this.cardActionsEl);
+      this.cardWrap.appendChild(this.cardInner);
+
       this.btn = document.createElement('button');
       this.btn.type = 'button';
       this.btn.setAttribute('data-ag-hf-role', 'hat-button');
-      this.btn.setAttribute('aria-label', '聖誕帽彩蛋（點擊彈跳放煙火 · 右鍵開啟選單）');
-      this.btn.title = '聖誕帽彩蛋 · 點擊慶祝煙火 / 右鍵選單';
+      this.btn.setAttribute('aria-label', '聖誕帽彩蛋（點擊展開卡片或放煙火 · 右鍵開啟選單）');
+      this.btn.setAttribute('aria-expanded', 'false');
+      this.btn.setAttribute('aria-controls', this.cardId);
+      this.btn.title = '聖誕帽彩蛋 · 點擊互動 / 右鍵選單';
       this.btn.style.cssText = [
         'position:absolute',
         'top:0',
@@ -2047,14 +2186,18 @@
 
       this.svgBundle = buildSantaHatSvg(this.uid, resolveHatColors(null, null));
       this.btn.appendChild(this.svgBundle.svg);
-      this.wrap.appendChild(this.btn);
+      this.wrap.append(this.cardWrap, this.btn);
       this.outerEl.appendChild(this.wrap);
 
       this._onPointerEnter = () => this.triggerWiggle();
       this._onClick = (evt) => {
         evt.preventDefault();
         evt.stopPropagation();
-        this.triggerParty();
+        if (this.cardEnabled) {
+          this.toggleCard();
+        } else {
+          this.triggerParty();
+        }
         this.onClick?.(evt);
       };
       this._onContextMenu = (evt) => {
@@ -2062,19 +2205,123 @@
         evt.stopPropagation();
         this.onContextMenu?.(evt);
       };
+      this._onCloseCardClick = (evt) => {
+        evt.preventDefault();
+        evt.stopPropagation();
+        this.closeCard(true);
+      };
+      this._onCelebrateClick = (evt) => {
+        evt.preventDefault();
+        evt.stopPropagation();
+        this.celebrate();
+      };
+      this._onHideHatClick = (evt) => {
+        evt.preventDefault();
+        evt.stopPropagation();
+        this.closeCard(false);
+        this.onHideHat?.();
+      };
+      this._onKeyDown = (evt) => {
+        if (evt.key === 'Escape' && this.cardOpen && this.cardPhase !== 'celebrated') {
+          evt.preventDefault();
+          evt.stopPropagation();
+          this.closeCard(true);
+          if (typeof document !== 'undefined' && document.hasFocus?.()) {
+            this.btn.focus?.();
+          }
+        }
+      };
 
       this.btn.addEventListener('pointerenter', this._onPointerEnter);
       this.btn.addEventListener('click', this._onClick);
       this.btn.addEventListener('contextmenu', this._onContextMenu);
+      this.closeCardBtn.addEventListener('click', this._onCloseCardClick);
+      this.celebrateBtn.addEventListener('click', this._onCelebrateClick);
+      this.hideHatBtn.addEventListener('click', this._onHideHatClick);
+
+      this._syncCardContent();
+      this._applyCardSurface('dark');
       this._applyTransform(true);
     }
 
-    _baseCoords() {
+    _scheduleCardTimer(fn, ms) {
+      const id = window.setTimeout(() => {
+        this.cardTimers.delete(id);
+        if (!this.disposed) fn();
+      }, ms);
+      this.cardTimers.add(id);
+      return id;
+    }
+
+    _clearCardTimers() {
+      for (const id of this.cardTimers) window.clearTimeout(id);
+      this.cardTimers.clear();
+    }
+
+    _setEscListening(active) {
+      if (active === this.escBound) return;
+      this.escBound = active;
+      if (active) {
+        window.addEventListener('keydown', this._onKeyDown);
+      } else {
+        window.removeEventListener('keydown', this._onKeyDown);
+      }
+    }
+
+    _syncCardContent() {
+      const celebrated = this.cardPhase === 'celebrated';
+      this.badgeEl.textContent = celebrated ? '\u2728' : '\u{1F381}';
+      this.cardTitleEl.textContent = celebrated ? '節日快樂！' : '節慶點綴驚喜彩蛋';
+      this.cardSubEl.textContent = celebrated
+        ? '願雪花與好運常伴每一次靈感。'
+        : '已為你永久留存 2026 冬日結霜與聖誕帽，突破 1 月 1 日到期限制。';
+      this.cardActionsEl.style.visibility = celebrated ? 'hidden' : 'visible';
+      const disableActions = !this.cardOpen || celebrated;
+      this.closeCardBtn.disabled = disableActions;
+      this.celebrateBtn.disabled = disableActions;
+      this.hideHatBtn.disabled = disableActions;
+    }
+
+    _applyCardSurface(surface) {
+      const mode = surface === 'light' ? 'light' : 'dark';
+      if (mode === this._lastSurface) return;
+      this._lastSurface = mode;
+      if (mode === 'light') {
+        this.cardInner.style.background = '#FFFFFF';
+        this.cardInner.style.color = '#0F172A';
+        this.cardInner.style.borderColor = 'rgba(15, 23, 42, 0.12)';
+        this.cardInner.style.boxShadow = '0 -4px 16px rgba(15, 23, 42, 0.08)';
+        this.cardSubEl.style.color = '#64748B';
+        this.badgeEl.style.background = 'rgba(15, 23, 42, 0.06)';
+        this.closeCardBtn.style.color = '#64748B';
+        this.hideHatBtn.style.color = '#475569';
+        this.hideHatBtn.style.borderColor = 'rgba(15, 23, 42, 0.14)';
+      } else {
+        this.cardInner.style.background = '#202226';
+        this.cardInner.style.color = '#F4F4F5';
+        this.cardInner.style.borderColor = 'rgba(255, 255, 255, 0.11)';
+        this.cardInner.style.boxShadow = '0 -6px 20px rgba(0, 0, 0, 0.34)';
+        this.cardSubEl.style.color = '#A1A1AA';
+        this.badgeEl.style.background = 'rgba(255, 255, 255, 0.08)';
+        this.closeCardBtn.style.color = '#A1A1AA';
+        this.hideHatBtn.style.color = '#D4D4D8';
+        this.hideHatBtn.style.borderColor = 'rgba(255, 255, 255, 0.14)';
+      }
+    }
+
+    _coordsForState(open) {
       const isRight = this.position === 'right';
       const s = this.scale;
-      const baseX = isRight ? Math.round(34 * s) : Math.round(-34 * s);
-      const baseY = Math.round(-42 * s - this.gap);
+      const xMag = open ? 10 : 34;
+      const baseX = isRight ? Math.round(xMag * s) : Math.round(-xMag * s);
+      const baseY = open
+        ? Math.round(-36 * s - this.cardHeight - this.gap)
+        : Math.round(-42 * s - this.gap);
       return { isRight, s, baseX, baseY };
+    }
+
+    _baseCoords() {
+      return this._coordsForState(this.cardOpen);
     }
 
     _applyTransform(force = false) {
@@ -2097,6 +2344,122 @@
         this.svgBundle.svg.style.transformOrigin = '62% 88%';
       }
       this.btn.style.transform = `translate(${baseX}px, ${baseY}px)`;
+      this.cardWrap.style.bottom = this.gap > 0 ? `calc(100% + ${this.gap}px)` : '100%';
+    }
+
+    _animateHop(fromCoords, toCoords, opening) {
+      if (this.reducedMotion || typeof this.btn.animate !== 'function') {
+        this._applyTransform(true);
+        return;
+      }
+      this.hopAnim?.cancel();
+      const dir = toCoords.isRight ? -1 : 1;
+      const sx = fromCoords.baseX;
+      const sy = fromCoords.baseY;
+      const tx = toCoords.baseX;
+      const ty = toCoords.baseY;
+      const midX = Math.round((sx + tx) / 2);
+      const peakY = Math.min(sy, ty) - (opening ? 24 : 12);
+      this.hopping = true;
+      const frames = opening
+        ? [
+            { transform: `translate(${sx}px, ${sy}px) rotate(0deg) scale(1)`, offset: 0 },
+            { transform: `translate(${sx}px, ${sy + 2}px) rotate(${-5 * dir}deg) scale(1.05, 0.9)`, offset: 0.16 },
+            { transform: `translate(${midX}px, ${peakY}px) rotate(${13 * dir}deg) scale(0.97, 1.05)`, offset: 0.52 },
+            { transform: `translate(${tx}px, ${ty + 1}px) rotate(${-4 * dir}deg) scale(1.06, 0.9)`, offset: 0.82 },
+            { transform: `translate(${tx}px, ${ty}px) rotate(0deg) scale(1)`, offset: 1 }
+          ]
+        : [
+            { transform: `translate(${sx}px, ${sy}px) rotate(0deg) scale(1)`, offset: 0 },
+            { transform: `translate(${midX}px, ${peakY}px) rotate(${-8 * dir}deg) scale(0.98, 1.03)`, offset: 0.45 },
+            { transform: `translate(${tx}px, ${ty + 1}px) rotate(${3 * dir}deg) scale(1.05, 0.92)`, offset: 0.82 },
+            { transform: `translate(${tx}px, ${ty}px) rotate(0deg) scale(1)`, offset: 1 }
+          ];
+      const anim = this.btn.animate(frames, {
+        duration: opening ? 680 : 520,
+        easing: 'cubic-bezier(0.33, 0, 0.3, 1)'
+      });
+      this.hopAnim = anim;
+      const finish = () => {
+        if (this.hopAnim === anim) {
+          this.hopAnim = null;
+          this.hopping = false;
+          this._applyTransform(true);
+        }
+      };
+      anim.onfinish = finish;
+      anim.oncancel = finish;
+    }
+
+    openCard() {
+      if (this.disposed || !this.cardEnabled || this.cardOpen || this.hopping) return;
+      this._clearCardTimers();
+      this.cardPhase = 'offer';
+      const fromCoords = this._coordsForState(false);
+      this.cardHeight = this.cardInner.offsetHeight || 106;
+      this.cardOpen = true;
+      this.cardWrap.style.transition = this.reducedMotion ? 'none' : 'height 460ms cubic-bezier(0.22, 1, 0.36, 1)';
+      this.cardWrap.style.height = `${this.cardHeight}px`;
+      this.cardWrap.style.pointerEvents = 'auto';
+      this.cardWrap.setAttribute('data-open', 'true');
+      this.cardWrap.removeAttribute('aria-hidden');
+      this.btn.setAttribute('aria-expanded', 'true');
+      this._syncCardContent();
+      this._setEscListening(true);
+
+      const toCoords = this._coordsForState(true);
+      this._animateHop(fromCoords, toCoords, true);
+      if (this.partyBurstEnabled && !this.reducedMotion) {
+        this._spawnPartyBurst();
+      }
+    }
+
+    closeCard(animate = true) {
+      if (this.disposed || !this.cardOpen) return;
+      const fromCoords = this._coordsForState(true);
+      this.cardOpen = false;
+      this.cardWrap.style.transition =
+        !animate || this.reducedMotion ? 'none' : 'height 460ms cubic-bezier(0.22, 1, 0.36, 1)';
+      this.cardWrap.style.height = '0px';
+      this.cardWrap.style.pointerEvents = 'none';
+      this.cardWrap.setAttribute('data-open', 'false');
+      this.cardWrap.setAttribute('aria-hidden', 'true');
+      this.btn.setAttribute('aria-expanded', 'false');
+      this._setEscListening(false);
+      this._syncCardContent();
+
+      const toCoords = this._coordsForState(false);
+      if (animate) {
+        this._animateHop(fromCoords, toCoords, false);
+      } else {
+        this.hopAnim?.cancel();
+        this.hopping = false;
+        this._applyTransform(true);
+      }
+    }
+
+    toggleCard() {
+      if (this.cardPhase === 'celebrated') return;
+      if (this.cardOpen) this.closeCard(true);
+      else this.openCard();
+    }
+
+    celebrate() {
+      if (this.disposed || this.cardPhase === 'celebrated') return;
+      this._clearCardTimers();
+      this.cardPhase = 'celebrated';
+      this._syncCardContent();
+      if (this.partyBurstEnabled && !this.reducedMotion) {
+        this._spawnPartyBurst();
+      }
+      this.onCelebrate?.();
+      this._scheduleCardTimer(() => {
+        this.closeCard(true);
+        this._scheduleCardTimer(() => {
+          this.cardPhase = 'offer';
+          this._syncCardContent();
+        }, this.reducedMotion ? 0 : 480);
+      }, 1600);
     }
 
     setGap(gap) {
@@ -2106,24 +2469,34 @@
       if (!this.hopping) this._applyTransform();
     }
 
-    update({ visible, position, scale, gap, reducedMotion, partyBurst, colors }) {
+    update({ visible, cardEnabled, surface, position, scale, gap, reducedMotion, partyBurst, colors }) {
       if (this.disposed) return;
       const nextDisplay = visible ? '' : 'none';
       if (nextDisplay !== this._lastDisplay) {
         this._lastDisplay = nextDisplay;
         this.wrap.style.display = nextDisplay;
       }
+      this.cardEnabled = Boolean(cardEnabled);
       this.position = position === 'right' ? 'right' : 'left';
       this.scale = clampRange(scale, 0.6, 1.5, 1.0);
       this.gap = Number(gap) || 0;
       this.reducedMotion = Boolean(reducedMotion);
       this.partyBurstEnabled = Boolean(partyBurst);
+      this.cardWrap.style.display = this.cardEnabled ? '' : 'none';
+      if ((!visible || !this.cardEnabled) && this.cardOpen) {
+        this._clearCardTimers();
+        this.cardPhase = 'offer';
+        this.closeCard(false);
+      }
+      if (surface) this._applyCardSurface(surface);
       if (colors) this.svgBundle.setColors(colors);
       if (!this.hopping) this._applyTransform();
     }
 
     triggerWiggle() {
-      if (this.disposed || this.reducedMotion || typeof this.svgBundle.svg.animate !== 'function') return;
+      if (this.disposed || this.reducedMotion || this.cardPhase === 'celebrated' || typeof this.svgBundle.svg.animate !== 'function') {
+        return;
+      }
       this.wiggleAnim?.cancel();
       const prefix = this.position === 'right' ? 'scaleX(-1) ' : '';
       const anim = this.svgBundle.svg.animate(
@@ -2149,44 +2522,23 @@
         this._spawnPartyBurst();
       }
       if (this.reducedMotion || this.hopping || typeof this.btn.animate !== 'function') return;
-      this.hopAnim?.cancel();
-      const { isRight, baseX, baseY } = this._baseCoords();
-      const dir = isRight ? -1 : 1;
-      const peakX = baseX + dir * 12;
-      const peakY = baseY - 24;
-      this.hopping = true;
-      const anim = this.btn.animate(
-        [
-          { transform: `translate(${baseX}px, ${baseY}px) rotate(0deg) scale(1)`, offset: 0 },
-          { transform: `translate(${baseX}px, ${baseY + 2}px) rotate(${-5 * dir}deg) scale(1.06, 0.89)`, offset: 0.16 },
-          { transform: `translate(${peakX}px, ${peakY}px) rotate(${13 * dir}deg) scale(0.96, 1.06)`, offset: 0.5 },
-          { transform: `translate(${baseX}px, ${baseY + 2}px) rotate(${-4 * dir}deg) scale(1.06, 0.90)`, offset: 0.82 },
-          { transform: `translate(${baseX}px, ${baseY}px) rotate(0deg) scale(1)`, offset: 1 }
-        ],
-        { duration: 680, easing: 'cubic-bezier(0.33, 0, 0.3, 1)' }
-      );
-      this.hopAnim = anim;
-      const finish = () => {
-        if (this.hopAnim === anim) {
-          this.hopAnim = null;
-          this.hopping = false;
-          this._applyTransform(true);
-        }
-      };
-      anim.onfinish = finish;
-      anim.oncancel = finish;
+      const base = this._baseCoords();
+      const dir = base.isRight ? -1 : 1;
+      this._animateHop(base, { ...base, baseX: base.baseX }, true);
+      void dir;
     }
 
     _spawnPartyBurst() {
       if (this.activeBursts.size >= 2) return;
       const isRight = this.position === 'right';
       const dir = isRight ? -1 : 1;
+      const topY = (this.cardOpen ? -8 - this.cardHeight : -8) - this.gap;
       const host = document.createElement('div');
       host.setAttribute('aria-hidden', 'true');
       host.setAttribute('data-ag-hf-role', 'hat-party-burst');
       host.style.cssText = isRight
-        ? `pointer-events:none;position:absolute;right:26px;top:${-8 - this.gap}px;width:0;height:0;z-index:6;overflow:visible;user-select:none;`
-        : `pointer-events:none;position:absolute;left:26px;top:${-8 - this.gap}px;width:0;height:0;z-index:6;overflow:visible;user-select:none;`;
+        ? `pointer-events:none;position:absolute;right:26px;top:${topY}px;width:0;height:0;z-index:6;overflow:visible;user-select:none;`
+        : `pointer-events:none;position:absolute;left:26px;top:${topY}px;width:0;height:0;z-index:6;overflow:visible;user-select:none;`;
       this.wrap.appendChild(host);
       this.activeBursts.add(host);
 
@@ -2244,6 +2596,8 @@
     destroy() {
       if (this.disposed) return;
       this.disposed = true;
+      this._clearCardTimers();
+      this._setEscListening(false);
       this.wiggleAnim?.cancel();
       this.hopAnim?.cancel();
       for (const host of this.activeBursts) {
@@ -2254,6 +2608,9 @@
       this.btn.removeEventListener('pointerenter', this._onPointerEnter);
       this.btn.removeEventListener('click', this._onClick);
       this.btn.removeEventListener('contextmenu', this._onContextMenu);
+      this.closeCardBtn.removeEventListener('click', this._onCloseCardClick);
+      this.celebrateBtn.removeEventListener('click', this._onCelebrateClick);
+      this.hideHatBtn.removeEventListener('click', this._onHideHatClick);
       this.wrap.remove();
     }
   }
@@ -2269,6 +2626,7 @@
     inputEl = null,
     config: initialConfig = {},
     onDismiss = null,
+    onHideHat = null,
     onOpenSettings = null,
     getContextFraction = null,
     getSurfaceMode = null,
@@ -2367,6 +2725,20 @@
         if (isAnimatingAllowed() && config.enabled && config.snowEnabled) {
           snowSim.triggerPuff(10, 0.12, false);
           scheduleSnowNext();
+        }
+      },
+      onCelebrate: () => {
+        if (isAnimatingAllowed() && config.enabled && config.snowEnabled) {
+          snowSim.triggerPuff(22, 0.04, false);
+          scheduleSnowNext();
+        }
+      },
+      onHideHat: () => {
+        if (typeof onHideHat === 'function') {
+          onHideHat();
+        } else {
+          config = normalizeConfig({ ...config, hatEnabled: false });
+          refreshAll(false);
         }
       },
       onContextMenu: (evt) => {
@@ -2478,6 +2850,8 @@
       dismissBtn.style.display = showAll && config.showDismissButton ? 'flex' : 'none';
       hatOverlay.update({
         visible: showAll && config.hatEnabled,
+        cardEnabled: config.hatCardEnabled,
+        surface: currentSurface,
         position: config.hatPosition,
         scale: config.hatScale,
         gap: computeGap(),
@@ -3222,6 +3596,7 @@
     'frostEnabled',
     'snowEnabled',
     'hatEnabled',
+    'hatCardEnabled',
     'hatPosition',
     'hatScale',
     'hatPartyBurst',
@@ -3258,6 +3633,7 @@
     'frostEnabled',
     'snowEnabled',
     'hatEnabled',
+    'hatCardEnabled',
     'hatPartyBurst',
     'followContextUsage',
     'typingMelt',

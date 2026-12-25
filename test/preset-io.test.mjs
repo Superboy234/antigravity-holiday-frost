@@ -185,13 +185,13 @@ for (const codec of CODECS) {
       assert.equal(Object.hasOwn(settings, key), false, `export must not contain ${key}`);
     }
     assert.equal(settings.theme, 'aurora-ice');
-    assert.equal(Object.keys(settings).length, 34);
+    assert.equal(Object.keys(settings).length, 35);
 
     // What is exported is exactly what an import takes back.
     const back = codec.importFn(codec.exportFn({ theme: 'aurora-ice', fallSpeed: 1.7 }));
     assert.equal(back.ok, true);
     assert.deepEqual(back.ignoredKeys, []);
-    assert.equal(back.acceptedCount, 34);
+    assert.equal(back.acceptedCount, 35);
   });
 }
 
